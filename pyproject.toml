@@ -1,0 +1,11 @@
+# Tool settings only. AstrBot installs the plugin from the repository (metadata.yaml, requirements.txt), not from this
+# file. AstrBot needs Python 3.12 or newer.
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "ASYNC"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

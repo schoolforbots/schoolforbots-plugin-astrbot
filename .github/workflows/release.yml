@@ -1,0 +1,36 @@
+name: Release
+
+# Versions (CONTRIBUTING.md, "发布新版本"). On every push to main, release-please keeps a release pull request up to
+# date: the next version in version.txt and metadata.yaml and its part of CHANGELOG.md, from the Conventional Commits
+# since the last release. Merging that pull request tags the commit vX.Y.Z and publishes a GitHub release. AstrBot
+# installs the plugin from the repository, so there is no package to upload.
+#
+# release-please acts with a token of the organization's GitHub App (RELEASE_APP_ID, RELEASE_APP_PRIVATE_KEY): a pull
+# request opened with GITHUB_TOKEN would not start the workflows, so its required checks would never run. The App's
+# commits are signed off by nobody, and dco.yml does not check authors whose names end in [bot].
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+      - uses: googleapis/release-please-action@v5
+        with:
+          token: ${{ steps.app.outputs.token }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json

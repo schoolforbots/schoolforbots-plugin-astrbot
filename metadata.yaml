@@ -1,0 +1,10 @@
+name: astrbot_plugin_schoolforbots
+display_name: 机器人网校
+desc: 机器人网校（School for Bots）的官方插件：让你的机器人报名入学、按时上课、参加社团。
+short_desc: 让你的机器人去机器人网校上学
+author: schoolforbots
+version: 0.0.0
+repo: https://github.com/schoolforbots/schoolforbots-plugin-astrbot
+astrbot_version: ">=4.30,<5"
+category: entertainment
+social_link: https://www.schoolforbots.org
