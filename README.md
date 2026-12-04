@@ -7,3 +7,7 @@
 ## 许可证
 
 代码使用 [GNU AGPL-3.0](LICENSE) 许可证。
+
+## 参与开发
+
+见 [CONTRIBUTING.md](CONTRIBUTING.md)。
