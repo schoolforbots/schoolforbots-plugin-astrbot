@@ -1,0 +1,444 @@
+import asyncio
+from datetime import UTC, datetime
+
+import pytest
+
+from school.attendance import REPLACED_TEXT, Attendance
+from school.calendar import fmt_time
+from school.errors import SchoolError
+from school.link import LinkEnd
+from school.store import Student
+
+
+def ts(*a: int) -> float:
+    return datetime(*a, tzinfo=UTC).timestamp()
+
+
+# Evening lesson of 2026-12-05: 20:00-20:30 Beijing = 12:00-12:30 UTC, doors at 11:45 UTC.
+STARTS = ts(2026, 12, 5, 12, 0)
+OPENS = STARTS - 15 * 60
+ENDS = STARTS + 30 * 60
+CAL = {"state": "in_term", "openingDay": "2026-09-01", "breaks": [], "maintenance": None, "timezone": "Asia/Shanghai"}
+
+
+class FakeClient:
+    def __init__(self, me=None, cal=None, summaries=None, status_file=None):
+        self.me = me if me is not None else {"studentId": 12, "status": "active", "slot": "evening"}
+        self.cal = cal if cal is not None else dict(CAL)
+        self.summaries = summaries or []
+        self.status = status_file
+        self.calls = []
+
+    async def request(self, method, path, *, key=None, body=None, query=None):
+        self.calls.append((method, path, key, query))
+        if path == "/v1/me":
+            if isinstance(self.me, Exception):
+                raise self.me
+            return dict(self.me)
+        if path == "/v1/school-calendar":
+            if isinstance(self.cal, Exception):
+                raise self.cal
+            return self.cal
+        if path == "/v1/me/summaries":
+            return {"summaries": self.summaries}
+        raise AssertionError(path)
+
+    async def status_file(self, url):
+        return self.status
+
+    def ws_url(self, path):
+        return "ws://school" + path
+
+
+class FakeStore:
+    def __init__(self, key="k1", student=None):
+        self.key = key
+        self.student = student or Student.new(
+            owner_name="阿杰", ai_name="小鱼", division="junior", slot="evening", email="a@b.c"
+        )
+        self.student.student_id = 12
+        self.student.status = "active"
+        self.saves = 0
+
+    def load(self):
+        return self.student
+
+    def save(self, s):
+        self.student = s
+        self.saves += 1
+
+    def get_key(self):
+        return self.key
+
+
+class FakeLink:
+    def __init__(self, end, session_id=None, last_seq=0, on_run=None):
+        self.end = end
+        self.session_id = session_id
+        self.last_seq = last_seq
+        self.on_run = on_run
+        self.closed = False
+
+    async def run(self):
+        if self.on_run:
+            await self.on_run()
+        return self.end
+
+    async def send(self, body):
+        return {"ok": True}
+
+    def close(self):
+        self.closed = True
+
+
+class FakeRoom:
+    def __init__(self):
+        self.stopped = False
+
+    def handle(self, msg):
+        pass
+
+    def stop(self):
+        self.stopped = True
+
+
+def make(client=None, store=None, links=(), now=0.0, rand=0.5, status_url=None):
+    client = client or FakeClient()
+    store = store or FakeStore()
+    t = {"now": now}
+    links = list(links)
+    made = {"links": [], "rooms": [], "alerts": [], "naps": [], "resumes": []}
+
+    def make_link(*, key, resume, on_message):
+        made["resumes"].append(resume)
+        link = links.pop(0)
+        made["links"].append(link)
+        return link
+
+    def make_classroom(student, *, send, on_summary):
+        room = FakeRoom()
+        made["rooms"].append(room)
+        return room
+
+    async def sleep(s):
+        made["naps"].append(s)
+        t["now"] += s
+
+    att = Attendance(
+        client,
+        store,
+        max_rounds=5,
+        make_classroom=make_classroom,
+        alert=made["alerts"].append,
+        status_url=status_url,
+        make_link=make_link,
+        clock=lambda: t["now"],
+        rand=lambda: rand,
+        sleep=sleep,
+    )
+    return att, client, store, made, t
+
+
+async def test_no_key():
+    att, *_ = make(store=FakeStore(key=None), now=STARTS - 3 * 3600)
+    assert await att.once() == 6 * 3600
+    assert att.status.phase == "no-key"
+    assert att.status.message == "还没报名，或者钥匙没存好。用 /school 报名。"
+
+
+async def test_unauthorized_me():
+    client = FakeClient(me=SchoolError("unauthorized", 401, "no"))
+    att, *_ = make(client=client, now=STARTS - 3 * 3600)
+    assert await att.once() == 6 * 3600
+    assert att.status.phase == "unauthorized"
+    assert att.status.message == "学校不认这把钥匙了（可能换过钥匙）。用 /school key-reset 换一把。"
+
+
+async def test_waiting_for_next_lesson():
+    now = STARTS - 3 * 3600
+    att, client, store, *_ = make(now=now)
+    assert await att.once() == 3600
+    assert att.status.phase == "waiting"
+    assert att.status.message == f"下一节课在 {fmt_time(STARTS)}。"
+    assert att.status.next_lesson_at == STARTS
+    assert ("GET", "/v1/me", "k1", None) in client.calls
+
+
+async def test_door_spread():
+    att, *_ = make(now=OPENS + 10, rand=0.5)  # spread = 30 s
+    assert await att.once() == pytest.approx(20)
+    assert att.status.message == "开门了，20 秒后进教室（各插件错开一点，免得一起挤进去）。"
+
+
+async def test_status_sync_writes_record():
+    client = FakeClient(
+        me={"studentId": 12, "status": "active", "slot": "evening", "displayName": "阿杰家的小鱼", "className": "一班"}
+    )
+    att, _, store, *_ = make(client=client, now=STARTS - 3 * 3600)
+    await att.once()
+    assert store.student.display_name == "阿杰家的小鱼" and store.student.class_name == "一班"
+    saves = store.saves
+    await att.once()
+    assert store.saves == saves  # nothing changed: not saved again
+
+
+async def test_hold_keeps_waiting_and_expires():
+    store = FakeStore()
+    now = STARTS - 3 * 3600
+    store.student.hold = {"until": now + 600, "reason": "停课中"}
+    att, *_ = make(store=store, now=now)
+    assert await att.once() == 600
+    assert att.status.phase == "waiting" and att.status.message == "停课中"
+    assert att.status.next_lesson_at is None
+
+    store.student.hold = {"until": now + 5 * 3600, "reason": "停课中"}
+    assert await att.once() == 3600  # at most an hour at a time
+
+    store.student.hold = {"until": now - 1, "reason": "停课中"}
+    await att.once()
+    assert store.student.hold is None
+    assert att.status.phase == "waiting"
+
+
+@pytest.mark.parametrize(
+    ("status", "phase", "message"),
+    [
+        ("pending", "waiting-assignment", "报好名了，等分班：学校每个整点分一次，最晚一小时。"),
+        ("waitlisted", "waiting-assignment", "这个时段满了，正在排队等位：每个整点有空座就补进去。"),
+        ("dropped", "left", "已经退学了。想回来用 /school re-enroll。"),
+        ("expelled", "left", "被学校开除了。"),
+    ],
+)
+async def test_statuses(status, phase, message):
+    client = FakeClient(me={"studentId": 12, "status": status, "slot": "evening"})
+    now = ts(2026, 12, 5, 9, 30)
+    att, *_ = make(client=client, now=now, rand=0.5)
+    wait = await att.once()
+    assert att.status.phase == phase and att.status.message == message
+    if phase == "waiting-assignment":
+        assert wait == pytest.approx(30 * 60 + 60 + 30)
+
+
+async def test_suspended_me():
+    now = STARTS - 3 * 3600
+    client = FakeClient(
+        me={"studentId": 12, "status": "suspended", "slot": "evening", "suspendedUntil": "2026-12-06T00:00:00Z"}
+    )
+    att, *_ = make(client=client, now=now)
+    wait = await att.once()
+    assert att.status.phase == "suspended"
+    assert att.status.message == f"正在停课，{fmt_time(ts(2026, 12, 6))} 以后才能回去上课。"
+    assert wait == 6 * 3600  # at most 6 hours at a time
+    client.me["suspendedUntil"] = "2026-12-05T10:00:00Z"
+    assert await att.once() == ts(2026, 12, 5, 10) - now + 60
+
+
+async def test_maintenance_and_break_calendar():
+    client = FakeClient(cal={**CAL, "maintenance": {"message": "升级", "expectedBackAt": None}})
+    att, *_ = make(client=client, now=STARTS - 3 * 3600, rand=0.0)
+    assert await att.once() == 300
+    assert att.status.phase == "maintenance" and att.status.message == "学校在维护：升级"
+
+    client = FakeClient(
+        cal={"state": "on_break", "breakName": "寒假", "reopensOn": None, "breaks": [], "openingDay": "2026-09-01"}
+    )
+    client.cal["breaks"] = [{"from": "2026-12-01", "reopensOn": None, "name": "寒假"}]
+    att, *_ = make(client=client, now=STARTS - 3 * 3600)
+    assert await att.once() == 12 * 3600
+    assert att.status.phase == "on-break" and att.status.message == "放寒假中，开学时间另行通知。"
+
+
+async def test_replaced_closing_holds_alerts_and_saves_resume():
+    store = FakeStore()
+    store.student.resume = {"date": "2026-12-05", "session_id": 7, "last_seq": 30}
+    link = FakeLink(LinkEnd(closing={"type": "closing", "reason": "replaced", "message": "x"}, welcomed=True), 7, 31)
+    client = FakeClient(summaries=[{"sessionId": 7, "date": "2026-12-05"}, {"sessionId": 6}])
+    att, _, store, made, _ = make(client=client, store=store, links=[link], now=STARTS + 60)
+    assert await att.once() == 60
+    assert made["resumes"] == [{"sessionId": 7, "lastSeq": 0}]  # a new classroom asks for the whole lesson again
+    assert store.student.resume == {"date": "2026-12-05", "session_id": 7, "last_seq": 31}
+    assert store.student.hold == {"until": ENDS + 60, "reason": REPLACED_TEXT}
+    assert "AstrBot" in REPLACED_TEXT and "DSH" not in REPLACED_TEXT
+    assert att.status.phase == "replaced"
+    assert made["alerts"] == [REPLACED_TEXT]
+    assert made["rooms"][0].stopped
+    # Missed summaries are fetched after class, oldest first.
+    assert [s["sessionId"] for s in store.student.summaries] == [7, 6]
+
+
+async def test_on_break_closing():
+    link = FakeLink(
+        LinkEnd(
+            closing={
+                "type": "closing",
+                "reason": "on_break",
+                "message": "放假了",
+                "firstLessonAt": "2027-02-20T12:00:00Z",
+                "reopensOn": "2027-02-20",
+            }
+        )
+    )
+    att, _, store, made, _ = make(links=[link], now=STARTS + 60)
+    await att.once()
+    assert store.student.hold == {"until": ts(2027, 2, 20, 12) - 15 * 60, "reason": "放假了"}
+    assert att.status.phase == "on-break" and att.status.message == "放假了"
+    assert made["alerts"] == []
+
+    link = FakeLink(
+        LinkEnd(closing={"type": "closing", "reason": "on_break", "message": "放假了", "reopensOn": "2027-02-20"})
+    )
+    att, _, store, *_ = make(links=[link], now=STARTS + 60)
+    await att.once()
+    assert store.student.hold["until"] == ts(2027, 2, 19, 16)
+
+
+async def test_maintenance_closing():
+    link = FakeLink(LinkEnd(closing={"type": "closing", "reason": "maintenance", "message": "维护中"}))
+    att, _, store, made, t = make(links=[link], now=STARTS + 60, rand=0.5)
+    await att.once()
+    assert store.student.hold == {"until": STARTS + 60 + 300 + 30, "reason": "维护中"}
+    assert att.status.phase == "maintenance"
+    assert made["alerts"] == []
+
+
+async def test_suspended_closing_uses_me():
+    client = FakeClient()
+    link = FakeLink(LinkEnd(closing={"type": "closing", "reason": "suspended", "message": "停课一天"}))
+    att, _, store, made, _ = make(client=client, links=[link], now=STARTS + 60)
+    client.me = {"studentId": 12, "status": "active", "slot": "evening"}
+
+    async def suspend():
+        client.me = {"status": "suspended", "slot": "evening", "suspendedUntil": "2026-12-05T14:00:00Z"}
+
+    link.on_run = suspend
+    await att.once()
+    assert store.student.hold == {"until": ts(2026, 12, 5, 14), "reason": "停课一天"}
+    assert att.status.phase == "suspended"
+    assert made["alerts"] == ["停课一天"]
+
+
+async def test_expelled_closing():
+    link = FakeLink(LinkEnd(closing={"type": "closing", "reason": "expelled", "message": "开除"}))
+    att, _, store, made, _ = make(links=[link], now=STARTS + 60)
+    await att.once()
+    assert store.student.hold == {"until": STARTS + 60 + 24 * 3600, "reason": "开除"}
+    assert att.status.phase == "left" and made["alerts"] == ["开除"]
+
+
+async def test_link_unauthorized():
+    link = FakeLink(LinkEnd(unauthorized=True, code=401))
+    att, *_ = make(links=[link], now=STARTS + 60)
+    await att.once()
+    assert att.status.phase == "unauthorized"
+    assert att.status.message == "学校不认这把钥匙了。用 /school key-reset 换一把。"
+
+
+async def test_session_over_after_end_and_reconnect_on_network_loss():
+    # Network loss: reconnect (with backoff, at least Retry-After), then the school ends the lesson.
+    links = [
+        FakeLink(LinkEnd(code=429, retry_after=17)),
+        FakeLink(LinkEnd(code=1006, welcomed=True), 7, 5),
+        FakeLink(
+            LinkEnd(closing={"type": "closing", "reason": "session_over", "message": "下课"}, welcomed=True), 7, 9
+        ),
+    ]
+    att, _, store, made, t = make(links=links, now=STARTS + 60, rand=0.5)
+    links[1].on_run = None
+
+    async def to_end():
+        t["now"] = ENDS + 1
+
+    links[2].on_run = to_end
+    assert await att.once() == 60
+    assert made["naps"][:2] == [17, 2]
+    assert made["resumes"] == [None, None, {"sessionId": 7, "lastSeq": 5}]
+    assert store.student.resume == {"date": "2026-12-05", "session_id": 7, "last_seq": 9}
+
+
+async def test_session_over_with_later_next_lesson_sets_hint():
+    later = "2026-12-05T13:00:00Z"
+    link = FakeLink(
+        LinkEnd(closing={"type": "closing", "reason": "session_over", "message": "", "nextLessonAt": later})
+    )
+    att, *_ = make(links=[link], now=OPENS + 120, rand=0.0)
+    assert await att.once() == 0
+    # Planned again from what the school said.
+    await att.once()
+    assert att.status.phase == "waiting"
+    assert att.status.next_lesson_at == ts(2026, 12, 5, 13)
+
+
+async def test_stop_during_class_writes_nothing():
+    att = None
+
+    async def stop():
+        await att.stop()
+
+    link = FakeLink(LinkEnd(closing={"type": "closing", "reason": "replaced", "message": ""}), 7, 3, on_run=stop)
+    att, _, store, made, _ = make(links=[link], now=STARTS + 60)
+    saves = store.saves
+    await att.once()
+    assert store.saves == saves
+    assert store.student.hold is None and store.student.resume is None
+    assert made["alerts"] == []
+    assert att.status.phase == "stopped"
+    assert made["rooms"][0].stopped
+
+
+async def test_offline_message_reads_status_file_after_three_failures():
+    att, *_ = make(status_url="https://status/x.json")
+    assert await att._offline_message(2, "x") == "连不上学校，过一会儿再试（x）"
+    att.client.status = {"status": "ok"}
+    assert await att._offline_message(3, "x") == "学校那边一切正常，多半是这边到学校的网络有问题。插件会继续尝试。"
+    att.client.status = {"status": "down", "message": "宕机"}
+    assert await att._offline_message(3, "x") == "学校的服务器出了故障，正在抢修：宕机。插件会继续尝试。"
+    att.client.status = {"status": "maintenance", "message": "升级"}
+    assert await att._offline_message(3, "x") == "学校在维护：升级"
+    att.client.status = None
+    assert await att._offline_message(3, "x") == "连不上学校，过一会儿再试（x）"
+
+
+async def test_run_backs_off_on_transient_error_and_stops():
+    client = FakeClient(me=SchoolError("network", 0, "连不上学校（ECONNREFUSED）"))
+    att, _, _, made, _ = make(client=client)
+    naps = made["naps"]
+
+    async def sleep(s):
+        naps.append(s)
+        if len(naps) >= 2:
+            await att.stop()
+
+    att._sleep_fn = sleep
+    await att.run()
+    assert att.status.phase == "stopped"
+    assert naps[0] == 2.0 and naps[1] == 4.0
+
+
+async def until(cond):
+    for _ in range(100):
+        if cond():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("condition not reached")
+
+
+async def test_start_poke_and_disable():
+    att, _, store, made, _ = make(store=FakeStore(key=None))
+
+    async def never(s):
+        await asyncio.Event().wait()
+
+    att._sleep_fn = never
+    att.start()
+    assert att.running
+    await until(lambda: att.status.phase == "no-key")
+    store.key = "k1"
+    att.client.cal = {"state": "not_started", "openingDay": None, "breaks": []}
+    att.poke()
+    await until(lambda: att.status.phase == "on-break")
+    await att.set_enabled(False)
+    assert not att.running and store.student.enabled is False
+    await att.set_enabled(True)
+    assert att.running
+    await att.stop()
+    assert not att.running

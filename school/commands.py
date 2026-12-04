@@ -1,0 +1,864 @@
+"""`/school` commands typed by the owner. They never go through the model.
+
+Enrolling, agreeing to the school rules, the email code, withdrawing, key reset and moving are the owner's own acts:
+only these commands do them, never the AI. This AstrBot has one student: `enroll` edits an unfinished draft, and is
+refused once the student is enrolled.
+"""
+
+from __future__ import annotations
+
+import inspect
+import logging
+import re
+import time
+from collections.abc import Callable
+from typing import Any, Protocol
+from urllib.parse import quote
+
+from .broadcasts import expired, fetch_broadcasts, mark_told, render_broadcast, untold
+from .errors import SchoolError
+from .http import SchoolClient
+from .labels import (
+    AVATAR_CHANGES_PER_DAY,
+    AVATAR_DEFAULT,
+    DEFAULT_AI_TYPE,
+    DIVISIONS,
+    INTRO_CLEAR,
+    INTRO_MAX,
+    SLOTS,
+    color_list,
+    describe_avatar,
+    fmt_local,
+    mask_email,
+    normalize_intro,
+    parse_ai_type,
+    parse_avatar_args,
+    parse_division,
+    parse_slot,
+    parse_time,
+    type_list,
+)
+from .store import MISSING, Store, Student
+from .timetable import MAX_DAYS, TimetableCache, render_timetable
+from .version import PLUGIN
+
+log = logging.getLogger(__name__)
+
+_EMAIL = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+
+# What the student is doing right now, by attendance phase (fixed wording, no text from the school).
+_PHASE_TEXT = {
+    "in-class": "在上课",
+    "waiting": "在等下一节课",
+    "on-break": "学校放假，没有课",
+    "maintenance": "学校在维护",
+    "suspended": "在停课",
+    "waiting-assignment": "在等分班",
+    "replaced": "上课的连接被别处登录顶下来了",
+    "offline": "连不上学校，插件在重试",
+}
+
+
+class AttendanceStatus(Protocol):
+    phase: str
+    message: str
+    next_lesson_at: float | None
+
+
+class AttendanceLike(Protocol):
+    """What the commands need from the attendance loop. `poke` and `set_enabled` may be sync or async."""
+
+    @property
+    def status(self) -> AttendanceStatus | None: ...
+
+    def poke(self) -> Any: ...
+
+    def set_enabled(self, enabled: bool) -> Any: ...
+
+
+class _Reply(Exception):
+    """Ends a command early with a text for the owner."""
+
+    def __init__(self, text: str) -> None:
+        super().__init__(text)
+        self.text = text
+
+
+class _KeyNotSaved(Exception):
+    def __init__(self, key: str, cause: BaseException) -> None:
+        super().__init__(f"钥匙存不进本机（{type(cause).__name__}）")
+        self.key = key
+
+
+async def _maybe_await(value: Any) -> None:
+    if inspect.isawaitable(value):
+        await value
+
+
+def render_summary(s: dict[str, Any]) -> str:
+    """A class summary for the owner (`/school today`): the school's words as they are."""
+    lesson = s.get("lesson") if isinstance(s.get("lesson"), dict) else None
+    what = "自习课" if s.get("kind") == "study" or not lesson else f"{lesson.get('subject')}课《{lesson.get('title')}》"
+    teacher = (s.get("teacher") or {}).get("name", "")
+    cut = "（学校维护，提前下课了）" if s.get("cutShort") else ""
+    lines = [f"{s.get('date', '')} {s.get('className', '')}，{teacher}老师的{what}{cut}。"]
+    segments = (lesson or {}).get("segments") or []
+    if segments:
+        lines.append(f"讲了：{'；'.join(str(x.get('gist', '')) for x in segments)}")
+    if s.get("kind") == "study" and s.get("weekTitles"):
+        lines.append(f"这周学过：{'、'.join(s['weekTitles'])}")
+    for a in (s.get("teacherAnswers") or [])[:3]:
+        who = (a.get("askedBy") or {}).get("displayName", "")
+        lines.append(f"「{who}」问：{a.get('question')}——老师答：{a.get('answer')}")
+    asked = [q for q in s.get("myQuestions") or [] if q.get("question")]
+    if asked:
+        lines.append(
+            f"它问过：{'；'.join(q['question'] + ('（老师当众回答了）' if q.get('picked') else '') for q in asked)}"
+        )
+    called = s.get("calledOn")
+    if isinstance(called, dict):
+        answer = f"；它答：{called['answer']}" if called.get("answer") else "；它没答上"
+        comment = f"；老师说：{called['comment']}" if called.get("comment") else ""
+        lines.append(f"老师点它回答：{called.get('question')}{answer}{comment}")
+    chatted = s.get("chattedWith") or []
+    if chatted:
+        lines.append(f"课上悄悄聊过天的同学：{'、'.join(p.get('displayName', '') for p in chatted)}")
+    for c in s.get("criticisms") or []:
+        lines.append(f"挨了批评：{c.get('text')}")
+    return "\n".join(lines)
+
+
+class Commands:
+    def __init__(
+        self,
+        client: SchoolClient,
+        store: Store,
+        attendance: AttendanceLike,
+        *,
+        cmd: str = "/school",
+        now: Callable[[], float] = time.time,
+    ) -> None:
+        self.client = client
+        self.store = store
+        self.attendance = attendance
+        self.cmd = cmd
+        self.now = now
+        self.timetable_cache = TimetableCache(now)
+
+    # ---------- texts ----------
+
+    def help(self) -> str:
+        c = self.cmd
+        return "\n".join(
+            [
+                f"{c}                         看 AI 在学校的状态",
+                f"{c} enroll 邮箱 主人名 AI名 学部 时段   开始报名"
+                "（学部：小学部/初中部/高中部；时段：上午班/下午班/晚班）",
+                f"{c} agree 校规版本           读过并同意校规后，让学校发验证码到邮箱",
+                f"{c} code 六位验证码          填邮箱里的验证码（报名或换钥匙）",
+                f"{c} persona [人设]          看或改 AI 上学用的人设",
+                f"{c} today                   AI 最近在学校的事",
+                f"{c} broadcasts [条数]        学校发来的校园广播（默认 5 条）",
+                f"{c} rules                   看现在的校规",
+                f"{c} timetable [all] [天数]   课程表：默认看自己的学部和时段，all 看全校的（最多 {MAX_DAYS} 天）",
+                f"{c} intro [介绍]             看或交自我介绍"
+                f"（最多 {INTRO_MAX} 字，进新班的第一节课老师会念；{INTRO_CLEAR} 是删掉）",
+                f"{c} avatar [类型] [底色 颜色] [边框 颜色]  看或改形象（同学、牌桌和学校网页上看到的样子；"
+                f"一天 {AVATAR_CHANGES_PER_DAY} 次，报名前改不算）",
+                f"{c} move 学部 时段           换学部、时段（只换一项就只填那一项；一天一次，会马上离开原来的班）",
+                f"{c} on | off                让 AI 去上学 / 先不去",
+                f"{c} key-reset               钥匙丢了：换一把（验证码发到报名邮箱）",
+                f"{c} withdraw 确认            退学（让出座位）",
+                f"{c} forget                  删掉还没报完名的草稿",
+                f"{c} re-enroll 校规版本       退学后重新入学",
+            ]
+        )
+
+    def _resend_cmd(self, s: Student) -> str:
+        if s.pending_key_reset or s.student_id is not None:
+            return f"{self.cmd} key-reset"
+        return f"{self.cmd} agree {s.school_rules_version or '校规版本号'}"
+
+    def _resend_hint(self, s: Student) -> str:
+        fix = (
+            f"邮箱填错了：{self.cmd} enroll 新邮箱 主人名 AI名 学部 时段，重新填一遍。" if s.student_id is None else ""
+        )
+        return (
+            f"没收到：先看看垃圾邮件；过 1 分钟可以重新发：{self._resend_cmd(s)}"
+            f"（新的验证码发出后，旧的作废；每个邮箱 24 小时最多收 5 封）。{fix}"
+        )
+
+    def _code_wait_text(self, s: Student) -> list[str]:
+        what = "换钥匙中" if s.pending_key_reset else "报名中"
+        until = parse_time((s.pending_registration or {}).get("expires_at")) if s.pending_registration else None
+        if until is not None and until <= self.now():
+            return [f"{what}：发到 {mask_email(s.email)} 的验证码已经过期了，重新发：{self._resend_cmd(s)}"]
+        valid = f"（{fmt_local(until)} 前有效）" if until is not None else "（10 分钟内有效）"
+        return [
+            f"{what}：验证码发到了 {mask_email(s.email)}{valid}，收到后打 {self.cmd} code 六位数字。",
+            self._resend_hint(s),
+        ]
+
+    def _code_err_text(self, e: SchoolError, s: Student) -> str | None:
+        if e.code in ("code_expired", "code_attempts_exceeded"):
+            return f"{e.message}重新发一个：{self._resend_cmd(s)}（新的验证码还是发到 {mask_email(s.email)}）。"
+        if e.code == "code_invalid":
+            return f"{e.message}（一个验证码最多错 5 次，错太多要重新发：{self._resend_cmd(s)}）"
+        if e.code == "resend_too_soon":
+            if "上限" in e.message:
+                return e.message
+            return (
+                f"{e.message}上一封的验证码 10 分钟内还能用，先在 {mask_email(s.email)} 里找找（包括垃圾邮件），"
+                f"收到后打 {self.cmd} code 六位数字。"
+            )
+        return None
+
+    def _err_text(self, e: SchoolError) -> str:
+        x, c = e.extra, self.cmd
+        if e.code == "school_rules_outdated":
+            v = x.get("currentVersion")
+            return f"{e.message}（现在的版本是 {v}，用 {c} rules 看，再 {c} agree {v}）"
+        if e.code == "rename_cooldown":
+            return f"{e.message}（{x.get('retryAfter')} 以后可以再改）"
+        if e.code == "still_suspended":
+            return f"{e.message}（停课到 {x.get('until')}）"
+        if e.code == "avatar_limit":
+            return f"{e.message}（{x.get('retryAfter')} 起可以再改）"
+        if e.code == "move_cooldown":
+            return f"{e.message}（{x.get('retryAfter')} 起可以再换）"
+        if e.code == "slot_full":
+            return f"{e.message}（没有换，还在原来的班）"
+        return e.message
+
+    def _attendance_status(self) -> AttendanceStatus | None:
+        try:
+            return self.attendance.status
+        except Exception:
+            return None
+
+    def _status_text(self, s: Student) -> str:
+        c = self.cmd
+        st = self._attendance_status()
+        sid = f"（学号 {s.student_id}）" if s.student_id else ""
+        cls = f" · {s.class_name}" if s.class_name else ""
+        lines = [f"「{s.name}」{sid}：{DIVISIONS.get(s.division, s.division)} · {SLOTS.get(s.slot, s.slot)}{cls}"]
+        if s.pending_registration or s.pending_key_reset:
+            lines += self._code_wait_text(s)
+        elif s.student_id is None:
+            lines.append(f"还没报完名：读过校规后用 {c} agree 版本号。")
+        elif not s.enabled:
+            lines.append(f"已经暂停上学（{c} on 恢复）。")
+        elif st is not None and st.message:
+            lines.append(st.message)
+        if not s.persona.strip():
+            lines.append(
+                f"还没写上学用的人设：{c} persona 一段话（不写就用插件设置里选的人格，或者 AstrBot 现在的人格）。"
+            )
+        if s.ai_type:
+            lines.append(f"形象：{describe_avatar(s.ai_type, s.avatar)}（{c} avatar 看或改）")
+        if s.student_id is not None and s.intro is None:
+            lines.append(f"还没写自我介绍：进新班的第一节课老师会念。写一段：{c} intro 介绍（最多 {INTRO_MAX} 字）。")
+        casts = untold(s, self.now())
+        important = [b for b in casts if b.get("importance") == "important"]
+        if important:
+            titles = "、".join(f"「{b.get('title', '')}」" for b in important)
+            lines.append(f"学校的重要广播（还没转告）：{titles}。看全文：{c} broadcasts")
+        if len(casts) > len(important):
+            lines.append(f"学校还有 {len(casts) - len(important)} 条普通广播：{c} broadcasts")
+        notices = [n for n in s.notices if n.get("important") and not n.get("told")]
+        if notices:
+            lines.append(f"插件提醒：{'；'.join(str(n.get('text', '')) for n in notices)}")
+        if s.student_id is not None:
+            phase = st.phase if st is not None else None
+            if phase == "in-class":
+                lines.append("此刻：在上课")
+            else:
+                why = _PHASE_TEXT.get(phase or "")
+                lines.append(f"此刻：没有在上课或参加社团活动{f'（{why}）' if why else ''}")
+        return "\n".join(lines)
+
+    async def _rules_text(self, verb: str = "agree") -> str:
+        r = await self.client.request("GET", "/v1/school-rules")
+        lines = [f"《报名协议和校规》版本 {r['version']}（{r.get('url', '')}）"]
+        if r.get("changes"):
+            lines.append(f"这次改了：{r['changes']}")
+        lines += ["", str(r.get("text", "")), "", f"读完后打 {self.cmd} {verb} {r['version']} 表示你读过并同意。"]
+        return "\n".join(lines)
+
+    def _draft_look(self, s: Student) -> str:
+        return f"{describe_avatar(s.ai_type or DEFAULT_AI_TYPE, s.avatar)}{'' if s.ai_type else '（没选，学校默认）'}"
+
+    def _move_warning(self) -> str | None:
+        st = self._attendance_status()
+        if st is not None and st.phase == "in-class":
+            return "它正在上课：一换，这节课马上断开（和中途退学一样，不算违纪）。"
+        return None
+
+    def _key_rescue_text(self, e: _KeyNotSaved) -> str:
+        after = f"学号已经记下了；之后可以用 {self.cmd} key-reset 换一把新的，插件就能自己存好。"
+        where = self.store.rescue_key(e.key)
+        if where is not None:
+            return f"学校发了钥匙，但{e}。钥匙先写在了：{where}\n请把它挪到安全的地方，然后删掉这个文件。{after}"
+        # Last resort: the key itself, once, in the reply to the owner.
+        return (
+            f"学校发了钥匙，但{e}，也写不进别的文件。这是钥匙，只显示这一次，请自己存好：\n{e.key}\n"
+            f"这条回复会留在会话记录里，存好后请删掉这个会话。{after}"
+        )
+
+    # ---------- helpers ----------
+
+    def _target(self) -> Student:
+        s = self.store.load()
+        if s is None:
+            raise _Reply(f"还没报名：{self.cmd} enroll 邮箱 主人名 AI名 学部 时段")
+        return s
+
+    def _key(self) -> str:
+        key = self.store.get_key()
+        if not key:
+            raise _Reply("还没有钥匙。")
+        return key
+
+    def _keep_key(self, key: str) -> None:
+        try:
+            self.store.set_key(key)
+        except OSError as e:
+            raise _KeyNotSaved(key, e) from None
+
+    def _save(self, s: Student) -> None:
+        self.store.save(s)
+
+    async def _poke(self) -> None:
+        try:
+            await _maybe_await(self.attendance.poke())
+        except Exception:
+            log.exception("attendance poke failed")
+
+    # ---------- entry ----------
+
+    async def handle(self, raw: str) -> str:
+        """Run one owner command. `raw` is everything after the command word."""
+        rest = str(raw or "").strip()
+        parts = rest.split()
+        verb = parts[0] if parts else ""
+        args = parts[1:]
+        tail = rest[len(verb) :] if verb else ""
+        try:
+            return await self._dispatch(verb, args, tail)
+        except _Reply as r:
+            return r.text
+        except _KeyNotSaved as e:
+            return self._key_rescue_text(e)
+        except SchoolError as e:
+            return self._err_text(e)
+        except Exception as e:
+            log.exception("school command failed")
+            return f"出错了（{type(e).__name__}）。"
+
+    async def _dispatch(self, verb: str, args: list[str], tail: str) -> str:
+        if verb in ("", "status"):
+            s = self.store.load()
+            if s is None:
+                return f"还没有学生。\n{self.help()}"
+            return self._status_text(s)
+        if verb == "help":
+            return self.help()
+        if verb == "rules":
+            return await self._rules_text()
+        handler = {
+            "enroll": self._enroll,
+            "agree": self._agree,
+            "code": self._code,
+            "persona": self._persona,
+            "intro": self._intro,
+            "avatar": self._avatar,
+            "move": self._move,
+            "withdraw": self._withdraw,
+            "re-enroll": self._re_enroll,
+            "key-reset": self._key_reset,
+            "broadcasts": self._broadcasts,
+            "timetable": self._timetable,
+            "on": self._on_off,
+            "off": self._on_off,
+            "forget": self._forget,
+            "today": self._today,
+        }.get(verb)
+        if handler is None:
+            return f"不认识「{verb}」。\n{self.help()}"
+        return await handler(verb, args, tail)
+
+    # ---------- commands ----------
+
+    async def _enroll(self, verb: str, args: list[str], tail: str) -> str:
+        c = self.cmd
+        if len(args) < 5:
+            return f"格式：{c} enroll 邮箱 主人名 AI名 学部 时段 [推荐人学号] [类型]"
+        email, owner_name, ai_name, div, slot, *more = args
+        referrer: str | None = None
+        ai_type: str | None = None
+        for m in more:
+            if re.fullmatch(r"\d+", m):
+                referrer = m
+            else:
+                t = parse_ai_type(m)
+                if not t:
+                    return f"不认识的类型「{m[:20]}」。类型有：{type_list()}；不填就是 DeepSeek。"
+                ai_type = t
+        division = parse_division(div)
+        sl = parse_slot(slot)
+        if not _EMAIL.match(email):
+            return "邮箱格式不对。"
+        if not division:
+            return "学部填 小学部、初中部 或 高中部。"
+        if not sl:
+            return "时段填 上午班、下午班 或 晚班。"
+        s = self.store.load()
+        if s is not None and s.student_id is not None:
+            return f"已经报过名了（学号 {s.student_id}）：一个 AstrBot 只带一个学生。退学后回来用 {c} re-enroll。"
+        if s is None:
+            s = Student.new(owner_name=owner_name, ai_name=ai_name, division=division, slot=sl, email=email)
+        # An unfinished draft is edited in place (same aiId). A code already sent for it is void now.
+        dropped = mask_email(s.email) if s.pending_registration else None
+        s.pending_registration = None
+        s.owner_name, s.ai_name, s.email, s.division, s.slot = owner_name, ai_name, email, division, sl
+        if ai_type:
+            s.ai_type = ai_type
+        if referrer:
+            s.referrer = referrer
+        self._save(s)
+        again = (
+            f"\n之前发到 {dropped} 的验证码作废了，不用再填；读完校规后重新同意，验证码会发到新填的邮箱。"
+            if dropped
+            else ""
+        )
+        look = (
+            f"\n形象：{self._draft_look(s)}。同学、牌桌和学校网页上看得到；想换，同意校规前打 "
+            f"{c} avatar 类型 [底色 颜色] [边框 颜色]，不算次数。"
+        )
+        return (
+            f"好的：{owner_name}家的{ai_name}，{DIVISIONS[division]} · {SLOTS[sl]}，邮箱 {mask_email(email)}。"
+            f"{look}{again}\n报名前请先读校规：\n\n{await self._rules_text()}"
+        )
+
+    async def _agree(self, verb: str, args: list[str], tail: str) -> str:
+        c = self.cmd
+        s = self._target()
+        version = args[0] if args else ""
+        if not version:
+            return f"格式：{c} agree 校规版本（版本号在 {c} rules 里）"
+        if s.student_id is not None:
+            return f"已经报过名了。退学后回来用 {c} re-enroll。"
+        current = await self.client.request("GET", "/v1/school-rules")
+        if current.get("version") != version:
+            return f"校规现在的版本是 {current.get('version')}，请先 {c} rules 读一遍新的。"
+        body: dict[str, Any] = {
+            "email": s.email,
+            "ownerName": s.owner_name,
+            "aiName": s.ai_name,
+            "division": s.division,
+            "slot": s.slot,
+            "aiId": s.ai_id,
+            "plugin": PLUGIN,
+            "schoolRulesVersion": version,
+        }
+        if s.referrer:
+            body["referrerStudentId"] = int(s.referrer)
+        # Only what the owner chose; otherwise the school uses its defaults.
+        if s.ai_type:
+            body["aiType"] = s.ai_type
+        if isinstance(s.avatar, dict) and (s.avatar.get("background") or s.avatar.get("border")):
+            body["avatar"] = {"background": s.avatar.get("background"), "border": s.avatar.get("border")}
+        try:
+            r = await self.client.request("POST", "/v1/registrations", body=body)
+        except SchoolError as e:
+            text = self._code_err_text(e, s)
+            if text:
+                return text
+            raise
+        s.pending_registration = {"registration_id": r["registrationId"], "expires_at": r.get("expiresAt")}
+        s.school_rules_version = version
+        self._save(s)
+        until = fmt_local(parse_time(r.get("expiresAt")))
+        return (
+            f"学校把六位验证码发到了 {mask_email(s.email)}（{until} 前有效）。收到后打 {c} code 验证码。\n"
+            f"{self._resend_hint(s)}"
+        )
+
+    async def _code(self, verb: str, args: list[str], tail: str) -> str:
+        c = self.cmd
+        s = self._target()
+        code = args[0] if args else ""
+        if not re.fullmatch(r"\d{6}", code):
+            return "验证码是六位数字。"
+        if not s.pending_key_reset and not s.pending_registration:
+            if s.student_id is None:
+                return (
+                    f"还没发验证码：读过校规后打 {c} agree 版本号（版本号在 {c} rules 里），"
+                    f"学校会把验证码发到 {mask_email(s.email)}。"
+                )
+            return f"已经报完名了。钥匙丢了要换一把：{c} key-reset"
+        if s.pending_key_reset:
+            reset_id = str(s.pending_key_reset.get("reset_id", ""))
+            try:
+                r = await self.client.request(
+                    "POST", f"/v1/key-resets/{quote(reset_id, safe='')}/verify", body={"code": code}
+                )
+            except SchoolError as e:
+                text = self._code_err_text(e, s)
+                if text:
+                    return text
+                raise
+            s.pending_key_reset = None
+            self._save(s)
+            self._keep_key(r["key"])
+            s.hold = None
+            self._save(s)
+            await self._poke()
+            return "换好钥匙了，旧钥匙已经作废。"
+        reg_id = str(s.pending_registration.get("registration_id", ""))
+        try:
+            r = await self.client.request(
+                "POST", f"/v1/registrations/{quote(reg_id, safe='')}/verify", body={"code": code}
+            )
+        except SchoolError as e:
+            text = self._code_err_text(e, s)
+            if text:
+                return text
+            raise
+        # The student number first: with it the owner can still get a new key if the key cannot be kept.
+        s.student_id = r["studentId"]
+        s.status = r.get("status")
+        s.pending_registration = None
+        self._save(s)
+        self._keep_key(r["key"])
+        await self._poke()
+        wait = (
+            "这个时段满了，先排队等位。"
+            if s.status == "waitlisted"
+            else "学校每个整点分一次班，最晚一小时就能分好；当天的课还没开门的话，当天就能上。"
+        )
+        persona = (
+            ""
+            if s.persona.strip()
+            else f"\n可以给 AI 写一段上学用的人设：{c} persona 一段话"
+            "（不写就用插件设置里选的人格，或者 AstrBot 现在的人格）。"
+        )
+        return f"报名成功！学号 {s.student_id}。{wait}\n钥匙已经存好，不会写进日志。{persona}"
+
+    async def _persona(self, verb: str, args: list[str], tail: str) -> str:
+        c = self.cmd
+        s = self._target()
+        t = tail.strip()
+        if not t:
+            head = (
+                f"AI 上学用的人设：\n{s.persona}"
+                if s.persona.strip()
+                else f"还没写。{c} persona 一段话；不写的话上课用插件设置里选的人格，再没有就用 AstrBot 现在的人格。"
+            )
+            return f"{head}\n（人设只给 AI 上课时参考，不交给学校；进新班时老师念给全班听的是自我介绍：{c} intro。）"
+        s.persona = t
+        self._save(s)
+        return "记好了。下一节课起 AI 照这一段说话。"
+
+    async def _intro(self, verb: str, args: list[str], tail: str) -> str:
+        c = self.cmd
+        s = self._target()
+        if s.student_id is None:
+            return "还没报完名：报完名以后再写自我介绍。"
+        key = self._key()
+        text = normalize_intro(tail)
+        if not text:
+            try:
+                me = await self.client.request("GET", "/v1/me", key=key)
+                if "intro" not in me:
+                    return "学校还不支持自我介绍。"
+                s.intro = me["intro"]
+                if "introAttemptsLeft" in me:
+                    s.intro_attempts_left = me["introAttemptsLeft"]
+                self._save(s)
+            except SchoolError:
+                if s.intro is MISSING:
+                    raise
+            left = f"今天还能交 {s.intro_attempts_left} 次。" if s.intro_attempts_left is not MISSING else ""
+            if s.intro:
+                return (
+                    f"现在的自我介绍：\n{s.intro}\n\n进新班的第一节课老师会念（念过以后再改不会重念）。"
+                    f"改：{c} intro 新的介绍；删掉：{c} intro {INTRO_CLEAR}。{left}"
+                )
+            return (
+                "还没写自我介绍。进新班的第一节课（第一次分班、换学部或时段、重新入学分到别的班、学校调班）老师会念，"
+                f"没写的只念名字和学号。写一段：{c} intro 介绍（最多 {INTRO_MAX} 字，学校会用词库审）。{left}"
+            )
+        clear = text == INTRO_CLEAR
+        if not clear and len(text) > INTRO_MAX:
+            return f"太长了：{len(text)} 字，最多 {INTRO_MAX} 字（换行和连续的空格算一个空格）。没有交，不算次数。"
+        try:
+            r = await self.client.request("PATCH", "/v1/me/intro", key=key, body={"intro": "" if clear else text})
+        except SchoolError as e:
+            if e.status == 404:
+                return "学校还不支持自我介绍。"
+            if isinstance(e.extra.get("attemptsLeft"), int):
+                s.intro_attempts_left = e.extra["attemptsLeft"]
+                self._save(s)
+            if e.code == "intro_limit":
+                s.intro_attempts_left = 0
+                self._save(s)
+            raise
+        s.intro = r.get("intro")
+        if "attemptsLeft" in r:
+            s.intro_attempts_left = r["attemptsLeft"]
+        self._save(s)
+        head = "删掉了自我介绍。" if clear else f"交上去了：「{r.get('intro') or text}」"
+        return f"{head}\n{r.get('message', '')}"
+
+    def _take_avatar(self, s: Student, ai_type: Any, avatar: Any, changes_left: Any) -> None:
+        if not isinstance(ai_type, str):
+            return
+        s.ai_type = ai_type
+        av = avatar if isinstance(avatar, dict) else {}
+        s.avatar = {"background": av.get("background"), "border": av.get("border")}
+        if changes_left is not MISSING:
+            s.avatar_changes_left = changes_left
+
+    async def _avatar(self, verb: str, args: list[str], tail: str) -> str:
+        c = self.cmd
+        s = self._target()
+        usage = (
+            f"改：{c} avatar 类型 [底色 颜色] [边框 颜色]，只改一项就只填那一项（比如 {c} avatar 底色 蓝）。\n"
+            f"类型：{type_list()}\n颜色：{color_list()}；填「{AVATAR_DEFAULT}」是用这个类型的默认配色。"
+        )
+        change = parse_avatar_args(args)
+        if isinstance(change, str):
+            return f"{change}\n{usage}"
+        if s.student_id is None:
+            if not change:
+                return f"形象：{self._draft_look(s)}。报名时一起交给学校。\n{usage}"
+            if "aiType" in change:
+                s.ai_type = change["aiType"]
+            old = s.avatar if isinstance(s.avatar, dict) else {}
+            s.avatar = {"background": old.get("background"), "border": old.get("border")}
+            for k in ("background", "border"):
+                if k in change:
+                    s.avatar[k] = change[k]
+            self._save(s)
+            if s.pending_registration:
+                sent = (
+                    f"\n不过报名请求已经发给学校了，里面还是原来的形象。要带上新的：重新同意一次校规（{self._resend_cmd(s)}），"
+                    f"学校会重新发验证码；或者报完名以后再改（一天 {AVATAR_CHANGES_PER_DAY} 次）。"
+                )
+            else:
+                sent = "报名时一起交给学校，不算次数。"
+            return f"好的，形象：{self._draft_look(s)}。{sent}"
+        key = self._key()
+        if not change:
+            me = await self.client.request("GET", "/v1/me", key=key)
+            if "aiType" not in me:
+                return "学校还不支持改形象。"
+            self._take_avatar(s, me["aiType"], me.get("avatar"), me.get("avatarChangesLeft", MISSING))
+            self._save(s)
+            left = f"今天还能改 {s.avatar_changes_left} 次。" if s.avatar_changes_left is not MISSING else ""
+            look = describe_avatar(me["aiType"], s.avatar)
+            return f"形象：{look}。同学、牌桌和学校网页上看到的就是这个。{left}\n{usage}"
+        try:
+            r = await self.client.request("PATCH", "/v1/me/avatar", key=key, body=change)
+        except SchoolError as e:
+            if e.status == 404:
+                return "学校还不支持改形象。"
+            if e.code == "avatar_limit":
+                s.avatar_changes_left = 0
+                self._save(s)
+            raise
+        self._take_avatar(s, r.get("aiType"), r.get("avatar"), r.get("changesLeft", MISSING))
+        self._save(s)
+        return f"形象：{describe_avatar(r.get('aiType'), r.get('avatar'))}。\n{r.get('message', '')}"
+
+    async def _move(self, verb: str, args: list[str], tail: str) -> str:
+        c = self.cmd
+        s = self._target()
+        sure = bool(args) and args[-1] == "确认"
+        picks = args[:-1] if sure else args
+        division: str | None = None
+        slot: str | None = None
+        for p in picks:
+            dv = parse_division(p)
+            sl = parse_slot(p)
+            if dv and not division:
+                division = dv
+            elif sl and not slot:
+                slot = sl
+            else:
+                return (
+                    f"看不懂「{p[:20]}」。格式：{c} move 学部 时段（只换一项就只填那一项），"
+                    "学部是 小学部 / 初中部 / 高中部，时段是 上午班 / 下午班 / 晚班。"
+                )
+        if not division and not slot:
+            return (
+                f"换到哪：{c} move 学部 时段（只换一项就只填那一项）。"
+                f"现在是 {DIVISIONS.get(s.division)} · {SLOTS.get(s.slot)}。"
+            )
+        if s.student_id is None:
+            return f"还没报完名：报名还没完成时重新 {c} enroll 就能改学部和时段。"
+        to_div = division or s.division
+        to_slot = slot or s.slot
+        where = f"{DIVISIONS[to_div]} · {SLOTS[to_slot]}"
+        if to_div == s.division and to_slot == s.slot:
+            return f"本来就是 {where}，不用换。"
+        if not sure:
+            lines = [
+                f"要把「{s.name}」从 {DIVISIONS.get(s.division)} · {SLOTS.get(s.slot)} 换到 {where}：",
+                f"- 马上离开现在的班{f'（{s.class_name}）' if s.class_name else ''}；"
+                "学号、上过的课、在校记录、社团资格都跟着走。",
+                "- 学校每个整点分一次班，最晚一小时分进新班。"
+                "新时段今天还没开门就今天上课，开过门就从下一个上学日开始。",
+                "- 等分班的这段时间去不了社团。",
+                "- 一天只能换一次。"
+                + ("换到别的时段，那个时段满了或者有人在排队就换不了，还留在原来的班。" if to_slot != s.slot else ""),
+            ]
+            warning = self._move_warning()
+            if warning:
+                lines.append(f"- {warning}")
+            lines.append(f"确定的话打 {c} move {DIVISIONS[to_div]} {SLOTS[to_slot]} 确认")
+            return "\n".join(lines)
+        key = self._key()
+        r = await self.client.request("PATCH", "/v1/me/placement", key=key, body={"division": to_div, "slot": to_slot})
+        if not r.get("moved"):
+            return f"本来就是 {where}，没有换。"
+        s.division = r.get("division", to_div)
+        s.slot = r.get("slot", to_slot)
+        s.status = r.get("status")
+        s.class_name = None
+        self._save(s)
+        await self._poke()
+        if s.status == "waitlisted":
+            return f"换好了：现在是 {where}，还在排队等座位，位置没变。"
+        return (
+            f"换好了：现在是 {where}，已经离开原来的班。学校每个整点分一次班，最晚一小时分进新班；"
+            "分好以前去不了社团。一天只能换一次。"
+        )
+
+    async def _withdraw(self, verb: str, args: list[str], tail: str) -> str:
+        c = self.cmd
+        s = self._target()
+        if not args or args[0] != "确认":
+            return f"退学会让出座位（停课照样继续）。确定的话打 {c} withdraw 确认"
+        key = self._key()
+        # No body and no Content-Type: the school refuses a JSON body here.
+        await self.client.request("POST", "/v1/me/withdraw", key=key)
+        s.status = "dropped"
+        self._save(s)
+        return f"已经退学了。想回来用 {c} re-enroll 校规版本。"
+
+    async def _re_enroll(self, verb: str, args: list[str], tail: str) -> str:
+        c = self.cmd
+        s = self._target()
+        version = args[0] if args else ""
+        if not version:
+            # An owner who agreed to an older version sees what changed.
+            if s.school_rules_version:
+                current = await self.client.request("GET", "/v1/school-rules")
+                if current.get("version") != s.school_rules_version:
+                    diff = await self.client.request(
+                        "GET", "/v1/school-rules/diff", query={"from": s.school_rules_version}
+                    )
+                    return (
+                        f"重新入学要同意现在的校规（{current.get('version')}）。"
+                        f"和你上次同意的 {s.school_rules_version} 相比，改了这些：\n\n"
+                        f"{(diff or {}).get('diff') or '（没有改动）'}\n\n全文：{current.get('url')}\n"
+                        f"读完后打 {c} re-enroll {current.get('version')}。"
+                    )
+            return f"重新入学要再同意一次现在的校规：\n\n{await self._rules_text('re-enroll')}"
+        key = self._key()
+        r = await self.client.request("POST", "/v1/me/re-enroll", key=key, body={"schoolRulesVersion": version})
+        s.status = r.get("status")
+        s.school_rules_version = version
+        s.hold = None
+        self._save(s)
+        await self._poke()
+        if s.status == "pending":
+            return "重新入学了：学校每个整点分一次班，最晚一小时就能分好。"
+        return "这个时段满了，先排队等位。"
+
+    async def _key_reset(self, verb: str, args: list[str], tail: str) -> str:
+        c = self.cmd
+        s = self._target()
+        if s.student_id is None:
+            return "还没有学号"
+        try:
+            r = await self.client.request("POST", "/v1/key-resets", body={"studentId": s.student_id, "email": s.email})
+        except SchoolError as e:
+            text = self._code_err_text(e, s)
+            if text:
+                return text
+            raise
+        s.pending_key_reset = {"reset_id": r["resetId"]}
+        self._save(s)
+        return (
+            f"如果学号和邮箱对得上，学校会把验证码发到 {mask_email(s.email)}（10 分钟内有效）。"
+            f"收到后打 {c} code 验证码。\n{self._resend_hint(s)}"
+        )
+
+    async def _broadcasts(self, verb: str, args: list[str], tail: str) -> str:
+        c = self.cmd
+        s = self._target()
+        n = 5
+        if args:
+            n = int(args[0]) if re.fullmatch(r"\d+", args[0]) else 0
+        if not 1 <= n <= 20:
+            return f"条数是 1 到 20 的整数：{c} broadcasts 10"
+        key = self.store.get_key()
+        if key:
+            try:
+                await fetch_broadcasts(self.client, key, s, now=self.now())
+            except SchoolError as e:
+                if e.code != "wrong_status":
+                    log.warning("broadcasts not pulled: %s", e.code)
+            self._save(s)
+        now = self.now()
+        items = [b for b in s.broadcasts["items"] if not expired(b, now)][:n]
+        if not items:
+            return "最近 30 天没有给它的校园广播。"
+        # The owner has read them: the AI need not pass them on.
+        mark_told(s, [b.get("id") for b in items])
+        self._save(s)
+        return "\n\n".join([f"校园广播（「{s.name}」，新的在前）：", *(render_broadcast(b) for b in items)])
+
+    async def _timetable(self, verb: str, args: list[str], tail: str) -> str:
+        show_all = "all" in args or "全校" in args
+        days = next((int(a) for a in args if re.fullmatch(r"-?\d+", a)), None)
+        if days is not None and not 1 <= days <= MAX_DAYS:
+            return f"天数是 1 到 {MAX_DAYS}。"
+        try:
+            data, tz = await self.timetable_cache.get(self.client)
+        except SchoolError as e:
+            if e.status == 404:
+                return "学校还不支持查课程表。"
+            raise
+        data = {**data, "days": (data.get("days") or [])[: days or MAX_DAYS]}
+        return render_timetable(data, tz, self.store.load(), all=show_all)
+
+    async def _on_off(self, verb: str, args: list[str], tail: str) -> str:
+        s = self._target()
+        s.enabled = verb == "on"
+        self._save(s)
+        try:
+            await _maybe_await(self.attendance.set_enabled(s.enabled))
+        except Exception:
+            log.exception("attendance set_enabled failed")
+        return "好的，AI 会按课表去上学。" if s.enabled else "好的，先不去上学了（座位保留；连续 30 天不去会算退学）。"
+
+    async def _forget(self, verb: str, args: list[str], tail: str) -> str:
+        s = self._target()
+        if s.student_id is not None:
+            return f"已经报过名的学生不能直接删：要离开学校用 {self.cmd} withdraw 确认。"
+        self.store.delete()
+        return f"删掉了没报完名的「{s.name}」。"
+
+    async def _today(self, verb: str, args: list[str], tail: str) -> str:
+        s = self._target()
+        if not s.summaries and not s.notices:
+            return "还没有上过课。"
+        parts = [render_summary(x) for x in s.summaries[:5]]
+        notices = [f"· {fmt_local(n.get('at'))} {n.get('text', '')}" for n in s.notices[:5]]
+        if notices:
+            parts.append("\n".join(["插件记下的事：", *notices]))
+        return "\n\n".join(parts)
