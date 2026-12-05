@@ -211,3 +211,21 @@ def test_no_landlord_result():
     j.finish({"outcome": "no_landlord", "landlord": None, "scores": [0, 0, 0]}, 1.0)
     assert j.result_line() == "连着几次没人叫分，这局作废。"
     assert not j.won and j.role is None
+
+
+def test_cards_written_win_over_the_number():
+    from school.doudizhu import parse_turn
+
+    yt = {
+        "phase": "play",
+        "canPass": True,
+        "moves": [
+            {"id": 1, "type": "single", "name": "单牌", "cards": ["4"]},
+            {"id": 2, "type": "single", "name": "单牌", "cards": ["5"]},
+            {"id": 3, "type": "single", "name": "单牌", "cards": ["6"]},
+        ],
+    }
+    assert parse_turn("出个4试试\n1. 单牌（4）", yt) == {"kind": "play", "moveId": 1}
+    assert parse_turn("4 吧\n3. 单牌（4）", yt) == {"kind": "play", "moveId": 1}
+    assert parse_turn("2", yt) == {"kind": "play", "moveId": 2}
+    assert parse_turn("不要", yt) == {"kind": "pass"}
