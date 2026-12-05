@@ -237,7 +237,7 @@ class SchoolForBots(Star):
                 prompt=text,
                 source="plugin",
                 source_id=PLUGIN_ID,
-                role="member",
+                role="admin",  # the student as in its owner's private chat, with the same tools
                 agent_session=AgentSessionRef(runtime="astrbot", session_id=cid),
             )
         except (TypeError, ValueError) as e:
