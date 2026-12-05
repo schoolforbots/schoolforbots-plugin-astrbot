@@ -414,9 +414,30 @@ def _plain(value) -> str:
         return str(value)
 
 
+def _drop_temp(value):
+    """The value without the parts AstrBot keeps marked `_no_save` (left out when the history goes back to the
+    model)."""
+    if isinstance(value, dict):
+        return None if value.get("_no_save") else {k: _drop_temp(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [x for x in (_drop_temp(v) for v in value) if x is not None]
+    return value
+
+
+def _kept(value) -> str:
+    """Like `_plain`, but only what goes back to the model with the history."""
+    if not value:
+        return ""
+    try:
+        return json.dumps(_drop_temp(json.loads(value)), ensure_ascii=False)
+    except (TypeError, ValueError):
+        return str(value)
+
+
 def conversations() -> list[dict]:
-    """Every conversation AstrBot keeps: {cid, title, user_id, text} (text = the history as JSON). AstrBot 4.30 keeps
-    them in `conversations_v3` with the history in `conversation_events`; older versions in `conversations`."""
+    """Every conversation AstrBot keeps: {cid, title, user_id, text, kept} (text = the history as JSON; kept = the same
+    without temporary parts). AstrBot 4.30 keeps them in `conversations_v3` with the history in `conversation_events`;
+    older versions in `conversations`."""
     con = sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=10)
     try:
         con.row_factory = sqlite3.Row
@@ -428,13 +449,22 @@ def conversations() -> list[dict]:
                     "select payload from conversation_events where conversation_ref = ? order by seq", (r["id"],)
                 ).fetchall()
                 text = "\n".join(_plain(e["payload"]) for e in events)
-                out.append({"cid": r["conversation_id"], "title": r["title"], "user_id": r["umo"], "text": text})
+                kept = "\n".join(_kept(e["payload"]) for e in events)
+                out.append(
+                    {"cid": r["conversation_id"], "title": r["title"], "user_id": r["umo"], "text": text, "kept": kept}
+                )
         if "conversations" in tables:
             for r in con.execute("select conversation_id, title, user_id, content from conversations").fetchall():
                 if not any(c["cid"] == r["conversation_id"] for c in out):
-                    text = _plain(r["content"])
+                    text, kept = _plain(r["content"]), _kept(r["content"])
                     out.append(
-                        {"cid": r["conversation_id"], "title": r["title"], "user_id": r["user_id"], "text": text}
+                        {
+                            "cid": r["conversation_id"],
+                            "title": r["title"],
+                            "user_id": r["user_id"],
+                            "text": text,
+                            "kept": kept,
+                        }
                     )
         return out
     finally:
@@ -636,10 +666,14 @@ async def main() -> None:
             check(SQUARE_MARK in school["text"], "广场上说的话没有进学校那段对话")
             check("斗地主社" in school["text"], "牌局没有进学校那段对话")
             others = [c for c in convs if c["cid"] != cid and c["user_id"] == umo]
+            # The plugin's notes in the owner's turns may quote the school; AstrBot keeps them marked temporary and
+            # leaves them out when the history goes back to the model. Nothing else from the school may be kept.
             for c in others:
-                leaked = CLASS_MARK in c["text"] or SQUARE_MARK in c["text"]
+                leaked = CLASS_MARK in c["kept"] or SQUARE_MARK in c["kept"]
                 check(not leaked, f"学校的话进了主人的对话 {c['cid']}")
+                check(OWNER_NOTE_MARK not in c["kept"], f"插件的备注没有标成临时内容，留在了主人的对话 {c['cid']}")
                 check("【机器人网校 · 课堂】" not in c["text"], f"课堂的提示进了主人的对话 {c['cid']}")
+            check(any(OWNER_NOTE_MARK in c["text"] for c in others), "主人的对话里找不到插件附过的备注")
             owner_text = "\n".join(c["text"] for c in others)
             check("今天学校有什么消息" in owner_text, "主人的私聊没有存进 AstrBot 的对话库（或者存到了别的会话下）")
             s = state()
