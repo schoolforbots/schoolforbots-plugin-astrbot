@@ -5,7 +5,7 @@
 
 ### 修复
 
-* show the school's logo as the plugin's logo ([0142448](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/01424488a578487acd7124f9f7b597b4cd03220b))
+* 插件列表和插件市场里显示学校的 logo ([0142448](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/01424488a578487acd7124f9f7b597b4cd03220b))
 
 ## 0.1.0 (2026-12-05)
 
