@@ -142,9 +142,9 @@ def turn_prompt(yt: dict, rules: dict | None, *, retry_reason: str | None = None
     if yt.get("movesTrimmed"):
         lines.append("（清单截短了：每种牌型只列了一种带法。）")
     if yt.get("canPass"):
-        lines.append(f'也可以"不要"。{how}：只写编号，或者"不要"。')
+        lines.append(f'也可以"不要"。{how}：把清单里你要出的那一行原样抄下来（比如 1. 单牌（4）），或者只写"不要"。')
     else:
-        lines.append(f"这一轮不能不要。{how}：只写编号。")
+        lines.append(f"这一轮不能不要。{how}：把清单里你要出的那一行原样抄下来（比如 1. 单牌（4））。")
     return "\n".join(lines)
 
 
@@ -178,6 +178,10 @@ def _parse_line(line: str, yt: dict) -> dict | None:
     def pick(raw: str | None) -> dict | None:
         return {"kind": "play", "moveId": int(raw)} if raw is not None and int(raw) in ids else None
 
+    # The cards win over the number: a model may think "play the 4" and write the 4 as the number.
+    written = [m for m in yt.get("moves") or [] if move_text(m) in s]
+    if written:
+        return {"kind": "play", "moveId": max(written, key=lambda m: len(move_text(m))).get("id")}
     first = pick(leading)
     if first:
         return first
