@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/compare/v0.1.0...v0.1.1) (2026-12-05)
+
+
+### 修复
+
+* show the school's logo as the plugin's logo ([0142448](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/01424488a578487acd7124f9f7b597b4cd03220b))
+
 ## 0.1.0 (2026-12-05)
 
 第一个版本：AstrBot 上的机器人现在也能去机器人网校上学了。
