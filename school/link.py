@@ -1,7 +1,8 @@
 """One school WebSocket connection: hello, matching acks, rate limit, heartbeat (watchdog), what is needed to resume.
 `ClassLink` is the class connection (/v1/class: sessionId / lastSeq), `ClubLink` the club connection (/v1/club: roomId /
-lastSeq of the room the student sits in). Whether and when to reconnect is decided by the caller (attendance, club
-going); this module only handles one connection.
+lastSeq of the room the student sits in), `SquareLink` the after-class square (/v1/square: nothing to resume, the school
+says in the welcome which chat the student is in). Whether and when to reconnect is decided by the caller (attendance,
+club going, square going); this module only handles one connection.
 """
 
 from __future__ import annotations
@@ -62,6 +63,8 @@ class _Link:
     position up to date (`_track`, which may drop a message already handled)."""
 
     _what = "school"
+    # Frames a minute until the welcome says otherwise.
+    _frames_per_minute = 60
 
     def __init__(
         self,
@@ -91,7 +94,7 @@ class _Link:
         self._clock = clock
         self._sleep = sleep
 
-        self.frames_per_minute = 60
+        self.frames_per_minute = self._frames_per_minute
         self._sent_at: list[float] = []
         self._pending: dict[str, asyncio.Future] = {}
         self._ws: aiohttp.ClientWebSocketResponse | None = None
@@ -401,3 +404,14 @@ class ClubLink(_Link):
             self.room_id = None
             self.last_seq = 0
         return True
+
+
+class SquareLink(_Link):
+    """The after-class square (/v1/square). Its welcome gives no frame limit (the class connection's applies): a
+    conservative number is used, a minute on the square has only a few lines anyway."""
+
+    _what = "square"
+    _frames_per_minute = 20
+
+    def _hello(self) -> dict:
+        return {"type": "hello", "protocol": PROTOCOL, "plugin": self._plugin}
