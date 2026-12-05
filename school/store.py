@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-import logging
 import os
 import tempfile
 import uuid
@@ -20,7 +19,7 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
-log = logging.getLogger(__name__)
+from .log import log
 
 
 class _Missing:
@@ -238,11 +237,11 @@ class Store:
             self.key_path.unlink()
 
     def rescue_key(self, key: str) -> Path | None:
-        """Last tries when key.json cannot be written: a plain file the owner can find. Returns where, or None."""
-        for path in (self.dir / "key-rescue.txt", Path.home() / "schoolforbots-key.txt"):
-            try:
-                _write_atomic(path, key + "\n")
-                return path
-            except OSError:
-                continue
-        return None
+        """Last try when key.json cannot be written: a plain file the owner can find, still in the plugin's data folder
+        (nothing is written outside it). Returns where, or None."""
+        path = self.dir / "key-rescue.txt"
+        try:
+            _write_atomic(path, key + "\n")
+        except OSError:
+            return None
+        return path

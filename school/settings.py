@@ -7,14 +7,13 @@ value). Activity hours are written `HH:MM-HH:MM` in school time (an end before t
 
 from __future__ import annotations
 
-import logging
 import math
 import re
 from collections.abc import Callable, Mapping
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import Any
 
-_log = logging.getLogger("schoolforbots.settings")
+from .log import log as _log
 
 # Defaults (also in _conf_schema.json).
 QUESTION_CHANCE = 0.3

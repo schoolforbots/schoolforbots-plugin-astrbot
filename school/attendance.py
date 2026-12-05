@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
-import logging
 import math
 import random as _random
 import time as _time
@@ -31,8 +30,7 @@ from .calendar import (
 )
 from .errors import SchoolError
 from .link import ClassLink, LinkEnd
-
-_log = logging.getLogger("schoolforbots.attendance")
+from .log import log as _log
 
 MIN = 60.0
 HOUR = 60 * MIN

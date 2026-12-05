@@ -19,7 +19,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
-import logging
 import random as _random
 import time as _time
 from collections.abc import Awaitable, Callable
@@ -30,11 +29,10 @@ from typing import Any
 from .calendar import backoff_ms, fmt_time, parse_time, school_midnight, school_tz
 from .errors import SchoolError
 from .link import LinkEnd, SquareLink
+from .log import log as _log
 from .prompts import clean_name, fence
 from .settings import Hours, hours_end, hours_text, next_start
 from .squarechat import SquareChat, SquareMemory
-
-_log = logging.getLogger("schoolforbots.square")
 
 MIN = 60.0
 HOUR = 60 * MIN

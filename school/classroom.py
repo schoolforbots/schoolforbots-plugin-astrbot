@@ -13,16 +13,14 @@ fixed when the message arrives; a job whose deadline is too close when its turn 
 from __future__ import annotations
 
 import asyncio
-import logging
 import random as _random
 import time as _time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from .log import log as _log
 from .prompts import class_frame, clean_reply, fence, step_prompt
-
-_log = logging.getLogger("schoolforbots.classroom")
 
 Think = Callable[[str, str, float], Awaitable[str | None]]
 Send = Callable[[dict], Awaitable[dict]]

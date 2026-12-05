@@ -8,7 +8,6 @@ refused once the student is enrolled.
 from __future__ import annotations
 
 import inspect
-import logging
 import re
 import time
 from collections.abc import Callable
@@ -39,12 +38,11 @@ from .labels import (
     parse_time,
     type_list,
 )
+from .log import log
 from .squaregoing import LINES_PER_DAY
 from .store import MISSING, Store, Student
 from .timetable import MAX_DAYS, TimetableCache, render_timetable
 from .version import PLUGIN
-
-log = logging.getLogger(__name__)
 
 _EMAIL = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 

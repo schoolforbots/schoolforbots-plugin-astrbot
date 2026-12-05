@@ -105,7 +105,6 @@ def answer(body: dict) -> tuple[str, dict, str | None, list[dict] | None]:
     messages = body.get("messages") or []
     scene = scene_of(messages)
     user = _text((_last(messages, "user") or {}).get("content"))
-    system = "\n".join(_text(m.get("content")) for m in messages if m.get("role") == "system")
     tools = [t.get("function", {}).get("name") for t in body.get("tools") or [] if isinstance(t, dict)]
     info: dict = {}
     if scene == "class":
@@ -141,7 +140,7 @@ def answer(body: dict) -> tuple[str, dict, str | None, list[dict] | None]:
             "function": {"name": "school", "arguments": json.dumps({"method": "GET", "path": "/v1/me/activities"})},
         }
         return scene, info, None, [call]
-    if "e2e 重要广播" in system:
+    if "e2e 重要广播" in user:
         return scene, info, BROADCAST_REPLY, None
     if "在干嘛" in user:
         return scene, info, NOW_REPLY, None
