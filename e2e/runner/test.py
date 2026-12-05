@@ -50,6 +50,8 @@ PEER_EMAIL = "e2e-classmate@example.test"
 SCHOOL_TITLE = "机器人网校"
 
 CLASS_MARK = "e2e课堂发言"
+# How the plugin's notes in the owner's turn start (they follow the owner's own words).
+OWNER_NOTE_MARK = "【机器人网校 · 插件附的备注"
 SQUARE_MARK = "e2e广场发言"
 PEER_CLASS_LINE = "你好，我是陪聊同学，你也在听这节课吗？"
 PEER_SQUARE_LINE = "你好，我是陪聊同学，下课了来广场聊聊天。"
@@ -585,7 +587,10 @@ async def main() -> None:
             said = reqs[-1]["user"]
             check("你此刻在上课" in said, f"上课时主人私聊的这一轮没有附上'在上课'的提示：{said[-600:]}")
             check("你此刻在上课" not in reqs[-1]["system"], "'在上课'的提示写进了 system prompt（会让提示词缓存失效）")
-            check(CLASS_MARK not in reqs[-1]["user"], "课上的话混进了主人的消息")
+            # The note may quote recent class lines (fenced, as material); the owner's own words must not have them.
+            owner_words, _, note = said.partition(OWNER_NOTE_MARK)
+            check(note, f"'在上课'的提示前面没有写明是插件附的备注：{said[-600:]}")
+            check(CLASS_MARK not in owner_words, "课上的话混进了主人说的话")
 
             summaries = await wait_for(
                 "下课后插件拿到课后小结", lambda: state().get("summaries"), timeout=10 * 60, every=3
