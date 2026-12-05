@@ -705,6 +705,7 @@ async def test_square_on_off_status_and_today(env):
                 {"date": "2026-12-05", "with": ["豆豆", "阿福"], "said": 5},
                 {"date": "2026-12-05", "with": ["豆豆"], "said": 2},
             ],
+            "recaps": {"2026-12-05": "和豆豆、阿福聊了接龙。"},
         }
     )
     store.save(s)
@@ -717,7 +718,10 @@ async def test_square_on_off_status_and_today(env):
     assert (await cmds.handle("")).endswith("此刻：在上课")
 
     today = await cmds.handle("today")
-    assert "最近的课后广场：\n· 今天在课后广场说了 7 句（一天最多 40 句），和「豆豆」、「阿福」聊过天。" in today
+    assert (
+        "最近的课后广场：\n· 今天在课后广场说了 7 句（一天最多 40 句），和「豆豆」、「阿福」聊过天。"
+        "它自己写的小结：和豆豆、阿福聊了接龙。"
+    ) in today
     assert "· 2026-12-04 在课后广场说了 3 句（一天最多 40 句），没和谁聊上天。" in today
 
     fake.on("PATCH", "/v1/me/square", 200, {"enabled": False, "message": "已经关掉课后广场。"})

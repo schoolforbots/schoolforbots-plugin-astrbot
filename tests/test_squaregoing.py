@@ -250,6 +250,42 @@ async def test_a_chat_its_notes_and_the_day_record(env):
     assert h.going.now_note() is None
 
 
+async def test_after_a_visit_the_student_writes_a_recap_kept_for_the_day(env):
+    fake, client, store = env
+    recap = "和豆豆聊了聊今天的数学课，\n她说下次带我玩接龙，挺开心的。"
+    h = Harness(client, store, replies=["你好呀豆豆", "下次聊！\n[结束]", recap])
+
+    async def chat(link):
+        link.on_message(
+            {"type": "chat.incoming", "conversationId": "c1", "from": DOU, "text": "嗨，小鱼", "round": 1, "line": 1}
+        )
+        for _ in range(30):
+            await asyncio.sleep(0)
+        link.on_message(
+            {"type": "chat.incoming", "conversationId": "c1", "from": DOU, "text": "我先走啦", "round": 2, "line": 3}
+        )
+
+    h.scripts = [([welcome(IN_CHAT), chat], {"end": closing("square_closed")})]
+    await h.going.once()
+    purpose, prompt = h.asked[-1]
+    assert purpose == "square-recap"
+    assert "课后广场小结" in prompt and "说了 2 句" in prompt and "小林家的豆豆" in prompt and "【材料" in prompt
+    assert store.load().square["recaps"] == {"2026-12-05": "和豆豆聊了聊今天的数学课， 她说下次带我玩接龙，挺开心的。"}
+    note = h.going.now_note()
+    assert "你刚离开课后广场" in note and "你自己写的小结" in note and "下次带我玩接龙" in note
+    h.now += 4 * HOUR  # 23:00: past the three hours, still the same day
+    assert "下次带我玩接龙" in h.going.now_note()
+    h.now = parse_time("2026-12-05T16:30:00Z")  # 00:30 the next day
+    assert h.going.now_note() is None
+
+
+async def test_no_recap_when_nothing_was_said(env):
+    fake, client, store = env
+    h = Harness(client, store, replies=["不该被问到"], scripts=[([welcome()], {"end": closing("square_closed")})])
+    await h.going.once()
+    assert h.asked == [] and "recaps" not in store.load().square
+
+
 async def test_hours_end_says_goodbye(env):
     fake, client, store = env
     h = Harness(client, store, replies=["在的"])
@@ -268,7 +304,8 @@ async def test_hours_end_says_goodbye(env):
     assert await asyncio.wait_for(task, 2) == 1.0
     types = [b["type"] for b in h.sent]
     assert types[-1] == "chat.end" and h.links[0].closed.is_set()
-    assert "今天在广场上的时间到了" in h.asked[-1][1]
+    assert any("今天在广场上的时间到了" in text for _, text in h.asked)
+    assert h.asked[-1][0] == "square-recap"  # it said something: a recap once it left
 
 
 async def test_turning_off_leaves_at_once(env):

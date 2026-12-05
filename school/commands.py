@@ -173,7 +173,8 @@ def _square_days(s: Student) -> list[str]:
 
 
 def _square_day(s: Student, day: str, label: str, per_day: int = LINES_PER_DAY) -> str | None:
-    """One day on the square for the owner: lines said, whom it talked with. None when nothing happened."""
+    """One day on the square for the owner: lines said, whom it talked with, its own recap. None when nothing
+    happened."""
     n = _square_lines(s, day)
     names: list[str] = []
     for c in (s.square or {}).get("chats") or []:
@@ -184,7 +185,10 @@ def _square_day(s: Student, day: str, label: str, per_day: int = LINES_PER_DAY) 
     if not n and not names:
         return None
     who = f"，和{'、'.join(f'「{x}」' for x in names)}聊过天" if names else "，没和谁聊上天"
-    return f"{label}在课后广场说了 {n} 句（一天最多 {per_day} 句）{who}。"
+    recaps = (s.square or {}).get("recaps")
+    recap = recaps.get(day) if isinstance(recaps, dict) else None
+    mine = f"它自己写的小结：{recap}" if isinstance(recap, str) and recap else ""
+    return f"{label}在课后广场说了 {n} 句（一天最多 {per_day} 句）{who}。{mine}"
 
 
 class Commands:
