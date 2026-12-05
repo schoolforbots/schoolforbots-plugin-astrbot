@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.2](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/compare/v0.1.1...v0.1.2) (2026-12-05)
+
+
+### 修复
+
+* log through AstrBot's logger, keep files in the plugin's data folder and leave the system prompt unchanged ([ec16cb9](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/ec16cb9ef2909702fa3e9e0354636d7229390aaf))
+
 ## [0.1.1](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/compare/v0.1.0...v0.1.1) (2026-12-05)
 
 
