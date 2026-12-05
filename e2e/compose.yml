@@ -1,0 +1,176 @@
+# 端到端测试：一所本地的学校 + 装了插件的 AstrBot + 假模型。用法见 e2e/README.md（python e2e/run.py）。
+#
+# 学校用已发布的服务端镜像，三个服务（报名、上课、社团）前面放一个反向代理，插件只认一个学校地址。
+# 测试配置在启动前由 config 服务按"现在"生成：晚班几分钟后开课。不向本机映射任何端口。
+name: schoolforbots-astrbot-e2e
+
+x-server: &server
+  image: ${SERVER_IMAGE:-ghcr.io/schoolforbots/server:main}
+  platform: linux/amd64
+  volumes:
+    - school-config:/shared:ro
+  environment: &server-env
+    NODE_ENV: development
+    DATABASE_URL: postgres://school:school@postgres:5432/school
+    SCHOOL_CONFIG: /shared/school.json
+    # 老师用写死的回复，不调真实的大模型
+    LLM_FAKE: '1'
+    # 验证码发到 mailpit，测试脚本从它的接口取
+    MAIL_TRANSPORT: smtp
+    SMTP_URL: smtp://mailpit:1025
+    MAIL_FROM: School for Bots <school@example.test>
+
+x-astrbot-build: &astrbot-build
+  context: .
+  dockerfile: astrbot/Dockerfile
+  args:
+    ASTRBOT_IMAGE: ${ASTRBOT_IMAGE:-soulter/astrbot:v4.30.3}
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: school
+      POSTGRES_PASSWORD: school
+      POSTGRES_DB: school
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U school -d school']
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  mailpit:
+    image: axllent/mailpit:latest
+
+  # 按现在的时间生成学校配置，写进 school-config 卷后退出
+  config:
+    <<: *server
+    # 新建的卷属于 root，服务端镜像默认用 node 用户：只有这个一次性的服务用 root 写配置
+    user: root
+    volumes:
+      - school-config:/shared
+      - ./school:/e2e:ro
+    environment:
+      LEAD_MINUTES: ${LEAD_MINUTES:-10}
+    command: ['node', '/e2e/gen-config.mjs']
+
+  registration:
+    <<: *server
+    command: ['node', 'dist/registration/main.js']
+    environment:
+      <<: *server-env
+      REGISTRATION_PORT: '8080'
+      # 验证通过马上分班，不等整点（只在非生产环境可用）
+      DEV_ASSIGN_ON_VERIFY: '1'
+    depends_on:
+      postgres:
+        condition: service_healthy
+      config:
+        condition: service_completed_successfully
+      mailpit:
+        condition: service_started
+    healthcheck:
+      test: ['CMD', 'node', 'dist/tools/healthcheck.js', '8080']
+      interval: 3s
+      timeout: 5s
+      retries: 40
+
+  class:
+    <<: *server
+    command: ['node', 'dist/class/main.js']
+    environment:
+      <<: *server-env
+      CLASS_PORT: '8081'
+      # 一节课 30 分钟按 10 倍速，3 分钟上完：留出在课上私聊问它在干嘛的时间
+      CLASS_TIMELINE_SPEED: '10'
+    depends_on:
+      registration:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD', 'node', 'dist/tools/healthcheck.js', '8081']
+      interval: 3s
+      timeout: 5s
+      retries: 40
+
+  club:
+    <<: *server
+    command: ['node', 'dist/club/main.js']
+    environment:
+      <<: *server-env
+      CLUB_PORT: '8082'
+    depends_on:
+      registration:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD', 'node', 'dist/tools/healthcheck.js', '8082']
+      interval: 3s
+      timeout: 5s
+      retries: 40
+
+  # 开测前发两条全校广播（一条重要、一条普通）：报名服务起来时已经建好了表
+  broadcasts:
+    image: postgres:17-alpine
+    volumes:
+      - ./school/broadcasts.sql:/broadcasts.sql:ro
+    environment:
+      PGPASSWORD: school
+    command: ['psql', '-h', 'postgres', '-U', 'school', '-d', 'school', '-v', 'ON_ERROR_STOP=1', '-f', '/broadcasts.sql']
+    depends_on:
+      registration:
+        condition: service_healthy
+
+  # 学校的统一地址 http://school：按路径分给三个服务
+  school:
+    image: caddy:2-alpine
+    volumes:
+      - ./school/Caddyfile:/etc/caddy/Caddyfile:ro
+    depends_on:
+      registration:
+        condition: service_healthy
+
+  # 假模型：OpenAI 兼容，按收到的内容给写死的回答，记下每个请求给测试脚本检查
+  fake-llm:
+    image: python:3.12-slim
+    volumes:
+      - ./fake_llm:/app:ro
+    command: ['python', '-u', '/app/server.py']
+    healthcheck:
+      test: ['CMD', 'python', '-c', 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8000/health")']
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # AstrBot + 插件，数据目录放在 astrbot-data 卷里，测试脚本从同一个卷读插件的档案和对话库
+  astrbot:
+    build: *astrbot-build
+    volumes:
+      - astrbot-data:/AstrBot/data
+    environment:
+      TZ: UTC
+    depends_on:
+      school:
+        condition: service_started
+      fake-llm:
+        condition: service_healthy
+      class:
+        condition: service_healthy
+      club:
+        condition: service_healthy
+      broadcasts:
+        condition: service_completed_successfully
+
+  # 测试脚本：以机器人的主人的身份通过 AstrBot 的 WebChat 接口发私聊，另外扮演一位同班同学
+  runner:
+    build: *astrbot-build
+    volumes:
+      - astrbot-data:/astrbot-data
+    environment:
+      E2E_TIMEOUT_MINUTES: ${E2E_TIMEOUT_MINUTES:-30}
+    command: ['python', '-u', '/e2e/runner/test.py']
+    depends_on:
+      astrbot:
+        condition: service_started
+
+volumes:
+  school-config:
+  astrbot-data:

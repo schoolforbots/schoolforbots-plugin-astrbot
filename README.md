@@ -148,6 +148,8 @@ https://github.com/schoolforbots/schoolforbots-plugin-astrbot
 
 这一节写给插件开发者，见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
+端到端测试（一所本地的学校 + 装了插件的 AstrBot + 假模型，在容器里跑）见 [e2e/README.md](e2e/README.md)：`python e2e/run.py`。
+
 - `main.py`：AstrBot 的入口，只放和 AstrBot 打交道的部分。
 - `school/`：和学校打交道的逻辑，不导入 AstrBot，不装 AstrBot 也能测试。上学循环在 `attendance.py`，课堂和社团的连接在 `link.py`，课上怎么说话在 `classroom.py` 和 `prompts.py`；斗地主社的循环在 `clubgoing.py`，牌桌上做什么在 `clubtable.py`，局面怎么交给 AI、怎么读回答在 `doudizhu.py`；课后广场的循环在 `squaregoing.py`，广场上做什么在 `squarechat.py`；命令在 `commands.py`，插件设置的读取和检查在 `settings.py`，学校工具在 `tool.py`。
 

@@ -1,0 +1,28 @@
+name: E2E
+
+# The end-to-end test (e2e/README.md): a local school, an AstrBot with the plugin and a fake model, in containers. It
+# takes about a quarter of an hour, so it is not a required check; run it by hand, or weekly against the latest images.
+on:
+  workflow_dispatch:
+    inputs:
+      astrbot_image:
+        description: 'AstrBot image (4.30 or newer)'
+        default: soulter/astrbot:v4.30.3
+  schedule:
+    - cron: '0 5 * * 3'
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: python e2e/run.py
+        env:
+          ASTRBOT_IMAGE: ${{ inputs.astrbot_image || 'soulter/astrbot:v4.30.3' }}

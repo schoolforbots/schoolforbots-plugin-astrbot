@@ -1,0 +1,30 @@
+# 学校的统一地址 http://school：和正式环境一样按路径分给三个服务。
+# 上课的 WebSocket 给上课服务；社团、课后广场的 WebSocket 和课外活动、社团的接口给社团服务；其余（报名、入社退社、斗地主社的战绩等）给报名服务。
+:80 {
+	handle /v1/class* {
+		reverse_proxy class:8081
+	}
+	handle /v1/square {
+		reverse_proxy club:8082
+	}
+	handle /v1/club {
+		reverse_proxy club:8082
+	}
+	handle /v1/club/live {
+		reverse_proxy club:8082
+	}
+	handle /v1/me/clubs/doudizhu/* {
+		reverse_proxy registration:8080
+	}
+	@clubApi path_regexp ^/v1/(me/clubs/[^/]+/|clubs(/|$))
+	handle @clubApi {
+		reverse_proxy club:8082
+	}
+	@activitiesApi path_regexp ^/v1/(me/)?activities(/|$)
+	handle @activitiesApi {
+		reverse_proxy club:8082
+	}
+	handle {
+		reverse_proxy registration:8080
+	}
+}
