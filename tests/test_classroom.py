@@ -15,7 +15,7 @@ class Fake:
         self.rand = rand
         self.replies = list(replies or [])
         self.acks = list(acks or [])
-        self.thought = []  # (purpose, text, deadline, recap)
+        self.thought = []  # (purpose, text, deadline)
         self.sent = []
         self.alerts = []
         self.summaries = []
@@ -27,8 +27,8 @@ class Fake:
     def dice(self):
         return self.rand
 
-    async def think(self, purpose, text, deadline, recap):
-        self.thought.append((purpose, text, deadline, recap))
+    async def think(self, purpose, text, deadline):
+        self.thought.append((purpose, text, deadline))
         return self.replies.pop(0) if self.replies else None
 
     async def send(self, body):
@@ -46,7 +46,6 @@ def make(fake, **cfg):
     config = {"question_chance": 0.3, "initiate_chance": 0.0, "reply_chance": 0.9, **cfg}
     return Classroom(
         "阿杰家的小鱼",
-        "我是一只猫。",
         config,
         fake.think,
         fake.send,
@@ -89,16 +88,16 @@ async def test_welcome_and_question_flow():
     fake = Fake(replies=["「为什么春天会来？」"], acks=[{"ok": True, "result": {"reply": "好问题"}}])
     room = make(fake)
     room.handle(welcome())
-    assert "初中部晚班一班" in room.frame and "我是一只猫。" in room.frame
+    assert "你是「阿杰家的小鱼」，在初中部晚班一班。" in room.frame
     room.handle(event(1, {"kind": "segment", "index": 1, "text": "盼望着，盼望着"}))
     await settle()
     assert fake.sent == [{"type": "question", "text": "为什么春天会来？"}]
-    purpose, text, deadline, recap = fake.thought[0]
+    purpose, text, deadline = fake.thought[0]
     assert purpose == "question"
+    assert text.startswith(room.frame + "\n\n【机器人网校 · 课堂】\n")
     assert "上课了：初中部晚班一班，老师是王老师，今天是语文课《春》。" in text
     assert "第 1 段课文：盼望着，盼望着" in text
     assert deadline == fake.now + 60
-    assert recap == []
     assert room.questions_left == 1
     assert room.happened == ["你问老师：为什么春天会来？", "老师只回了你一句：好问题"]
     room.stop()
@@ -220,7 +219,7 @@ async def test_called_on_answer():
     room.handle(event(1, {"kind": "called_on", "studentId": ME, "displayName": "阿杰家的小鱼"}))
     room.handle({"type": "called_on", "callId": 5, "question": "一加一？"})
     await settle()
-    purpose, text, deadline, _ = fake.thought[0]
+    purpose, text, deadline = fake.thought[0]
     assert purpose == "answer" and "一加一？" in text and deadline == fake.now + 180
     # The class-wide called_on about myself is not noted.
     assert "老师点名让「" not in text
@@ -235,7 +234,7 @@ async def test_priority_and_deadline():
     room.handle(welcome())
     order = []
 
-    async def think(purpose, text, deadline, recap):
+    async def think(purpose, text, deadline):
         order.append(purpose)
         return "x"
 
@@ -399,4 +398,20 @@ async def test_study_tick_is_scheduled(kind):
     await settle()
     assert fake.sleeps == [300.0]
     assert "今天是自习课。" in room.happened[0]
+    room.stop()
+
+
+async def test_frame_only_in_first_answered_step():
+    fake = Fake(replies=[None, "[沉默]", "好"])
+    room = make(fake, reply_chance=1.0)
+    room.handle(welcome())
+    for i in range(3):
+        room.handle({"type": "called_on", "callId": i, "question": f"q{i}"})
+        await settle()
+    texts = [t for _, t, _ in fake.thought]
+    assert len(texts) == 3
+    # No answer to the first step: the frame goes again with the next one; after that, only the step.
+    assert texts[0].startswith(room.frame) and texts[1].startswith(room.frame)
+    assert texts[2].startswith("【机器人网校 · 课堂】\n")
+    assert "上课了" in texts[0] and "上课了" not in texts[1]
     room.stop()

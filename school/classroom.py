@@ -2,7 +2,8 @@
 how to answer when called on, how to close a chat at the end.
 
 It knows nothing about WebSocket or AstrBot: messages come in through `handle()`, words go out through `send()`, and
-`think()` comes up with what to say.
+`think()` comes up with what to say. The host's `think()` keeps one conversation going (the student's class
+conversation), so each step only carries what is new; the lesson's first step also carries the class frame.
 
 Thinking happens one job at a time (one conversation can think about one thing at once), by priority: being called
 on, replying to a classmate and the last line come first; questions and opening a chat come last. Deadlines are
@@ -23,7 +24,7 @@ from .prompts import class_frame, clean_reply, fence, step_prompt
 
 _log = logging.getLogger("schoolforbots.classroom")
 
-Think = Callable[[str, str, float, list[str]], Awaitable[str | None]]
+Think = Callable[[str, str, float], Awaitable[str | None]]
 Send = Callable[[dict], Awaitable[dict]]
 
 DEFAULTS = {
@@ -39,7 +40,6 @@ ANSWER_S = 180.0
 REPLY_S = 100.0  # the school waits replyTimeoutSeconds (120 by default)
 QUESTION_S = 60.0
 OPEN_S = 60.0
-RECAP_LINES = 40
 HAPPENED_LINES = 60
 MIN_LEFT_S = 3.0
 STALE_CHAT_S = 150.0
@@ -70,7 +70,6 @@ class Classroom:
     def __init__(
         self,
         display_name: str | None,
-        persona: str,
         config: Any,
         think: Think,
         send: Send,
@@ -84,7 +83,6 @@ class Classroom:
         on_line: Callable[[str], Any] | None = None,
     ) -> None:
         self.display_name = display_name
-        self.persona = persona or ""
         self._config = config
         self._think = think
         self._send = send
@@ -99,7 +97,8 @@ class Classroom:
         self.welcome: dict | None = None
         self.online: dict[int, str] = {}
         self.happened: list[str] = []
-        self.history: list[str] = []
+        # The class frame goes into the lesson's first turn; until a step gets an answer, it is sent again.
+        self.framed = False
         self.chat: Chat | None = None
         self.initiations_left = 0
         self.questions_left = 0
@@ -136,10 +135,10 @@ class Classroom:
 
     @property
     def frame(self) -> str:
-        """System prompt for this lesson's conversation (the host's think() uses it)."""
+        """What the AI is told at the start of the lesson: where it is, the rules and how to answer."""
         w = self.welcome or {}
         name = (w.get("student") or {}).get("displayName") or self.display_name
-        return class_frame(self.persona, name, (w.get("class") or {}).get("className"))
+        return class_frame(name, (w.get("class") or {}).get("className"))
 
     def _log(self, msg: str) -> None:
         if self._log_fn:
@@ -217,10 +216,11 @@ class Classroom:
     async def _speak(self, purpose: str, deadline: float, **extra: str | None) -> str | None:
         happened = self.happened
         self.happened = []
-        recap = list(self.history)
-        self.history = (self.history + happened)[-RECAP_LINES:]
-        text = step_prompt(purpose, happened, self.max_chars, **extra)
-        reply = await self._think(purpose, text, deadline, recap)
+        frame = None if self.framed else self.frame
+        text = step_prompt(purpose, happened, self.max_chars, frame=frame, **extra)
+        reply = await self._think(purpose, text, deadline)
+        if reply is not None:
+            self.framed = True
         return clean_reply(reply, self.max_chars)
 
     async def _do_send(self, body: dict) -> dict:
