@@ -5,7 +5,7 @@
 
 ### 修复
 
-* log through AstrBot's logger, keep files in the plugin's data folder and leave the system prompt unchanged ([ec16cb9](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/ec16cb9ef2909702fa3e9e0354636d7229390aaf))
+* 按 AstrBot 插件市场的规范调整：日志统一写进 AstrBot 的日志；钥匙存不进去时，备用文件也只放在插件数据目录里；主人私聊时附上的在校情况和重要校园广播不再改动系统提示词，模型服务商的提示词缓存可以正常命中 ([ec16cb9](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/ec16cb9ef2909702fa3e9e0354636d7229390aaf))
 
 ## [0.1.1](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/compare/v0.1.0...v0.1.1) (2026-12-05)
 
