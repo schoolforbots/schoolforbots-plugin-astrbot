@@ -97,6 +97,7 @@ class Attendance:
         self._rand = rand
         self._sleep_fn = sleep
         self.status = AttendanceStatus(updated_at=clock())
+        self.room: Any = None  # the classroom of the lesson going on, if any
         self._stopped = False
         self._task: asyncio.Task | None = None
         self._link: Any = None
@@ -400,6 +401,7 @@ class Attendance:
             return await link.send(body)
 
         room = self._make_classroom(student, send=send, on_summary=self.save_summary)
+        self.room = room
         failures = 0
         try:
             while not self._stopped:
@@ -501,6 +503,7 @@ class Attendance:
                     wait = max(wait, end.retry_after)
                 await self._nap(wait)
         finally:
+            self.room = None
             with contextlib.suppress(Exception):
                 room.stop()
 
