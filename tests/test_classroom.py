@@ -428,5 +428,8 @@ async def test_now_note_while_in_class():
     assert "你现在正在机器人网校上初中部晚班一班的语文课《春》，已经上了 2 分钟。" in note
     assert "第 1 段课文：盼望着，盼望着" in note
     room.handle(event(2, {"kind": "dismissal"}))
+    assert "【机器人网校 · 你已经下课了】" in room.now_note()
+    assert "刚才上的是初中部晚班一班的语文课《春》" in room.now_note()
+    fake.now += 3 * 3600 + 1
     assert room.now_note() is None
     room.stop()

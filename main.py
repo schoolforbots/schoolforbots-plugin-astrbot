@@ -341,7 +341,7 @@ class SchoolForBots(Star):
         are not the owner's chat: skipped."""
         if not self.store or event.unified_msg_origin != self.owner_umo or event.get_extra(CLASS_EXTRA):
             return
-        room = self.attendance.room if self.attendance else None
+        room = (self.attendance.room or self.attendance.last_room) if self.attendance else None
         in_class = room.now_note() if room is not None else None
         if in_class:
             req.system_prompt = f"{req.system_prompt or ''}\n\n{in_class}".strip()
