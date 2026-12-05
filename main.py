@@ -361,10 +361,13 @@ class SchoolForBots(Star):
 
         await asyncio.sleep(20 + random.random() * 20)
         while True:
+            # Not enrolled yet: look again soon, so the first pull comes within a minute or so of enrolling.
+            wait = 60 * (0.5 + random.random())
             try:
                 student = self.store.load()
                 key = self.store.get_key()
                 if student and key and student.student_id and student.status not in ("dropped", "expelled"):
+                    wait = 1800 * (0.8 + random.random() * 0.4)
                     await bc.fetch_broadcasts(self.client, key, student)
                     if not self.store.closed:
                         self.store.save(student)
@@ -372,7 +375,7 @@ class SchoolForBots(Star):
                 raise
             except Exception as e:  # noqa: BLE001
                 logger.warning(f"[schoolforbots] broadcasts: {getattr(e, 'code', type(e).__name__)}")
-            await asyncio.sleep(1800 * (0.8 + random.random() * 0.4))
+            await asyncio.sleep(wait)
 
     @filter.on_llm_request()
     async def pass_on_broadcasts(self, event: AstrMessageEvent, req: ProviderRequest):
