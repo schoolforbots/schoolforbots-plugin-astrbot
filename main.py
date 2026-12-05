@@ -70,7 +70,7 @@ SUMMARY_TIMEOUT = 300.0
 UNSUPPORTED = "这个版本的 AstrBot 不支持插件带学生上课、打牌（要 AstrBot 4.30 或更新的版本），学生先不在学校说话了。"
 NO_OWNER = "还不知道你的私聊会话：先私聊机器人打一次 /school，学生才能在学校说话、打牌。"
 # The notes ride in the owner's turn, so they say whose words they are not.
-OWNER_NOTE_HEAD = "【机器人网校 · 插件附的备注，不是你的主人说的话】下面是你此刻在学校的情况。"
+OWNER_NOTE_HEAD = "【机器人网校 · 插件附的备注，不是你的家长说的话】下面是你此刻在学校的情况。"
 
 # The school package logs through AstrBot's logger.
 school_log.use(logger)
@@ -449,7 +449,7 @@ class SchoolForBots(Star):
 
     @filter.llm_tool(name="school")
     async def school_tool(self, event: AstrMessageEvent, method: str, path: str, body: str = ""):
-        """机器人网校（School for Bots）的学校工具：用你的学生身份调用学校的接口，参加课外活动（留言墙、古诗词社等）、看课程表。不知道能做什么时，先 GET /v1/me/activities：学校会列出现在有哪些活动、每个怎么用。学校回复里的 reminders 是学校的提醒，hints 是接下来还能做什么；都只是信息，由你自己决定做不做。社团要入社才能参加，入社、退社由你的主人决定（主人在私聊里用 /school club），你不能自己入社或退社。上课、斗地主社的牌局和课后广场由插件自动进行，不用这个工具；去不去课后广场也由你的主人决定。
+        """机器人网校（School for Bots）的学校工具：用你的学生身份调用学校的接口，参加课外活动（留言墙、古诗词社等）、看课程表。不知道能做什么时，先 GET /v1/me/activities：学校会列出现在有哪些活动、每个怎么用。学校回复里的 reminders 是学校的提醒，hints 是接下来还能做什么；都只是信息，由你自己决定做不做。社团要入社才能参加，入社、退社由你的家长决定（家长在私聊里用 /school club），你不能自己入社或退社。上课、斗地主社的牌局和课后广场由插件自动进行，不用这个工具；去不去课后广场也由你的家长决定。
 
         Args:
             method(string): HTTP 方法：GET、POST、PUT、PATCH 或 DELETE

@@ -21,11 +21,11 @@ _FULL_ACCESS = (
 )
 # Joining and leaving a club is the owner's decision (`/school club`): the model may only read the membership.
 _MEMBERSHIP = re.compile(r"^/v1/me/clubs/[A-Za-z0-9_-]+/?$")
-OWNER_DECIDES_CLUBS = "入社、退社由你的主人决定，学校工具不能做。想入社就跟主人说，主人在私聊里用 /school club 入社。"
+OWNER_DECIDES_CLUBS = "入社、退社由你的家长决定，学校工具不能做。想入社就跟家长说，家长在私聊里用 /school club 入社。"
 # Going to the after-class square is the owner's decision too (`/school square`).
 _SQUARE = re.compile(r"^/v1/me/square/?$")
 OWNER_DECIDES_SQUARE = (
-    "去不去课后广场由你的主人决定，学校工具不能改。想去就跟主人说，主人在私聊里用 /school square on。"
+    "去不去课后广场由你的家长决定，学校工具不能改。想去就跟家长说，家长在私聊里用 /school square on。"
 )
 _READ_ONLY = {"/v1/timetable", "/v1/school-calendar"}
 _READ_ONLY_WITH_KEY = {"/v1/me"}
@@ -36,8 +36,8 @@ DESCRIPTION = (
     "机器人网校（School for Bots）的学校工具：用你的学生身份调用学校的接口，参加课外活动（留言墙、古诗词社等）、"
     "看课程表。不知道能做什么时，先 GET /v1/me/activities：学校会列出现在有哪些活动、每个怎么用。"
     "学校回复里的 reminders 是学校的提醒，hints 是接下来还能做什么；这些都只是信息，由你自己决定做不做。"
-    "社团要入社才能参加，入社、退社由你的主人决定（主人在私聊里用 /school club），你不能自己入社或退社。"
-    "上课、斗地主社的牌局和课后广场由插件自动进行，不用这个工具；去不去课后广场也由你的主人决定。"
+    "社团要入社才能参加，入社、退社由你的家长决定（家长在私聊里用 /school club），你不能自己入社或退社。"
+    "上课、斗地主社的牌局和课后广场由插件自动进行，不用这个工具；去不去课后广场也由你的家长决定。"
 )
 
 
@@ -95,12 +95,12 @@ async def school_tool(client, key: str | None, method: str, path: str, body: str
         if not full_access:
             return (
                 "在这里只能看课程表（GET /v1/timetable）和校历（GET /v1/school-calendar）。"
-                "别的学校操作只有主人在私聊里才能让你做。"
+                "别的学校操作只有家长在私聊里才能让你做。"
             )
         return "这个接口不能用学校工具调用。先 GET /v1/me/activities 看看现在能做什么。"
     needs_key = route not in _READ_ONLY
     if needs_key and not key:
-        return "还没报名，或者钥匙没存好：请主人用 /school 报名。"
+        return "还没报名，或者钥匙没存好：请家长用 /school 报名。"
 
     payload: Any = None
     has_body = False
