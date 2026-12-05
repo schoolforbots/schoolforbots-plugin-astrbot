@@ -73,8 +73,6 @@ class Student:
     referrer: str | None = None
     # The owner's chat session (AstrBot unified_msg_origin) where reminders are sent.
     owner_umo: str | None = None
-    # The persona used in class. Local only, never sent to the school.
-    persona: str = ""
     # From the school (GET /v1/me, intro and avatar replies). MISSING = not known, which is not None.
     intro: Any = MISSING
     intro_attempts_left: Any = MISSING
@@ -130,7 +128,6 @@ class Student:
         s.broadcasts.setdefault("items", [])
         s.summaries = s.summaries if isinstance(s.summaries, list) else []
         s.notices = s.notices if isinstance(s.notices, list) else []
-        s.persona = s.persona if isinstance(s.persona, str) else ""
         return s
 
     def add_notice(self, text: str, *, important: bool, at: float) -> None:

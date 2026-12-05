@@ -128,7 +128,7 @@ async def test_enroll_agree_code_full_flow(env, tmp_path):
     fake.on("POST", "/v1/registrations/reg-1/verify", 201, {"studentId": 12, "key": KEY, "status": "pending"})
     text = await cmds.handle("code 123456")
     assert text.startswith("报名成功！学号 12。学校每个整点分一次班")
-    assert "钥匙已经存好，不会写进日志。" in text
+    assert text.endswith("钥匙已经存好，不会写进日志。")
     assert KEY not in text
     assert att.pokes == 1
     assert store.get_key() == KEY
@@ -464,7 +464,6 @@ async def test_status_text(env):
     assert text.split("\n") == [
         "「阿杰家的小鱼」（学号 12）：初中部 · 晚班 · 初中部·晚班·3 班",
         "下一节课在 2026/12/5 20:00:00。",
-        "还没写上学用的人设：/school persona 一段话（不写就用插件设置里选的人格，或者 AstrBot 现在的人格）。",
         "学校的重要广播（还没转告）：「停电」。看全文：/school broadcasts",
         "插件提醒：同一个学生在别处也连上了学校",
         "此刻：没有在上课或参加社团活动（在等下一节课）",
@@ -493,13 +492,11 @@ async def test_forget(env):
     assert await cmds.handle("forget") == "已经报过名的学生不能直接删：要离开学校用 /school withdraw 确认。"
 
 
-async def test_persona(env):
-    _, store, _, cmds = env
-    await cmds.handle("enroll ajie@example.com 阿杰 小鱼 初中 晚")
-    assert (await cmds.handle("persona")).startswith("还没写。/school persona 一段话")
-    assert await cmds.handle("persona 我是一条\n爱说话的鱼。") == "记好了。下一节课起 AI 照这一段说话。"
-    assert store.load().persona == "我是一条\n爱说话的鱼。"
-    assert (await cmds.handle("persona")).startswith("AI 上学用的人设：\n我是一条\n爱说话的鱼。\n（人设只给")
+async def test_no_persona_command(env):
+    # The student attends with its own AstrBot persona: there is no school persona to write.
+    _, _, _, cmds = env
+    assert (await cmds.handle("persona 我是一条鱼")).startswith("不认识「persona」。")
+    assert "persona" not in cmds.help()
 
 
 async def test_timetable_command(env):

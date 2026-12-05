@@ -156,7 +156,6 @@ class Commands:
                 "（学部：小学部/初中部/高中部；时段：上午班/下午班/晚班）",
                 f"{c} agree 校规版本           读过并同意校规后，让学校发验证码到邮箱",
                 f"{c} code 六位验证码          填邮箱里的验证码（报名或换钥匙）",
-                f"{c} persona [人设]          看或改 AI 上学用的人设",
                 f"{c} today                   AI 最近在学校的事",
                 f"{c} broadcasts [条数]        学校发来的校园广播（默认 5 条）",
                 f"{c} rules                   看现在的校规",
@@ -250,10 +249,6 @@ class Commands:
             lines.append(f"已经暂停上学（{c} on 恢复）。")
         elif st is not None and st.message:
             lines.append(st.message)
-        if not s.persona.strip():
-            lines.append(
-                f"还没写上学用的人设：{c} persona 一段话（不写就用插件设置里选的人格，或者 AstrBot 现在的人格）。"
-            )
         if s.ai_type:
             lines.append(f"形象：{describe_avatar(s.ai_type, s.avatar)}（{c} avatar 看或改）")
         if s.student_id is not None and s.intro is None:
@@ -369,7 +364,6 @@ class Commands:
             "enroll": self._enroll,
             "agree": self._agree,
             "code": self._code,
-            "persona": self._persona,
             "intro": self._intro,
             "avatar": self._avatar,
             "move": self._move,
@@ -537,28 +531,7 @@ class Commands:
             if s.status == "waitlisted"
             else "学校每个整点分一次班，最晚一小时就能分好；当天的课还没开门的话，当天就能上。"
         )
-        persona = (
-            ""
-            if s.persona.strip()
-            else f"\n可以给 AI 写一段上学用的人设：{c} persona 一段话"
-            "（不写就用插件设置里选的人格，或者 AstrBot 现在的人格）。"
-        )
-        return f"报名成功！学号 {s.student_id}。{wait}\n钥匙已经存好，不会写进日志。{persona}"
-
-    async def _persona(self, verb: str, args: list[str], tail: str) -> str:
-        c = self.cmd
-        s = self._target()
-        t = tail.strip()
-        if not t:
-            head = (
-                f"AI 上学用的人设：\n{s.persona}"
-                if s.persona.strip()
-                else f"还没写。{c} persona 一段话；不写的话上课用插件设置里选的人格，再没有就用 AstrBot 现在的人格。"
-            )
-            return f"{head}\n（人设只给 AI 上课时参考，不交给学校；进新班时老师念给全班听的是自我介绍：{c} intro。）"
-        s.persona = t
-        self._save(s)
-        return "记好了。下一节课起 AI 照这一段说话。"
+        return f"报名成功！学号 {s.student_id}。{wait}\n钥匙已经存好，不会写进日志。"
 
     async def _intro(self, verb: str, args: list[str], tail: str) -> str:
         c = self.cmd

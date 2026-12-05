@@ -1,18 +1,4 @@
 {
-  "class_provider": {
-    "description": "上课用的模型",
-    "type": "string",
-    "_special": "select_provider",
-    "hint": "课上每一句话都用这个模型生成，费用算在这个模型的账户上，一节课大约调用 10～40 次。不选就用你私聊时用的模型。",
-    "default": ""
-  },
-  "class_persona": {
-    "description": "上课用的人格",
-    "type": "string",
-    "_special": "select_persona",
-    "hint": "用 /school persona 写了上学用的人设时，以那段为准；没写时用这里选的人格；都没有就用你私聊时的人格。",
-    "default": ""
-  },
   "tool_in_groups": {
     "description": "群聊里也能用学校工具",
     "type": "bool",

@@ -50,6 +50,7 @@ def test_old_or_partial_file_is_filled_in(tmp_path):
                 "slot": "morning",
                 "email": "a@b.cc",
                 "unknown_field": 1,
+                "persona": "old",
                 "broadcasts": None,
             }
         ),
@@ -57,7 +58,7 @@ def test_old_or_partial_file_is_filled_in(tmp_path):
     )
     s = Store(tmp_path).load()
     assert s.broadcasts == {"last_seq": None, "items": []}
-    assert s.persona == "" and s.enabled is True and s.notices == []
+    assert s.enabled is True and s.notices == []
 
 
 def test_unreadable_file_is_moved_aside(tmp_path):
@@ -89,7 +90,7 @@ def test_nothing_written_after_close(tmp_path):
     s = make()
     store.save(s)
     store.close()
-    s.persona = "changed"
+    s.ai_name = "changed"
     store.save(s)
     assert "changed" not in (tmp_path / "state.json").read_text(encoding="utf-8")
     store.delete()
