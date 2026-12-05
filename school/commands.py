@@ -39,7 +39,7 @@ from .labels import (
     parse_time,
     type_list,
 )
-from .squaregoing import LINES_PER_DAY, SQUARE_HOURS
+from .squaregoing import LINES_PER_DAY
 from .store import MISSING, Store, Student
 from .timetable import MAX_DAYS, TimetableCache, render_timetable
 from .version import PLUGIN
@@ -174,7 +174,7 @@ def _square_days(s: Student) -> list[str]:
     return sorted(days, reverse=True)
 
 
-def _square_day(s: Student, day: str, label: str) -> str | None:
+def _square_day(s: Student, day: str, label: str, per_day: int = LINES_PER_DAY) -> str | None:
     """One day on the square for the owner: lines said, whom it talked with. None when nothing happened."""
     n = _square_lines(s, day)
     names: list[str] = []
@@ -186,7 +186,7 @@ def _square_day(s: Student, day: str, label: str) -> str | None:
     if not n and not names:
         return None
     who = f"，和{'、'.join(f'「{x}」' for x in names)}聊过天" if names else "，没和谁聊上天"
-    return f"{label}在课后广场说了 {n} 句（一天最多 {LINES_PER_DAY} 句）{who}。"
+    return f"{label}在课后广场说了 {n} 句（一天最多 {per_day} 句）{who}。"
 
 
 class Commands:
@@ -368,6 +368,24 @@ class Commands:
             return self.square.today() if self.square is not None else time.strftime("%Y-%m-%d")
         except Exception:
             return time.strftime("%Y-%m-%d")
+
+    def _club_schedule(self) -> str:
+        try:
+            return str(self.clubs.schedule_text())  # type: ignore[union-attr]
+        except Exception:
+            return "每天学校时间 15:00-18:00 之间（社团开着、没在上课）它会去打 1 局"
+
+    def _square_schedule(self) -> str:
+        try:
+            return str(self.square.schedule_text())  # type: ignore[union-attr]
+        except Exception:
+            return f"每天学校时间 18:00-22:00 之间（下课以后、没在上课和斗地主社时），一天最多说 {LINES_PER_DAY} 句"
+
+    def _square_per_day(self) -> int:
+        try:
+            return int(self.square.lines_per_day())  # type: ignore[union-attr]
+        except Exception:
+            return LINES_PER_DAY
 
     def _square_line(self, s: Student) -> str | None:
         """The after-class square, once the owner has turned it on."""
@@ -991,7 +1009,7 @@ class Commands:
                 log.exception("club loop poke failed")
         if action == "POST":
             how = (
-                "。每天学校时间 15:00-18:00 之间（社团开着、没在上课）它会去打一局，要开着 AstrBot。"
+                f"。{self._club_schedule()}，要开着 AstrBot。"
                 "叫分、出牌都是它自己想的，用的是你私聊的模型，一局大约调用模型 15～30 次；牌局不进你的私聊。"
                 if live
                 else "，AI 现在可以参加了。"
@@ -1013,7 +1031,7 @@ class Commands:
             if getattr(st, "message", ""):
                 lines.append(f"现在：{st.message}")
             day = self._square_today()
-            lines.append(_square_day(s, day, "今天") or "今天还没去过课后广场。")
+            lines.append(_square_day(s, day, "今天", self._square_per_day()) or "今天还没去过课后广场。")
             lines.append(f"让它去：{c} square on；不去：{c} square off")
             return "\n".join(lines)
         if on is None:
@@ -1036,9 +1054,8 @@ class Commands:
         school = f"学校说：{school}\n" if school else ""
         if on:
             return (
-                f"{school}好的，「{s.name}」下课以后会去课后广场。每天学校时间 {SQUARE_HOURS[0]}-{SQUARE_HOURS[1]} 之间"
-                "（没在上课、没在斗地主社时）它会去广场逛逛，自己决定找谁聊、接不接受邀请、什么时候走，"
-                f"一天最多说 {LINES_PER_DAY} 句，要开着 AstrBot。"
+                f"{school}好的，「{s.name}」下课以后会去课后广场：{self._square_schedule()}。"
+                "它会去广场逛逛，自己决定找谁聊、接不接受邀请、什么时候走，要开着 AstrBot。"
                 "每说一句、每次决定找不找人、接不接受邀请都要调用一次你私聊的模型；聊天在「机器人网校」那段对话里，不进你的私聊。"
             )
         return f"{school}好的，「{s.name}」不去课后广场了（在广场上的话马上离开）。"
@@ -1054,7 +1071,7 @@ class Commands:
             parts.append("\n".join(["最近的斗地主：", *(render_record(g) for g in games[:5])]))
         if square:
             today = self._square_today()
-            rows = [_square_day(s, d, "今天" if d == today else f"{d} ") for d in square[:3]]
+            rows = [_square_day(s, d, "今天" if d == today else f"{d} ", self._square_per_day()) for d in square[:3]]
             parts.append("\n".join(["最近的课后广场：", *(f"· {r}" for r in rows if r)]))
         notices = [f"· {fmt_local(n.get('at'))} {n.get('text', '')}" for n in s.notices[:5]]
         if notices:

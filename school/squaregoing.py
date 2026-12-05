@@ -6,8 +6,9 @@ WebSocket" in the school's API documentation).
 When the square opens (after the student's own slot ends, until it closes) is the school's business: before that the
 school answers `not_open` with `reopensAt`, and the loop waits until then without polling.
 
-Scheduling follows the DSH plugin's defaults, fixed here instead of settings (the plugin stays thin): between 18:00 and
-22:00 school time, at most 40 lines a day. When the hours end, the chat going on says goodbye and the student leaves.
+The activity hours and the lines a day are the owner's settings (read at use time; the DSH plugin's defaults: between
+18:00 and 22:00 school time, at most 40 lines a day; no hours = whenever the square is open; 0 lines = do not go). When
+the hours end, the chat going on says goodbye and the student leaves.
 
 The square and the Dou Dizhu table never overlap: the loop does not connect while a lesson or a club visit is going on,
 and the school sends the student off the square (`in_game`) if it sits down at a table anyway.
@@ -23,13 +24,14 @@ import random as _random
 import time as _time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from .calendar import backoff_ms, fmt_time, parse_time, school_midnight, school_tz
 from .errors import SchoolError
 from .link import LinkEnd, SquareLink
 from .prompts import clean_name, fence
+from .settings import Hours, hours_end, hours_text, next_start
 from .squarechat import SquareChat, SquareMemory
 
 _log = logging.getLogger("schoolforbots.square")
@@ -37,8 +39,8 @@ _log = logging.getLogger("schoolforbots.square")
 MIN = 60.0
 HOUR = 60 * MIN
 SPREAD = 30.0  # when the square opens again, plugins spread out over this many seconds
-SQUARE_HOURS = ("18:00", "22:00")  # school time
-LINES_PER_DAY = 40
+SQUARE_HOURS = ("18:00", "22:00")  # school time, default of the setting
+LINES_PER_DAY = 40  # default of the setting
 MAX_CHATS_KEPT = 30
 LINE_DAYS_KEPT = 7
 AFTER_NOTE_SECONDS = 3 * 3600
@@ -53,11 +55,6 @@ class SquareStatus:
     updated_at: float = 0.0
 
 
-def _hhmm(text: str) -> time:
-    h, _, m = text.partition(":")
-    return time(int(h), int(m))
-
-
 class SquareGoing:
     """`think(purpose, text, deadline)` is the student's own turn, as in class. `busy()` says a lesson or a club visit
     is going on."""
@@ -70,6 +67,8 @@ class SquareGoing:
         think: Callable[[str, str, float], Awaitable[str | None]],
         busy: Callable[[], bool] | None = None,
         alert: Callable[[str], Any] | None = None,
+        hours: Callable[[], Hours] | None = None,
+        lines_per_day: Callable[[], int] | None = None,
         make_link: Callable[..., Any] | None = None,
         clock: Callable[[], float] = _time.time,
         rand: Callable[[], float] = _random.random,
@@ -79,6 +78,8 @@ class SquareGoing:
         self.store = store
         self._think = think
         self._busy = busy or (lambda: False)
+        self._hours = hours or (lambda: SQUARE_HOURS)
+        self._lines_per_day = lines_per_day or (lambda: LINES_PER_DAY)
         self._alert_fn = alert
         self._make_link = make_link or self._default_link
         self._clock = clock
@@ -179,7 +180,25 @@ class SquareGoing:
         return int(n) if isinstance(n, int) else 0
 
     def lines_left(self) -> int:
-        return max(0, LINES_PER_DAY - self.lines_on(self.today()))
+        return max(0, self.lines_per_day() - self.lines_on(self.today()))
+
+    def lines_per_day(self) -> int:
+        try:
+            return max(0, int(self._lines_per_day()))
+        except Exception:
+            return LINES_PER_DAY
+
+    def hours(self) -> Hours:
+        try:
+            return self._hours()
+        except Exception:
+            return SQUARE_HOURS
+
+    def schedule_text(self) -> str:
+        """For the owner: when the student goes and how much it says (by the settings)."""
+        h = self.hours()
+        when = f"每天学校时间 {hours_text(h)} 之间" if h else "每天广场开着的时候"
+        return f"{when}（下课以后、没在上课和斗地主社时），一天最多说 {self.lines_per_day()} 句"
 
     def chats_on(self, day: str) -> list[dict]:
         return [c for c in self._state().get("chats") or [] if isinstance(c, dict) and c.get("date") == day]
@@ -287,31 +306,15 @@ class SquareGoing:
         except Exception:
             return False
 
-    def _window(self, day: str) -> tuple[float, float]:
-        tz = school_tz((self._cal or {}).get("timezone"))
-        d = date.fromisoformat(day)
-        start = datetime.combine(d, _hhmm(SQUARE_HOURS[0]), tzinfo=tz)
-        end = datetime.combine(d, _hhmm(SQUARE_HOURS[1]), tzinfo=tz)
-        if end <= start:
-            end += timedelta(days=1)
-        return start.timestamp(), end.timestamp()
+    def _tz(self) -> Any:
+        return school_tz((self._cal or {}).get("timezone"))
 
     def _hours_end(self) -> float | None:
-        """The end of the activity hours going on now; None when outside them."""
-        now = self._clock()
-        today = self.today()
-        yesterday = (date.fromisoformat(today) - timedelta(days=1)).isoformat()
-        for a, b in (self._window(today), self._window(yesterday)):
-            if a <= now < b:
-                return b
-        return None
+        """The end of the activity hours going on now (`math.inf` with no hours set); None when outside them."""
+        return hours_end(self._clock(), self.hours(), self._tz())
 
     def _next_hours(self) -> float:
-        start, _ = self._window(self.today())
-        if self._clock() < start:
-            return start
-        tomorrow = (date.fromisoformat(self.today()) + timedelta(days=1)).isoformat()
-        return self._window(tomorrow)[0]
+        return next_start(self._clock(), self.hours(), self._tz())
 
     def _tomorrow(self) -> float:
         tomorrow = (date.fromisoformat(self.today()) + timedelta(days=1)).isoformat()
@@ -371,14 +374,16 @@ class SquareGoing:
             return 6 * HOUR
         await self._refresh_cal()
         now = self._clock()
+        per_day = self.lines_per_day()
+        if per_day <= 0:
+            self._set("off", "设置里一天最多说几句是 0，不去课后广场。")
+            return HOUR
         if self.lines_left() < 2 and self.memory.conv is None:
-            self._set("done-today", f"今天在课后广场说的话够多了（一天 {LINES_PER_DAY} 句），明天再去。")
+            self._set("done-today", f"今天在课后广场说的话够多了（一天 {per_day} 句），明天再去。")
             return min(max(self._tomorrow() - now, MIN), HOUR)
         if self._hours_end() is None:
             nxt = self._next_hours()
-            self._set(
-                "waiting", f"课后广场的活动时间是每天 {SQUARE_HOURS[0]}-{SQUARE_HOURS[1]}，{fmt_time(nxt)} 再去。"
-            )
+            self._set("waiting", f"课后广场的活动时间是每天 {hours_text(self.hours())}，{fmt_time(nxt)} 再去。")
             return min(max(nxt - now, 1.0), HOUR)
         hold = self._state().get("hold")
         if isinstance(hold, dict) and isinstance(hold.get("until"), int | float):
@@ -422,7 +427,7 @@ class SquareGoing:
                     self.memory.conv = None
                     return 1.0
                 self.memory.framed = self.memory.framed and welcomed  # a new visit opens with the frame again
-                end, done = await self._connect(key, end_at)
+                end, done = await self._connect(key)
                 if end.welcomed:
                     failures = 0
                     welcomed = True
@@ -454,7 +459,7 @@ class SquareGoing:
             if welcomed:
                 self.left_at = self._clock()
 
-    async def _connect(self, key: str, end_at: float) -> tuple[LinkEnd, bool]:
+    async def _connect(self, key: str) -> tuple[LinkEnd, bool]:
         """One connection. Returns how it ended and whether the student left by itself (done for now)."""
         done = False
         holder: dict[str, Any] = {}
@@ -491,7 +496,16 @@ class SquareGoing:
         self._set("here", "在课后广场")
 
         async def hours_over() -> None:
-            await self._sleep_fn(max(0.0, end_at - self._clock()))
+            # Read the settings again every so often: the hours may change while on the square.
+            while True:
+                at = self._hours_end()
+                if at is None:
+                    break
+                now = self._clock()
+                target = min(at, now + 10 * MIN)
+                await self._sleep_fn(max(0.0, target - now))
+                if target == at:
+                    break
             _log.info("square hours over: saying goodbye")
             chat.time_up()
 
