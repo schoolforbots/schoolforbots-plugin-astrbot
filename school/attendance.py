@@ -98,6 +98,7 @@ class Attendance:
         self._sleep_fn = sleep
         self.status = AttendanceStatus(updated_at=clock())
         self.room: Any = None  # the classroom of the lesson going on, if any
+        self.last_room: Any = None  # the classroom of the latest lesson, kept after it ends
         self._stopped = False
         self._task: asyncio.Task | None = None
         self._link: Any = None
@@ -401,7 +402,7 @@ class Attendance:
             return await link.send(body)
 
         room = self._make_classroom(student, send=send, on_summary=self.save_summary)
-        self.room = room
+        self.room = self.last_room = room
         failures = 0
         try:
             while not self._stopped:

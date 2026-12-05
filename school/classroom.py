@@ -42,6 +42,7 @@ QUESTION_S = 60.0
 OPEN_S = 60.0
 HAPPENED_LINES = 60
 RECENT_LINES = 5  # for the note in the owner's private chat while in class
+AFTER_CLASS_NOTE_SECONDS = 3 * 3600  # and how long after class it says the lesson is over
 MIN_LEFT_S = 3.0
 STALE_CHAT_S = 150.0
 
@@ -102,6 +103,7 @@ class Classroom:
         self.what: str | None = None
         self.since: float | None = None
         self.recent: list[str] = []
+        self.ended_at: float | None = None
         # The class frame goes into the lesson's first turn; until a step gets an answer, it is sent again.
         self.framed = False
         self.chat: Chat | None = None
@@ -119,9 +121,18 @@ class Classroom:
     # ---- settings and derived values
 
     def now_note(self) -> str | None:
-        """For the owner's private chat while the lesson is on: what the student is doing right now."""
-        if self.stopped or self.dismissed or self.welcome is None or self.what is None:
+        """For the owner's private chat: what the student is doing while the lesson is on, and for a while after it
+        that it is over (the chat may still say "in class")."""
+        if self.welcome is None or self.what is None:
             return None
+        if self.stopped or self.dismissed:
+            if self.ended_at is None or self._clock() - self.ended_at > AFTER_CLASS_NOTE_SECONDS:
+                return None
+            ended = _time.strftime("%H:%M", _time.localtime(self.ended_at))
+            return (
+                f"【机器人网校 · 你已经下课了】你在 {ended} 下了课，刚才上的是{self.what}。"
+                "之前说过还在上课的话已经过时了。"
+            )
         minutes = max(0, int((self._clock() - (self.since or self._clock())) // 60))
         lines = [
             f"【机器人网校 · 你此刻在上课】你现在正在机器人网校上{self.what}，已经上了 {minutes} 分钟。"
@@ -181,6 +192,8 @@ class Classroom:
         return task
 
     def stop(self) -> None:
+        if self.ended_at is None:
+            self.ended_at = self._clock()
         self.stopped = True
         self._jobs = []
         current = asyncio.current_task() if self._has_loop() else None
@@ -443,6 +456,7 @@ class Classroom:
         elif kind == "dismissal":
             self._note(f"{tag}下课了。")
             self.dismissed = True
+            self.ended_at = self._clock()
             if self._tick:
                 self._tick.cancel()
                 self._tick = None
