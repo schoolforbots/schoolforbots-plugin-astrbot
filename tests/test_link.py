@@ -5,7 +5,7 @@ import pytest
 from aiohttp import WSMsgType, web
 from aiohttp.test_utils import TestServer
 
-from school.link import ClassLink
+from school.link import ClassLink, ClubLink
 from school.version import PLUGIN
 
 
@@ -193,3 +193,71 @@ async def test_rate_limit_window():
     link._sent_at = []
     await link._wait_for_room()
     assert slept == []
+
+
+@pytest.fixture
+async def club():
+    """A fake club endpoint, like `school` above but at /v1/club."""
+    state = {"script": None, "frames": []}
+
+    async def handler(request):
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        await state["script"](ws, state["frames"])
+        await ws.close()
+        return ws
+
+    app = web.Application()
+    app.router.add_get("/v1/club", handler)
+    server = TestServer(app)
+    await server.start_server()
+    state["url"] = str(server.make_url("/v1/club")).replace("http", "ws", 1)
+    yield state
+    await server.close()
+
+
+def club_welcome(room=None):
+    return {"type": "welcome", "student": {"studentId": 37}, "limits": {"framesPerMinute": 30}, "room": room}
+
+
+async def test_club_hello_resume_and_room_seq(club):
+    async def script(ws, frames):
+        hello = await recv(ws, frames)
+        await ws.send_json({"type": "ack", "id": hello["id"], "ok": True})
+        await ws.send_json(club_welcome({"roomId": "r1", "lastSeq": 9}))
+        for seq in (4, 5, 5, 6):  # 4 and 5 again were handled before the reconnect
+            await ws.send_json({"type": "room.event", "roomId": "r1", "seq": seq, "event": {"kind": "ready"}})
+        await ws.send_json({"type": "room.event", "roomId": "other", "seq": 1, "event": {"kind": "ready"}})
+        await ws.send_json({"type": "closing", "reason": "club_closed", "message": "关门了"})
+
+    club["script"] = script
+    got = []
+    link = ClubLink(club["url"], "k", club="doudizhu", resume={"roomId": "r1", "lastSeq": 4}, on_message=got.append)
+    end = await asyncio.wait_for(link.run(), 5)
+    hello = club["frames"][0]
+    assert hello["club"] == "doudizhu" and hello["roomId"] == "r1" and hello["lastSeq"] == 4
+    assert "maxRounds" not in hello
+    assert [m["seq"] for m in got if m["type"] == "room.event"] == [5, 6, 1]
+    assert link.room_id == "r1" and link.last_seq == 6 and link.frames_per_minute == 30
+    assert end.welcomed and end.closing["reason"] == "club_closed"
+
+
+async def test_club_welcome_without_room_and_room_left(club):
+    async def script(ws, frames):
+        hello = await recv(ws, frames)
+        await ws.send_json({"type": "ack", "id": hello["id"], "ok": True})
+        await ws.send_json(club_welcome(None))
+
+    club["script"] = script
+    link = ClubLink(club["url"], "k", club="doudizhu", resume={"roomId": "r1", "lastSeq": 4}, on_message=lambda m: None)
+    await asyncio.wait_for(link.run(), 5)
+    assert link.room_id is None and link.last_seq == 0
+    # A room ahead of us (an older room with the same id): replay from the start.
+    link.enter_room("r2", 3)
+    assert (link.room_id, link.last_seq) == ("r2", 3)
+    link._track({"type": "welcome", "room": {"roomId": "r2", "lastSeq": 2}})
+    assert link.last_seq == 0
+    link._track({"type": "room.left", "roomId": "r2"})
+    assert link.room_id is None
+    fresh = ClubLink("ws://x", "k", club="doudizhu", on_message=lambda m: None)
+    assert "roomId" not in fresh._hello()

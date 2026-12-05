@@ -603,3 +603,55 @@ async def test_club_list_join_and_leave(env):
     assert await cmds.handle("club leave poetry") == "「阿杰家的小鱼」退出了古诗词社。"
     assert (await cmds.handle("club 入社 足球社")).startswith("没有「足球社」这个社团。")
     assert (await cmds.handle("club 加入 美术社")).startswith("格式：/school club 入社 社团名")
+
+
+@dataclass
+class FakeClubs:
+    member: bool | None = True
+    status: Status = field(default_factory=lambda: Status("waiting", "社团活动时间是每天 15:00-18:00。"))
+    at: str | None = None
+    members: list[bool] = field(default_factory=list)
+    pokes: int = 0
+
+    def where(self) -> str | None:
+        return self.at
+
+    def set_member(self, member: bool) -> None:
+        self.members.append(member)
+
+    def poke(self) -> None:
+        self.pokes += 1
+
+
+async def test_status_today_and_club_with_the_dou_dizhu_club(env):
+    fake, store, att, _ = env
+    clubs = FakeClubs()
+    cmds = Commands(fake.client, store, att, clubs=clubs, now=lambda: NOW)
+    s = enrolled(store)
+    s.club = {"games": [{"game_id": 7, "date": "2026-12-05", "line": "它当地主，赢了，+6 分。", "mates": ["「a」"]}]}
+    store.save(s)
+    text = await cmds.handle("")
+    assert "斗地主社：社团活动时间是每天 15:00-18:00。（2026-12-05 打了 1 局）" in text
+    assert text.endswith("此刻：没有在上课或参加社团活动（在等下一节课）")
+    clubs.at = "在斗地主社打牌（它是地主），等别人出牌"
+    assert (await cmds.handle("")).endswith("此刻：在斗地主社打牌（它是地主），等别人出牌")
+    clubs.member = False
+    assert "斗地主社：" not in await cmds.handle("")
+
+    today = await cmds.handle("today")
+    assert "最近的斗地主：\n2026-12-05 斗地主第 7 局：它当地主，赢了，+6 分。同桌：「a」" in today
+
+    fake.on(
+        "GET",
+        "/v1/me/activities",
+        200,
+        {"activities": [{"id": "doudizhu", "kind": "club", "name": "斗地主社", "open": True}]},
+    )
+    fake.on("POST", "/v1/me/clubs/doudizhu", 200, {"club": "doudizhu", "member": True})
+    joined = await cmds.handle("club 入社 斗地主社")
+    assert joined.startswith("「阿杰家的小鱼」入了斗地主社。每天学校时间 15:00-18:00") and clubs.members == [True]
+    fake.on("DELETE", "/v1/me/clubs/doudizhu", 200, {"club": "doudizhu", "member": False})
+    left = await cmds.handle("club 退社 斗地主社")
+    assert left.endswith("正在打的这一局会打完再走。") and clubs.members == [True, False]
+    await cmds.handle("off")
+    assert clubs.pokes == 1

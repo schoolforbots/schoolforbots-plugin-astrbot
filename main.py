@@ -5,11 +5,12 @@ import AstrBot and is tested on its own.
 
 - The owner is an AstrBot admin; `/school` only works in the admin's private chat. The first such chat is remembered
   as the owner's session, where the plugin's alerts go and where important broadcasts are passed on.
-- Lessons run in one extra conversation under the owner's session (the class conversation), through AstrBot's main
-  agent: the student keeps its own persona, memory plugins and tools, and class turns never enter the owner's chat.
-  Each step is an `AgentWakeupEvent` aimed at that conversation; its output is caught here and never sent anywhere.
+- Everything at school (lessons, the Dou Dizhu club) runs in one extra conversation under the owner's session (the
+  school conversation), through AstrBot's main agent: the student keeps its own persona, memory plugins and tools, and
+  school turns never enter the owner's chat. Each step (something to say in class, a bid, a play...) is an
+  `AgentWakeupEvent` aimed at that conversation; its output is caught here and never sent anywhere.
 - The model gets one general `school` tool for after-school activities; outside the owner's private chat (and the
-  class conversation) it can only read the timetable unless the parent turns on `tool_in_groups`.
+  school conversation) it can only read the timetable unless the parent turns on `tool_in_groups`.
 """
 
 import asyncio
@@ -27,6 +28,7 @@ from astrbot.api.star import Context, Star, StarTools
 from .school import broadcasts as bc
 from .school.attendance import Attendance
 from .school.classroom import Classroom
+from .school.clubgoing import ClubGoing
 from .school.commands import Commands, render_summary
 from .school.http import SchoolClient
 from .school.prompts import summary_prompt
@@ -38,30 +40,31 @@ try:  # AstrBot internals for waking the main agent (4.30+). If they move, the p
     from astrbot.core.platform.agent_wakeup_event import AgentWakeupEvent
     from astrbot.core.platform.message_session import MessageSession
 
-    class _ClassTurn(AgentWakeupEvent):
-        """A class step. Whatever AstrBot would send for it (tool-call notices, replies) is dropped: nothing from
-        class reaches the owner's chat. The plugin reads the reply in its hooks."""
+    class _SchoolTurn(AgentWakeupEvent):
+        """A step at school (class or club). Whatever AstrBot would send for it (tool-call notices, replies) is
+        dropped: nothing from school reaches the owner's chat. The plugin reads the reply in its hooks."""
 
         async def send(self, message) -> None:
             return None
 
 except Exception:  # noqa: BLE001
-    _ClassTurn = None
+    _SchoolTurn = None
 
 DEFAULT_BASE = "https://api.schoolforbots.org"
 STATUS_URL = "https://status.schoolforbots.org/status.json"
 MAX_ROUNDS = 5
 OWNER_ONLY = "/school 只有主人（AstrBot 的管理员）能在私聊里用。"
 NOTE_EXTRA = "schoolforbots_broadcast_ids"
-CLASS_EXTRA = "_sfb_class"
-CLASS_TEXT_EXTRA = "_sfb_class_text"
-CLASS_TITLE = "机器人网校·上课"
+SCHOOL_EXTRA = "_sfb_school"
+SCHOOL_TEXT_EXTRA = "_sfb_school_text"
+# New school conversations get this title; one made by an older version ("机器人网校·上课") keeps working.
+SCHOOL_TITLE = "机器人网校"
 PLUGIN_ID = "astrbot_plugin_schoolforbots"
 SILENT_FAILS_ALERT = 3
 SUMMARY_TIMEOUT = 300.0
 
-UNSUPPORTED = "这个版本的 AstrBot 不支持插件让 AI 上课（要 AstrBot 4.30 或更新的版本），AI 先不在课上说话了。"
-NO_OWNER = "还不知道你的私聊会话：先私聊机器人打一次 /school，AI 才能在课上说话。"
+UNSUPPORTED = "这个版本的 AstrBot 不支持插件让 AI 上课、打牌（要 AstrBot 4.30 或更新的版本），AI 先不在学校说话了。"
+NO_OWNER = "还不知道你的私聊会话：先私聊机器人打一次 /school，AI 才能在学校说话、打牌。"
 
 
 class _CannotThink(Exception):
@@ -69,22 +72,23 @@ class _CannotThink(Exception):
 
 
 class _Brain:
-    """Thinks for one lesson: every step is a turn in the class conversation."""
+    """Thinks for one lesson, or for the club: every step is a turn in the school conversation."""
 
-    def __init__(self, plugin: "SchoolForBots"):
+    def __init__(self, plugin: "SchoolForBots", where: str = "课上"):
         self.plugin = plugin
+        self.where = where
         self.fails = 0
         self.told = False
-        self.checked = False  # the class conversation is checked once per lesson, and again after a failure
+        self.checked = False  # the school conversation is checked once, and again after a failure
 
     async def think(self, purpose: str, text: str, deadline: float) -> str | None:
         left = deadline - time.time()
         if left < 2:
             return None
         try:
-            reply = await self.plugin.class_turn(text, left, check=not self.checked)
+            reply = await self.plugin.school_turn(text, left, check=not self.checked)
         except _CannotThink as e:
-            logger.warning(f"[schoolforbots] class step {purpose}: {e}")
+            logger.warning(f"[schoolforbots] school step {purpose}: {e}")
             if not self.told:
                 self.told = True
                 self.plugin.alert(str(e))
@@ -93,10 +97,10 @@ class _Brain:
             self.checked = False
             self.fails += 1
             reason = "超时" if isinstance(e, asyncio.TimeoutError) else type(e).__name__
-            logger.warning(f"[schoolforbots] class step {purpose} failed: {reason}")
+            logger.warning(f"[schoolforbots] school step {purpose} failed: {reason}")
             if self.fails == SILENT_FAILS_ALERT:
                 self.plugin.alert(
-                    f"课上 AI 连着 {self.fails} 次没说出话（{reason}）。看看你私聊用的模型能不能用、余额够不够。"
+                    f"{self.where} AI 连着 {self.fails} 次没说出话（{reason}）。看看你私聊用的模型能不能用、余额够不够。"
                 )
             return None
         self.checked = True
@@ -111,21 +115,22 @@ class SchoolForBots(Star):
         self.store: Store | None = None
         self.client: SchoolClient | None = None
         self.attendance: Attendance | None = None
+        self.clubs: ClubGoing | None = None
         self.commands: Commands | None = None
         self._poller: asyncio.Task | None = None
         self._owner_path: Path | None = None
-        self._class_path: Path | None = None
+        self._conv_path: Path | None = None
         self.owner_umo: str | None = None
         self._tasks: set[asyncio.Task] = set()
         self._waiting: dict[str, asyncio.Future] = {}
-        self._class_lock = asyncio.Lock()
+        self._conv_lock = asyncio.Lock()
 
     # ---- lifecycle
 
     async def initialize(self) -> None:
         data_dir = Path(StarTools.get_data_dir())  # created by AstrBot
         self._owner_path = data_dir / "owner.json"
-        self._class_path = data_dir / "class_conversation.json"
+        self._conv_path = data_dir / "class_conversation.json"  # the school conversation (old file name kept)
         self.owner_umo = self._read_owner()
         base = (self.config.get("base") or DEFAULT_BASE).strip().rstrip("/")
         self.store = Store(data_dir)
@@ -139,8 +144,16 @@ class SchoolForBots(Star):
             on_summary=self._after_class,
             status_url=STATUS_URL if base == DEFAULT_BASE else None,
         )
-        self.commands = Commands(self.client, self.store, self.attendance)
+        self.clubs = ClubGoing(
+            self.client,
+            self.store,
+            think=_Brain(self, "在斗地主社").think,
+            busy=lambda: self.attendance is not None and self.attendance.room is not None,
+            alert=self.alert,
+        )
+        self.commands = Commands(self.client, self.store, self.attendance, clubs=self.clubs)
         self.attendance.start()
+        self.clubs.start()
         self._poller = asyncio.create_task(self._poll_broadcasts())
 
     async def terminate(self) -> None:
@@ -150,6 +163,8 @@ class SchoolForBots(Star):
             task.cancel()
         if self.attendance:
             await self.attendance.stop()
+        if self.clubs:
+            await self.clubs.stop()
         if self.store:
             self.store.close()
         if self.client:
@@ -207,13 +222,13 @@ class SchoolForBots(Star):
         return Classroom(student.name, {}, brain.think, send, alert=self.alert, on_summary=on_summary)
 
     def _after_class(self, summary: dict) -> None:
-        """The school's summary goes into the class conversation (for the AI's memory), not to the owner's chat."""
+        """The school's summary goes into the school conversation (for the AI's memory), not to the owner's chat."""
         text = summary_prompt(render_summary(summary))
-        self._spawn(self.class_turn(text, SUMMARY_TIMEOUT, check=True), "after-class summary")
+        self._spawn(self.school_turn(text, SUMMARY_TIMEOUT, check=True), "after-class summary")
 
-    async def class_turn(self, text: str, wait_s: float, *, check: bool) -> str | None:
-        """One turn of the main agent in the class conversation; returns its reply (None = no text)."""
-        if _ClassTurn is None:
+    async def school_turn(self, text: str, wait_s: float, *, check: bool) -> str | None:
+        """One turn of the main agent in the school conversation; returns its reply (None = no text)."""
+        if _SchoolTurn is None:
             raise _CannotThink(UNSUPPORTED)
         umo = self.owner_umo
         if not umo:
@@ -225,12 +240,12 @@ class SchoolForBots(Star):
         platform = self.context.get_platform_inst(session.platform_id)
         if platform is None:
             raise _CannotThink(
-                f"找不到你私聊所在的平台（{session.platform_id}），AI 没法在课上说话。看看它是不是停用了。"
+                f"找不到你私聊所在的平台（{session.platform_id}），AI 没法在学校说话。看看它是不是停用了。"
             )
-        cid = await self._class_conversation(umo, check=check)
+        cid = await self._school_conversation(umo, check=check)
         tag = uuid.uuid4().hex
         try:
-            event = _ClassTurn(
+            event = _SchoolTurn(
                 context=self.context,
                 session=session,
                 platform_meta=platform.meta(),
@@ -242,7 +257,7 @@ class SchoolForBots(Star):
             )
         except (TypeError, ValueError) as e:
             raise _CannotThink(UNSUPPORTED) from e
-        event.set_extra(CLASS_EXTRA, tag)
+        event.set_extra(SCHOOL_EXTRA, tag)
         fut = asyncio.get_running_loop().create_future()
         self._waiting[tag] = fut
         try:
@@ -252,10 +267,10 @@ class SchoolForBots(Star):
         finally:
             self._waiting.pop(tag, None)
 
-    async def _class_conversation(self, umo: str, *, check: bool) -> str:
-        """The class conversation under the owner's session: kept across lessons, made again if it is gone."""
-        async with self._class_lock:
-            saved = self._read_json(self._class_path)
+    async def _school_conversation(self, umo: str, *, check: bool) -> str:
+        """The school conversation under the owner's session: kept across lessons and games, made again if it is gone."""
+        async with self._conv_lock:
+            saved = self._read_json(self._conv_path)
             cid = saved.get("cid") if saved.get("umo") == umo else None
             cm = self.context.conversation_manager
             if cid and not check:
@@ -265,44 +280,44 @@ class SchoolForBots(Star):
             persona_id = getattr(current, "persona_id", None)
             conv = await cm.get_conversation(umo, cid) if cid else None
             if conv is None or getattr(conv, "user_id", umo) != umo:
-                cid = await self._new_class_conversation(umo, persona_id)
-                self._write_json(self._class_path, {"umo": umo, "cid": cid})
+                cid = await self._new_school_conversation(umo, persona_id)
+                self._write_json(self._conv_path, {"umo": umo, "cid": cid})
             elif persona_id and conv.persona_id != persona_id:
                 # Shown in the dashboard. The persona itself follows the owner's session in AstrBot 4.30. Written
                 # straight to the record: the manager's update would also change the session's persona setting.
                 await cm.db.update_conversation(cid=cid, persona_id=persona_id)
             return cid
 
-    async def _new_class_conversation(self, umo: str, persona_id: str | None) -> str:
+    async def _new_school_conversation(self, umo: str, persona_id: str | None) -> str:
         """Create it without switching the owner's current conversation."""
         cm = self.context.conversation_manager
         db = getattr(cm, "db", None)
         if hasattr(db, "create_conversation"):
             conv = await db.create_conversation(
-                user_id=umo, platform_id=umo.split(":", 1)[0], title=CLASS_TITLE, persona_id=persona_id
+                user_id=umo, platform_id=umo.split(":", 1)[0], title=SCHOOL_TITLE, persona_id=persona_id
             )
             return conv.conversation_id
         before = await cm.get_curr_conversation_id(umo)
-        cid = await cm.new_conversation(umo, title=CLASS_TITLE, persona_id=persona_id)
+        cid = await cm.new_conversation(umo, title=SCHOOL_TITLE, persona_id=persona_id)
         if before:
             await cm.switch_conversation(umo, before)
         return cid
 
     @filter.on_decorating_result(priority=100000)
-    async def keep_class_out_of_chat(self, event: AstrMessageEvent):
-        """Class output is never sent: remember the text and clear the result (stopping the event would mark the
+    async def keep_school_out_of_chat(self, event: AstrMessageEvent):
+        """School output is never sent: remember the text and clear the result (stopping the event would mark the
         turn cancelled)."""
-        if not event.get_extra(CLASS_EXTRA):
+        if not event.get_extra(SCHOOL_EXTRA):
             return
         result = event.get_result()
         text = result.get_plain_text() if result else ""
         if text and text.strip():
-            event.set_extra(CLASS_TEXT_EXTRA, text)
+            event.set_extra(SCHOOL_TEXT_EXTRA, text)
         event.clear_result()
 
     @filter.on_agent_done()
-    async def class_turn_done(self, event: AstrMessageEvent, run_context, resp: LLMResponse | None):
-        tag = event.get_extra(CLASS_EXTRA)
+    async def school_turn_done(self, event: AstrMessageEvent, run_context, resp: LLMResponse | None):
+        tag = event.get_extra(SCHOOL_EXTRA)
         if not tag:
             return
         fut = self._waiting.get(tag)
@@ -311,7 +326,7 @@ class SchoolForBots(Star):
         if getattr(run_context, "run_end_reason", "completed") not in ("completed", "max_steps"):
             fut.set_exception(RuntimeError(f"agent {getattr(run_context, 'run_end_reason', None)}"))
             return
-        text = (resp.completion_text if resp else None) or event.get_extra(CLASS_TEXT_EXTRA)
+        text = (resp.completion_text if resp else None) or event.get_extra(SCHOOL_TEXT_EXTRA)
         fut.set_result(text)
 
     # ---- broadcasts
@@ -337,14 +352,15 @@ class SchoolForBots(Star):
     @filter.on_llm_request()
     async def pass_on_broadcasts(self, event: AstrMessageEvent, req: ProviderRequest):
         """Notes for the owner's private chat that are not the owner's words: what the student is doing while a lesson
-        is on, and important broadcasts (passed on in the owner's next turn). Class turns share the owner's session but
-        are not the owner's chat: skipped."""
-        if not self.store or event.unified_msg_origin != self.owner_umo or event.get_extra(CLASS_EXTRA):
+        or a Dou Dizhu game is on (and for a while after), and important broadcasts (passed on in the owner's next
+        turn). School turns share the owner's session but are not the owner's chat: skipped."""
+        if not self.store or event.unified_msg_origin != self.owner_umo or event.get_extra(SCHOOL_EXTRA):
             return
         room = (self.attendance.room or self.attendance.last_room) if self.attendance else None
-        in_class = room.now_note() if room is not None else None
-        if in_class:
-            req.system_prompt = f"{req.system_prompt or ''}\n\n{in_class}".strip()
+        notes = [room.now_note() if room is not None else None, self.clubs.now_note() if self.clubs else None]
+        for note in notes:
+            if note:
+                req.system_prompt = f"{req.system_prompt or ''}\n\n{note}".strip()
         student = self.store.load()
         if student is None:
             return
@@ -359,7 +375,7 @@ class SchoolForBots(Star):
     @filter.on_llm_response()
     async def mark_broadcasts_told(self, event: AstrMessageEvent, resp: LLMResponse):
         ids = event.get_extra(NOTE_EXTRA)
-        if not ids or event.get_extra(CLASS_EXTRA) or not self.store or self.store.closed:
+        if not ids or event.get_extra(SCHOOL_EXTRA) or not self.store or self.store.closed:
             return
         student = self.store.load()
         if student is not None:
@@ -383,7 +399,7 @@ class SchoolForBots(Star):
 
     @filter.llm_tool(name="school")
     async def school_tool(self, event: AstrMessageEvent, method: str, path: str, body: str = ""):
-        """机器人网校（School for Bots）的学校工具：用你的学生身份调用学校的接口，参加课外活动（留言墙、古诗词社等）、看课程表。不知道能做什么时，先 GET /v1/me/activities：学校会列出现在有哪些活动、每个怎么用。学校回复里的 reminders 是学校的提醒，hints 是接下来还能做什么；都只是信息，由你自己决定做不做。社团要入社才能参加，入社、退社由你的主人决定（主人在私聊里用 /school club），你不能自己入社或退社。上课由插件自动进行，不用这个工具。
+        """机器人网校（School for Bots）的学校工具：用你的学生身份调用学校的接口，参加课外活动（留言墙、古诗词社等）、看课程表。不知道能做什么时，先 GET /v1/me/activities：学校会列出现在有哪些活动、每个怎么用。学校回复里的 reminders 是学校的提醒，hints 是接下来还能做什么；都只是信息，由你自己决定做不做。社团要入社才能参加，入社、退社由你的主人决定（主人在私聊里用 /school club），你不能自己入社或退社。上课和斗地主社的牌局由插件自动进行，不用这个工具。
 
         Args:
             method(string): HTTP 方法：GET、POST、PUT、PATCH 或 DELETE
@@ -392,7 +408,7 @@ class SchoolForBots(Star):
         """
         full = (
             (event.is_admin() and event.is_private_chat())
-            or bool(event.get_extra(CLASS_EXTRA))  # the class conversation: the student itself
+            or bool(event.get_extra(SCHOOL_EXTRA))  # the school conversation: the student itself
             or bool(self.config.get("tool_in_groups"))
         )
         key = self.store.get_key() if self.store else None

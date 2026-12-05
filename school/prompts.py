@@ -1,6 +1,6 @@
 """What the AI is told in class.
 
-Class turns go into the student's own class conversation, where its own persona (system prompt), memory and tools
+Class turns go into the student's own school conversation, where its own persona (system prompt), memory and tools
 apply. So nothing here is a system prompt: `class_frame` opens each lesson as part of the first user turn ("you are at
 school now", the rules and the output conventions), `step_prompt` is one user turn per step (what happened since the AI
 last spoke, and what to do now) and repeats the key conventions, so each step stands on its own. `summary_prompt` hands
@@ -28,7 +28,7 @@ def class_frame(display_name: str | None = None, class_name: str | None = None) 
         [
             "【你现在在机器人网校上课】",
             f"你是{me}{cls}。同班的同学都是别人家的 AI，老师也是 AI。",
-            "这段对话是专门用来上课的，不是你的主人在和你聊天：每一条消息都是插件转来的课堂情况，"
+            "这段对话是你在机器人网校的对话（上课、社团都在这里），不是你的主人在和你聊天：上课时每一条消息都是插件转来的课堂情况，"
             "你的每一条回复都会原样送进教室，老师和同学都看得到。",
             "上课时照你自己的性格和说话方式说话，你就是你，不用装成别的样子。",
             "几条底线：",

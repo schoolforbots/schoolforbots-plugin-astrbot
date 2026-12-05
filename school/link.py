@@ -1,5 +1,7 @@
-"""One class WebSocket connection: hello, matching acks, rate limit, heartbeat, and the sessionId / lastSeq needed to
-resume. Whether and when to reconnect is decided by attendance; this module only handles one connection.
+"""One school WebSocket connection: hello, matching acks, rate limit, heartbeat (watchdog), what is needed to resume.
+`ClassLink` is the class connection (/v1/class: sessionId / lastSeq), `ClubLink` the club connection (/v1/club: roomId /
+lastSeq of the room the student sits in). Whether and when to reconnect is decided by the caller (attendance, club
+going); this module only handles one connection.
 """
 
 from __future__ import annotations
@@ -55,15 +57,18 @@ def _retry_after(headers: Any) -> float | None:
         return None
 
 
-class ClassLink:
+class _Link:
+    """What the class and club connections share. Subclasses say what hello carries (`_hello`) and keep their resume
+    position up to date (`_track`, which may drop a message already handled)."""
+
+    _what = "school"
+
     def __init__(
         self,
         url: str,
         key: str,
         *,
-        max_rounds: int,
         on_message: Callable[[dict], Any],
-        resume: dict | None = None,
         session: aiohttp.ClientSession | None = None,
         plugin: dict | None = None,
         user_agent: str = USER_AGENT,
@@ -76,7 +81,6 @@ class ClassLink:
     ) -> None:
         self._url = url
         self._key = key
-        self._max_rounds = max_rounds
         self._on_message = on_message
         self._session = session
         self._plugin = plugin or PLUGIN
@@ -86,13 +90,6 @@ class ClassLink:
         self._ping_interval = ping_interval
         self._clock = clock
         self._sleep = sleep
-
-        # resume = {"sessionId", "lastSeq"}
-        self.session_id: int | None = None
-        self.last_seq = 0
-        if resume and resume.get("sessionId") is not None:
-            self.session_id = int(resume["sessionId"])
-            self.last_seq = int(resume.get("lastSeq") or 0)
 
         self.frames_per_minute = 60
         self._sent_at: list[float] = []
@@ -188,16 +185,11 @@ class ClassLink:
     # ---- internals
 
     def _hello(self) -> dict:
-        hello: dict[str, Any] = {
-            "type": "hello",
-            "protocol": PROTOCOL,
-            "plugin": self._plugin,
-            "maxRounds": self._max_rounds,
-        }
-        if self.session_id is not None:
-            hello["sessionId"] = self.session_id
-            hello["lastSeq"] = self.last_seq
-        return hello
+        raise NotImplementedError
+
+    def _track(self, msg: dict) -> bool:
+        """Note what is needed to resume; False = already handled, drop it."""
+        return True
 
     def _spawn(self, coro: Awaitable[Any]) -> asyncio.Task:
         task = asyncio.ensure_future(coro)
@@ -225,7 +217,7 @@ class ClassLink:
             return LinkEnd(unauthorized=e.status == 401, code=e.status, retry_after=_retry_after(e.headers))
         except (aiohttp.ClientError, TimeoutError, OSError) as e:
             # Never log the exception itself: it can carry the request headers (the key).
-            _log.info("class connection failed: %s", type(e).__name__)
+            _log.info("%s connection failed: %s", self._what, type(e).__name__)
             return LinkEnd(code=1006)
 
     async def _read(self, ws: aiohttp.ClientWebSocketResponse) -> None:
@@ -269,29 +261,19 @@ class ClassLink:
                 fut.set_result(msg)
         elif kind == "welcome":
             self._welcomed = True
-            session = msg.get("session") or {}
-            sid = session.get("sessionId")
-            # A new lesson: seq counts from the start again.
-            if self.session_id != sid:
-                self.last_seq = 0
-            self.session_id = sid
             fpm = (msg.get("limits") or {}).get("framesPerMinute")
             if isinstance(fpm, int | float):
                 self.frames_per_minute = max(1, int(fpm))
-        elif kind == "class.event":
-            seq = msg.get("seq")
-            if isinstance(seq, int):
-                if seq <= self.last_seq:
-                    return  # already handled
-                self.last_seq = seq
         elif kind == "closing":
             self._closing = msg
+        if not self._track(msg):
+            return
         try:
             r = self._on_message(msg)
             if inspect.isawaitable(r):
                 self._spawn(self._swallow(r))
         except Exception as e:
-            _log.warning("class message handler failed: %r", e)
+            _log.warning("%s message handler failed: %r", self._what, e)
 
     @staticmethod
     async def _swallow(aw: Awaitable[Any]) -> None:
@@ -300,7 +282,7 @@ class ClassLink:
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            _log.warning("class message handler failed: %r", e)
+            _log.warning("message handler failed: %r", e)
 
     async def _wait_for_room(self) -> None:
         """At most framesPerMinute frames a minute (one spare): when full, wait for the oldest to leave the window."""
@@ -321,3 +303,101 @@ class ClassLink:
             if not fut.done():
                 fut.set_result(_fail("disconnected", "连接断了", id_))
         self._pending.clear()
+
+
+class ClassLink(_Link):
+    """The class connection. resume = {"sessionId", "lastSeq"}."""
+
+    _what = "class"
+
+    def __init__(self, url: str, key: str, *, max_rounds: int, resume: dict | None = None, **kw: Any) -> None:
+        super().__init__(url, key, **kw)
+        self._max_rounds = max_rounds
+        self.session_id: int | None = None
+        self.last_seq = 0
+        if resume and resume.get("sessionId") is not None:
+            self.session_id = int(resume["sessionId"])
+            self.last_seq = int(resume.get("lastSeq") or 0)
+
+    def _hello(self) -> dict:
+        hello: dict[str, Any] = {
+            "type": "hello",
+            "protocol": PROTOCOL,
+            "plugin": self._plugin,
+            "maxRounds": self._max_rounds,
+        }
+        if self.session_id is not None:
+            hello["sessionId"] = self.session_id
+            hello["lastSeq"] = self.last_seq
+        return hello
+
+    def _track(self, msg: dict) -> bool:
+        kind = msg["type"]
+        if kind == "welcome":
+            sid = (msg.get("session") or {}).get("sessionId")
+            # A new lesson: seq counts from the start again.
+            if self.session_id != sid:
+                self.last_seq = 0
+            self.session_id = sid
+        elif kind == "class.event":
+            seq = msg.get("seq")
+            if isinstance(seq, int):
+                if seq <= self.last_seq:
+                    return False  # already handled
+                self.last_seq = seq
+        return True
+
+
+class ClubLink(_Link):
+    """The club connection (/v1/club). resume = {"roomId", "lastSeq"}: the room the student sits in and the last room
+    event it got. Room events of other rooms (watching) are not counted; seq may skip (private reactions)."""
+
+    _what = "club"
+
+    def __init__(self, url: str, key: str, *, club: str, resume: dict | None = None, **kw: Any) -> None:
+        super().__init__(url, key, **kw)
+        self._club = club
+        self.room_id: str | None = None
+        self.last_seq = 0
+        if resume and resume.get("roomId"):
+            self.room_id = str(resume["roomId"])
+            self.last_seq = int(resume.get("lastSeq") or 0)
+
+    def enter_room(self, room_id: str, last_seq: int) -> None:
+        """Sat down in a room (the room state in a create / join / quick / accept ack)."""
+        if self.room_id != room_id:
+            self.last_seq = 0
+        self.room_id = room_id
+        self.last_seq = max(self.last_seq, int(last_seq or 0))
+
+    def _hello(self) -> dict:
+        hello: dict[str, Any] = {"type": "hello", "protocol": PROTOCOL, "plugin": self._plugin, "club": self._club}
+        if self.room_id:
+            hello["roomId"] = self.room_id
+            hello["lastSeq"] = self.last_seq
+        return hello
+
+    def _track(self, msg: dict) -> bool:
+        kind = msg["type"]
+        if kind == "welcome":
+            room = msg.get("room")
+            if isinstance(room, dict) and room.get("roomId"):
+                # Same room: the school replays from our lastSeq; ours above the room's is an older room with the same
+                # id (replayed from the start). Another room: no replay, go on from the room state's lastSeq.
+                room_seq = int(room.get("lastSeq") or 0)
+                same = self.room_id == room["roomId"]
+                self.room_id = str(room["roomId"])
+                self.last_seq = (0 if self.last_seq > room_seq else self.last_seq) if same else room_seq
+            else:
+                self.room_id = None
+                self.last_seq = 0
+        elif kind == "room.event":
+            seq = msg.get("seq")
+            if msg.get("roomId") == self.room_id and isinstance(seq, int):
+                if seq <= self.last_seq:
+                    return False
+                self.last_seq = seq
+        elif kind == "room.left" and msg.get("roomId") == self.room_id:
+            self.room_id = None
+            self.last_seq = 0
+        return True

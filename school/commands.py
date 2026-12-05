@@ -16,6 +16,7 @@ from typing import Any, Protocol
 from urllib.parse import quote
 
 from .broadcasts import expired, fetch_broadcasts, mark_told, render_broadcast, untold
+from .doudizhu import render_record
 from .errors import SchoolError
 from .http import SchoolClient
 from .labels import (
@@ -74,6 +75,21 @@ class AttendanceLike(Protocol):
     def poke(self) -> Any: ...
 
     def set_enabled(self, enabled: bool) -> Any: ...
+
+
+class ClubsLike(Protocol):
+    """What the commands need from the Dou Dizhu club loop."""
+
+    member: bool | None
+
+    @property
+    def status(self) -> Any: ...
+
+    def where(self) -> str | None: ...
+
+    def set_member(self, member: bool) -> Any: ...
+
+    def poke(self) -> Any: ...
 
 
 class _Reply(Exception):
@@ -135,12 +151,14 @@ class Commands:
         store: Store,
         attendance: AttendanceLike,
         *,
+        clubs: ClubsLike | None = None,
         cmd: str = "/school",
         now: Callable[[], float] = time.time,
     ) -> None:
         self.client = client
         self.store = store
         self.attendance = attendance
+        self.clubs = clubs
         self.cmd = cmd
         self.now = now
         self.timetable_cache = TimetableCache(now)
@@ -264,14 +282,37 @@ class Commands:
         notices = [n for n in s.notices if n.get("important") and not n.get("told")]
         if notices:
             lines.append(f"插件提醒：{'；'.join(str(n.get('text', '')) for n in notices)}")
+        club_line = self._club_line(s)
+        if club_line:
+            lines.append(club_line)
         if s.student_id is not None:
             phase = st.phase if st is not None else None
+            at_club = self._club_where()
             if phase == "in-class":
                 lines.append("此刻：在上课")
+            elif at_club:
+                lines.append(f"此刻：{at_club}")
             else:
                 why = _PHASE_TEXT.get(phase or "")
                 lines.append(f"此刻：没有在上课或参加社团活动{f'（{why}）' if why else ''}")
         return "\n".join(lines)
+
+    def _club_where(self) -> str | None:
+        try:
+            return self.clubs.where() if self.clubs is not None else None
+        except Exception:
+            return None
+
+    def _club_line(self, s: Student) -> str | None:
+        """The Dou Dizhu club, once the owner has joined it."""
+        if self.clubs is None or not getattr(self.clubs, "member", None) or s.student_id is None:
+            return None
+        st = getattr(self.clubs, "status", None)
+        games = s.club.get("games") if isinstance(s.club, dict) else None
+        day = games[0].get("date") if games else None
+        n = sum(1 for g in games or [] if g.get("date") == day)
+        played = f"（{day} 打了 {n} 局）" if n else ""
+        return f"斗地主社：{getattr(st, 'message', '') or '已入社'}{played}"
 
     async def _rules_text(self, verb: str = "agree") -> str:
         r = await self.client.request("GET", "/v1/school-rules")
@@ -327,6 +368,8 @@ class Commands:
     async def _poke(self) -> None:
         try:
             await _maybe_await(self.attendance.poke())
+            if self.clubs is not None:
+                await _maybe_await(self.clubs.poke())
         except Exception:
             log.exception("attendance poke failed")
 
@@ -818,6 +861,8 @@ class Commands:
         self._save(s)
         try:
             await _maybe_await(self.attendance.set_enabled(s.enabled))
+            if self.clubs is not None:
+                await _maybe_await(self.clubs.poke())
         except Exception:
             log.exception("attendance set_enabled failed")
         return "好的，AI 会按课表去上学。" if s.enabled else "好的，先不去上学了（座位保留；连续 30 天不去会算退学）。"
@@ -858,15 +903,31 @@ class Commands:
             names = "、".join(str(a.get("name")) for a in clubs) or "（没有）"
             return f"没有「{name[:20]}」这个社团。现在的社团：{names}"
         await self.client.request(action, f"/v1/me/clubs/{club['id']}", key=key)
+        live = club.get("id") == "doudizhu"
+        if live and self.clubs is not None:
+            try:
+                await _maybe_await(self.clubs.set_member(action == "POST"))
+            except Exception:
+                log.exception("club loop poke failed")
         if action == "POST":
-            return f"「{self._target().name}」入了{club.get('name')}，AI 现在可以参加了。"
-        return f"「{self._target().name}」退出了{club.get('name')}。"
+            how = (
+                "。每天学校时间 15:00-18:00 之间（社团开着、没在上课）它会去打一局，要开着 AstrBot。"
+                "叫分、出牌都是它自己想的，用的是你私聊的模型，一局大约调用模型 15～30 次；牌局不进你的私聊。"
+                if live
+                else "，AI 现在可以参加了。"
+            )
+            return f"「{self._target().name}」入了{club.get('name')}{how}"
+        tail = "正在打的这一局会打完再走。" if live else ""
+        return f"「{self._target().name}」退出了{club.get('name')}。{tail}"
 
     async def _today(self, verb: str, args: list[str], tail: str) -> str:
         s = self._target()
-        if not s.summaries and not s.notices:
+        games = [g for g in (s.club.get("games") if isinstance(s.club, dict) else None) or [] if isinstance(g, dict)]
+        if not s.summaries and not s.notices and not games:
             return "还没有上过课。"
         parts = [render_summary(x) for x in s.summaries[:5]]
+        if games:
+            parts.append("\n".join(["最近的斗地主：", *(render_record(g) for g in games[:5])]))
         notices = [f"· {fmt_local(n.get('at'))} {n.get('text', '')}" for n in s.notices[:5]]
         if notices:
             parts.append("\n".join(["插件记下的事：", *notices]))
