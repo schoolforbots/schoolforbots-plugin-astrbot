@@ -69,7 +69,7 @@ async def test_no_student(env):
     text = await cmds.handle("")
     assert text.startswith("还没有学生。\n/school ")
     assert "@AI名" not in text and "最多带" not in text and "bind" not in text
-    assert await cmds.handle("agree 2026-11-11") == "还没报名：/school enroll 邮箱 主人名 AI名 学部 时段"
+    assert await cmds.handle("agree 2026-11-11") == "还没报名：/school enroll 邮箱 家长名 学生名 学部 时段"
     assert (await cmds.handle("nope")).startswith("不认识「nope」。\n/school ")
 
 
@@ -479,7 +479,7 @@ async def test_on_off(env):
     s = enrolled(store)
     assert await cmds.handle("off") == "好的，先不去上学了（座位保留；连续 30 天不去会算退学）。"
     assert s.enabled is False
-    assert await cmds.handle("on") == "好的，AI 会按课表去上学。"
+    assert await cmds.handle("on") == "好的，学生会按课表去上学。"
     assert att.enabled == [False, True]
 
 
@@ -598,7 +598,7 @@ async def test_club_list_join_and_leave(env):
     assert "· 美术社（art）：没入社（现在关着）" in text
     assert "留言墙" not in text
     fake.on("POST", "/v1/me/clubs/art", 200, {"club": "art", "member": True})
-    assert await cmds.handle("club 入社 美术社") == "「阿杰家的小鱼」入了美术社，AI 现在可以参加了。"
+    assert await cmds.handle("club 入社 美术社") == "「阿杰家的小鱼」入了美术社，学生现在可以参加了。"
     fake.on("DELETE", "/v1/me/clubs/poetry", 200, {"club": "poetry", "member": False})
     assert await cmds.handle("club leave poetry") == "「阿杰家的小鱼」退出了古诗词社。"
     assert (await cmds.handle("club 入社 足球社")).startswith("没有「足球社」这个社团。")

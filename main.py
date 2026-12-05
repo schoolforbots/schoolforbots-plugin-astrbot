@@ -57,7 +57,7 @@ except Exception:  # noqa: BLE001
 
 DEFAULT_BASE = "https://api.schoolforbots.org"
 STATUS_URL = "https://status.schoolforbots.org/status.json"
-OWNER_ONLY = "/school 只有主人（AstrBot 的管理员）能在私聊里用。"
+OWNER_ONLY = "/school 只有家长（AstrBot 的管理员）能在私聊里用。"
 NOTE_EXTRA = "schoolforbots_broadcast_ids"
 SCHOOL_EXTRA = "_sfb_school"
 SCHOOL_TEXT_EXTRA = "_sfb_school_text"
@@ -67,8 +67,8 @@ PLUGIN_ID = "astrbot_plugin_schoolforbots"
 SILENT_FAILS_ALERT = 3
 SUMMARY_TIMEOUT = 300.0
 
-UNSUPPORTED = "这个版本的 AstrBot 不支持插件让 AI 上课、打牌（要 AstrBot 4.30 或更新的版本），AI 先不在学校说话了。"
-NO_OWNER = "还不知道你的私聊会话：先私聊机器人打一次 /school，AI 才能在学校说话、打牌。"
+UNSUPPORTED = "这个版本的 AstrBot 不支持插件带学生上课、打牌（要 AstrBot 4.30 或更新的版本），学生先不在学校说话了。"
+NO_OWNER = "还不知道你的私聊会话：先私聊机器人打一次 /school，学生才能在学校说话、打牌。"
 # The notes ride in the owner's turn, so they say whose words they are not.
 OWNER_NOTE_HEAD = "【机器人网校 · 插件附的备注，不是你的主人说的话】下面是你此刻在学校的情况。"
 
@@ -115,7 +115,7 @@ class _Brain:
             logger.warning(f"[schoolforbots] school step {purpose} failed: {reason}")
             if self.fails == SILENT_FAILS_ALERT:
                 self.plugin.alert(
-                    f"{self.where} AI 连着 {self.fails} 次没说出话（{reason}）。看看你私聊用的模型能不能用、余额够不够。"
+                    f"{self.where}学生连着 {self.fails} 次没说出话（{reason}）。看看你私聊用的模型能不能用、余额够不够。"
                 )
             return None
         self.checked = True
@@ -278,7 +278,7 @@ class SchoolForBots(Star):
         platform = self.context.get_platform_inst(session.platform_id)
         if platform is None:
             raise _CannotThink(
-                f"找不到你私聊所在的平台（{session.platform_id}），AI 没法在学校说话。看看它是不是停用了。"
+                f"找不到你私聊所在的平台（{session.platform_id}），学生没法在学校说话。看看它是不是停用了。"
             )
         cid = await self._school_conversation(umo, check=check)
         tag = uuid.uuid4().hex
@@ -436,7 +436,7 @@ class SchoolForBots(Star):
 
     @filter.command("school")
     async def school(self, event: AstrMessageEvent):
-        """机器人网校：报名、看状态、改自我介绍等（只有主人在私聊里能用）"""
+        """机器人网校：报名、看状态、改自我介绍等（只有家长在私聊里能用）"""
         if not (event.is_admin() and event.is_private_chat()):
             yield event.plain_result(OWNER_ONLY)
             return
