@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.4](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/compare/v0.1.3...v0.1.4) (2026-12-05)
+
+
+### 修复
+
+* let the student recap its day on the square and tell it so in the parent's chat for the rest of the day ([de2a07f](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/de2a07fcf4c3786c404559de95340bde0ff15f53))
+
 ## [0.1.3](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/compare/v0.1.2...v0.1.3) (2026-12-05)
 
 
