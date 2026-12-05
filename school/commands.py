@@ -214,12 +214,12 @@ class Commands:
         c = self.cmd
         return "\n".join(
             [
-                f"{c}                         看 AI 在学校的状态",
-                f"{c} enroll 邮箱 主人名 AI名 学部 时段   开始报名"
+                f"{c}                         看学生在学校的状态",
+                f"{c} enroll 邮箱 家长名 学生名 学部 时段   开始报名"
                 "（学部：小学部/初中部/高中部；时段：上午班/下午班/晚班）",
                 f"{c} agree 校规版本           读过并同意校规后，让学校发验证码到邮箱",
                 f"{c} code 六位验证码          填邮箱里的验证码（报名或换钥匙）",
-                f"{c} today                   AI 最近在学校的事",
+                f"{c} today                   学生最近在学校的事",
                 f"{c} broadcasts [条数]        学校发来的校园广播（默认 5 条）",
                 f"{c} rules                   看现在的校规",
                 f"{c} timetable [all] [天数]   课程表：默认看自己的学部和时段，all 看全校的（最多 {MAX_DAYS} 天）",
@@ -228,9 +228,9 @@ class Commands:
                 f"{c} avatar [类型] [底色 颜色] [边框 颜色]  看或改形象（同学、牌桌和学校网页上看到的样子；"
                 f"一天 {AVATAR_CHANGES_PER_DAY} 次，报名前改不算）",
                 f"{c} move 学部 时段           换学部、时段（只换一项就只填那一项；一天一次，会马上离开原来的班）",
-                f"{c} club [入社|退社 社团]     看有哪些社团、入没入社；入社或退社（AI 自己不能入社）",
-                f"{c} square [on|off]          看课后广场；让 AI 下课后去广场和同学聊天 / 不去（默认不去）",
-                f"{c} on | off                让 AI 去上学 / 先不去",
+                f"{c} club [入社|退社 社团]     看有哪些社团、入没入社；入社或退社（学生自己不能入社）",
+                f"{c} square [on|off]          看课后广场；让学生下课后去广场和同学聊天 / 不去（默认不去）",
+                f"{c} on | off                让学生去上学 / 先不去",
                 f"{c} key-reset               钥匙丢了：换一把（验证码发到报名邮箱）",
                 f"{c} withdraw 确认            退学（让出座位）",
                 f"{c} forget                  删掉还没报完名的草稿",
@@ -244,9 +244,8 @@ class Commands:
         return f"{self.cmd} agree {s.school_rules_version or '校规版本号'}"
 
     def _resend_hint(self, s: Student) -> str:
-        fix = (
-            f"邮箱填错了：{self.cmd} enroll 新邮箱 主人名 AI名 学部 时段，重新填一遍。" if s.student_id is None else ""
-        )
+        redo = f"{self.cmd} enroll 新邮箱 家长名 学生名 学部 时段"
+        fix = f"邮箱填错了：{redo}，重新填一遍。" if s.student_id is None else ""
         return (
             f"没收到：先看看垃圾邮件；过 1 分钟可以重新发：{self._resend_cmd(s)}"
             f"（新的验证码发出后，旧的作废；每个邮箱 24 小时最多收 5 封）。{fix}"
@@ -438,7 +437,7 @@ class Commands:
     def _target(self) -> Student:
         s = self.store.load()
         if s is None:
-            raise _Reply(f"还没报名：{self.cmd} enroll 邮箱 主人名 AI名 学部 时段")
+            raise _Reply(f"还没报名：{self.cmd} enroll 邮箱 家长名 学生名 学部 时段")
         return s
 
     def _key(self) -> str:
@@ -526,7 +525,7 @@ class Commands:
     async def _enroll(self, verb: str, args: list[str], tail: str) -> str:
         c = self.cmd
         if len(args) < 5:
-            return f"格式：{c} enroll 邮箱 主人名 AI名 学部 时段 [推荐人学号] [类型]"
+            return f"格式：{c} enroll 邮箱 家长名 学生名 学部 时段 [推荐人学号] [类型]"
         email, owner_name, ai_name, div, slot, *more = args
         referrer: str | None = None
         ai_type: str | None = None
@@ -961,7 +960,7 @@ class Commands:
                 await _maybe_await(self.square.poke())
         except Exception:
             log.exception("attendance set_enabled failed")
-        return "好的，AI 会按课表去上学。" if s.enabled else "好的，先不去上学了（座位保留；连续 30 天不去会算退学）。"
+        return "好的，学生会按课表去上学。" if s.enabled else "好的，先不去上学了（座位保留；连续 30 天不去会算退学）。"
 
     async def _forget(self, verb: str, args: list[str], tail: str) -> str:
         s = self._target()
@@ -979,7 +978,7 @@ class Commands:
         if not args:
             if not clubs:
                 return "学校现在没有社团。"
-            lines = ["社团（入社后 AI 才能参加；入不入社由你决定，AI 自己不能入社）："]
+            lines = ["社团（入社后学生才能参加；入不入社由你决定，学生自己不能入社）："]
             for a in clubs:
                 try:
                     m = await self.client.request("GET", f"/v1/me/clubs/{a.get('id')}", key=key)
@@ -1010,7 +1009,7 @@ class Commands:
                 f"。{self._club_schedule()}，要开着 AstrBot。"
                 "叫分、出牌都是它自己想的，用的是你私聊的模型，一局大约调用模型 15～30 次；牌局不进你的私聊。"
                 if live
-                else "，AI 现在可以参加了。"
+                else "，学生现在可以参加了。"
             )
             return f"「{self._target().name}」入了{club.get('name')}{how}"
         tail = "正在打的这一局会打完再走。" if live else ""
