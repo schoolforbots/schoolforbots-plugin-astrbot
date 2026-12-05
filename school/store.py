@@ -94,6 +94,9 @@ class Student:
     # The Dou Dizhu club: {"resume": {"roomId", "lastSeq"}, "hold": {"until", "reason"}, "games": [record, newest
     # first], "skipped_on": "YYYY-MM-DD" (the student did not want to play that day)}.
     club: dict[str, Any] = field(default_factory=dict)
+    # The after-class square: {"on": bool (the owner's choice, default off), "hold": {"until", "reason"}, "lines":
+    # {"YYYY-MM-DD": lines said that day}, "chats": [{"date", "with": [names], "said", "heard", ...}, newest first]}.
+    square: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def new(cls, *, owner_name: str, ai_name: str, division: str, slot: str, email: str) -> Student:
@@ -132,6 +135,7 @@ class Student:
         s.summaries = s.summaries if isinstance(s.summaries, list) else []
         s.notices = s.notices if isinstance(s.notices, list) else []
         s.club = s.club if isinstance(s.club, dict) else {}
+        s.square = s.square if isinstance(s.square, dict) else {}
         return s
 
     def add_notice(self, text: str, *, important: bool, at: float) -> None:

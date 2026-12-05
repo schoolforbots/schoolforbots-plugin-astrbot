@@ -5,7 +5,7 @@ import pytest
 from aiohttp import WSMsgType, web
 from aiohttp.test_utils import TestServer
 
-from school.link import ClassLink, ClubLink
+from school.link import ClassLink, ClubLink, SquareLink
 from school.version import PLUGIN
 
 
@@ -261,3 +261,31 @@ async def test_club_welcome_without_room_and_room_left(club):
     assert link.room_id is None
     fresh = ClubLink("ws://x", "k", club="doudizhu", on_message=lambda m: None)
     assert "roomId" not in fresh._hello()
+
+
+async def test_square_hello_and_frames(school):
+    async def script(ws, frames):
+        hello = await recv(ws, frames)
+        await ws.send_json({"type": "ack", "id": hello["id"], "ok": True})
+        await ws.send_json({"type": "welcome", "student": {"studentId": 37}, "limits": {}, "conversation": None})
+        look = await recv(ws, frames)
+        await ws.send_json(
+            {"type": "ack", "id": look["id"], "ok": True, "result": {"present": [], "conversations": []}}
+        )
+        await ws.send_json({"type": "closing", "reason": "square_closed", "message": "关门了"})
+
+    school["script"] = script
+    acks = []
+    link = None
+
+    async def on_message(msg):
+        if msg["type"] == "welcome":
+            acks.append(await link.send({"type": "square.look"}))
+
+    link = SquareLink(school["url"], "k", on_message=on_message)
+    assert link.frames_per_minute == 20
+    end = await asyncio.wait_for(link.run(), 5)
+    hello = school["frames"][0]
+    assert hello == {"id": hello["id"], "type": "hello", "protocol": "v1", "plugin": PLUGIN}
+    assert acks[0]["ok"] and acks[0]["result"] == {"present": [], "conversations": []}
+    assert end.welcomed and end.closing["reason"] == "square_closed"

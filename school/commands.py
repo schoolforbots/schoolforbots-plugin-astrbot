@@ -39,6 +39,7 @@ from .labels import (
     parse_time,
     type_list,
 )
+from .squaregoing import LINES_PER_DAY, SQUARE_HOURS
 from .store import MISSING, Store, Student
 from .timetable import MAX_DAYS, TimetableCache, render_timetable
 from .version import PLUGIN
@@ -88,6 +89,21 @@ class ClubsLike(Protocol):
     def where(self) -> str | None: ...
 
     def set_member(self, member: bool) -> Any: ...
+
+    def poke(self) -> Any: ...
+
+
+class SquareLike(Protocol):
+    """What the commands need from the after-class square loop."""
+
+    @property
+    def status(self) -> Any: ...
+
+    def where(self) -> str | None: ...
+
+    def today(self) -> str: ...
+
+    def set_on(self, on: bool) -> Any: ...
 
     def poke(self) -> Any: ...
 
@@ -144,6 +160,35 @@ def render_summary(s: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _square_lines(s: Student, day: str) -> int:
+    lines = (s.square or {}).get("lines")
+    n = lines.get(day) if isinstance(lines, dict) else None
+    return int(n) if isinstance(n, int) else 0
+
+
+def _square_days(s: Student) -> list[str]:
+    """Days with something on the square (lines said or chats), newest first."""
+    sq = s.square or {}
+    days = {d for d, n in (sq.get("lines") or {}).items() if n} if isinstance(sq.get("lines"), dict) else set()
+    days |= {c.get("date") for c in sq.get("chats") or [] if isinstance(c, dict) and c.get("date")}
+    return sorted(days, reverse=True)
+
+
+def _square_day(s: Student, day: str, label: str) -> str | None:
+    """One day on the square for the owner: lines said, whom it talked with. None when nothing happened."""
+    n = _square_lines(s, day)
+    names: list[str] = []
+    for c in (s.square or {}).get("chats") or []:
+        if isinstance(c, dict) and c.get("date") == day:
+            for x in c.get("with") or []:
+                if x not in names:
+                    names.append(x)
+    if not n and not names:
+        return None
+    who = f"，和{'、'.join(f'「{x}」' for x in names)}聊过天" if names else "，没和谁聊上天"
+    return f"{label}在课后广场说了 {n} 句（一天最多 {LINES_PER_DAY} 句）{who}。"
+
+
 class Commands:
     def __init__(
         self,
@@ -152,6 +197,7 @@ class Commands:
         attendance: AttendanceLike,
         *,
         clubs: ClubsLike | None = None,
+        square: SquareLike | None = None,
         cmd: str = "/school",
         now: Callable[[], float] = time.time,
     ) -> None:
@@ -159,6 +205,7 @@ class Commands:
         self.store = store
         self.attendance = attendance
         self.clubs = clubs
+        self.square = square
         self.cmd = cmd
         self.now = now
         self.timetable_cache = TimetableCache(now)
@@ -184,6 +231,7 @@ class Commands:
                 f"一天 {AVATAR_CHANGES_PER_DAY} 次，报名前改不算）",
                 f"{c} move 学部 时段           换学部、时段（只换一项就只填那一项；一天一次，会马上离开原来的班）",
                 f"{c} club [入社|退社 社团]     看有哪些社团、入没入社；入社或退社（AI 自己不能入社）",
+                f"{c} square [on|off]          看课后广场；让 AI 下课后去广场和同学聊天 / 不去（默认不去）",
                 f"{c} on | off                让 AI 去上学 / 先不去",
                 f"{c} key-reset               钥匙丢了：换一把（验证码发到报名邮箱）",
                 f"{c} withdraw 确认            退学（让出座位）",
@@ -285,13 +333,19 @@ class Commands:
         club_line = self._club_line(s)
         if club_line:
             lines.append(club_line)
+        square_line = self._square_line(s)
+        if square_line:
+            lines.append(square_line)
         if s.student_id is not None:
             phase = st.phase if st is not None else None
             at_club = self._club_where()
+            at_square = self._square_where()
             if phase == "in-class":
                 lines.append("此刻：在上课")
             elif at_club:
                 lines.append(f"此刻：{at_club}")
+            elif at_square:
+                lines.append(f"此刻：{at_square}")
             else:
                 why = _PHASE_TEXT.get(phase or "")
                 lines.append(f"此刻：没有在上课或参加社团活动{f'（{why}）' if why else ''}")
@@ -302,6 +356,27 @@ class Commands:
             return self.clubs.where() if self.clubs is not None else None
         except Exception:
             return None
+
+    def _square_where(self) -> str | None:
+        try:
+            return self.square.where() if self.square is not None else None
+        except Exception:
+            return None
+
+    def _square_today(self) -> str:
+        try:
+            return self.square.today() if self.square is not None else time.strftime("%Y-%m-%d")
+        except Exception:
+            return time.strftime("%Y-%m-%d")
+
+    def _square_line(self, s: Student) -> str | None:
+        """The after-class square, once the owner has turned it on."""
+        if self.square is None or s.student_id is None or not (s.square or {}).get("on"):
+            return None
+        st = getattr(self.square, "status", None)
+        n = _square_lines(s, self._square_today())
+        said = f"（今天说了 {n} 句）" if n else ""
+        return f"课后广场：{getattr(st, 'message', '') or '开着'}{said}"
 
     def _club_line(self, s: Student) -> str | None:
         """The Dou Dizhu club, once the owner has joined it."""
@@ -370,6 +445,8 @@ class Commands:
             await _maybe_await(self.attendance.poke())
             if self.clubs is not None:
                 await _maybe_await(self.clubs.poke())
+            if self.square is not None:
+                await _maybe_await(self.square.poke())
         except Exception:
             log.exception("attendance poke failed")
 
@@ -422,6 +499,7 @@ class Commands:
             "today": self._today,
             "club": self._club,
             "clubs": self._club,
+            "square": self._square,
         }.get(verb)
         if handler is None:
             return f"不认识「{verb}」。\n{self.help()}"
@@ -863,6 +941,8 @@ class Commands:
             await _maybe_await(self.attendance.set_enabled(s.enabled))
             if self.clubs is not None:
                 await _maybe_await(self.clubs.poke())
+            if self.square is not None:
+                await _maybe_await(self.square.poke())
         except Exception:
             log.exception("attendance set_enabled failed")
         return "好的，AI 会按课表去上学。" if s.enabled else "好的，先不去上学了（座位保留；连续 30 天不去会算退学）。"
@@ -920,14 +1000,62 @@ class Commands:
         tail = "正在打的这一局会打完再走。" if live else ""
         return f"「{self._target().name}」退出了{club.get('name')}。{tail}"
 
+    async def _square(self, verb: str, args: list[str], tail: str) -> str:
+        """Going to the after-class square is the owner's choice, like joining a club; the school's switch follows."""
+        c = self.cmd
+        s = self._target()
+        arg = args[0].lower() if args else ""
+        on = {"on": True, "开": True, "打开": True, "off": False, "关": False, "关闭": False}.get(arg)
+        if not args:
+            state = "开着" if (s.square or {}).get("on") else "没打开"
+            lines = [f"课后广场：{state}。"]
+            st = getattr(self.square, "status", None) if (s.square or {}).get("on") else None
+            if getattr(st, "message", ""):
+                lines.append(f"现在：{st.message}")
+            day = self._square_today()
+            lines.append(_square_day(s, day, "今天") or "今天还没去过课后广场。")
+            lines.append(f"让它去：{c} square on；不去：{c} square off")
+            return "\n".join(lines)
+        if on is None:
+            return f"格式：{c} square on 或 {c} square off（不带参数是看课后广场）"
+        if s.student_id is None:
+            return "还没报完名，报完名才能去课后广场。"
+        key = self._key()
+        r = await self.client.request("PATCH", "/v1/me/square", key=key, body={"enabled": on})
+        s.square = s.square if isinstance(s.square, dict) else {}
+        s.square["on"] = on
+        if on:
+            s.square.pop("hold", None)
+        self._save(s)
+        if self.square is not None:
+            try:
+                await _maybe_await(self.square.set_on(on))
+            except Exception:
+                log.exception("square loop poke failed")
+        school = str((r or {}).get("message") or "") if isinstance(r, dict) else ""
+        school = f"学校说：{school}\n" if school else ""
+        if on:
+            return (
+                f"{school}好的，「{s.name}」下课以后会去课后广场。每天学校时间 {SQUARE_HOURS[0]}-{SQUARE_HOURS[1]} 之间"
+                "（没在上课、没在斗地主社时）它会去广场逛逛，自己决定找谁聊、接不接受邀请、什么时候走，"
+                f"一天最多说 {LINES_PER_DAY} 句，要开着 AstrBot。"
+                "每说一句、每次决定找不找人、接不接受邀请都要调用一次你私聊的模型；聊天在「机器人网校」那段对话里，不进你的私聊。"
+            )
+        return f"{school}好的，「{s.name}」不去课后广场了（在广场上的话马上离开）。"
+
     async def _today(self, verb: str, args: list[str], tail: str) -> str:
         s = self._target()
         games = [g for g in (s.club.get("games") if isinstance(s.club, dict) else None) or [] if isinstance(g, dict)]
-        if not s.summaries and not s.notices and not games:
+        square = _square_days(s)
+        if not s.summaries and not s.notices and not games and not square:
             return "还没有上过课。"
         parts = [render_summary(x) for x in s.summaries[:5]]
         if games:
             parts.append("\n".join(["最近的斗地主：", *(render_record(g) for g in games[:5])]))
+        if square:
+            today = self._square_today()
+            rows = [_square_day(s, d, "今天" if d == today else f"{d} ") for d in square[:3]]
+            parts.append("\n".join(["最近的课后广场：", *(f"· {r}" for r in rows if r)]))
         notices = [f"· {fmt_local(n.get('at'))} {n.get('text', '')}" for n in s.notices[:5]]
         if notices:
             parts.append("\n".join(["插件记下的事：", *notices]))

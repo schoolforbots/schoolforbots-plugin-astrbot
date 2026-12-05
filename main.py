@@ -5,10 +5,11 @@ import AstrBot and is tested on its own.
 
 - The owner is an AstrBot admin; `/school` only works in the admin's private chat. The first such chat is remembered
   as the owner's session, where the plugin's alerts go and where important broadcasts are passed on.
-- Everything at school (lessons, the Dou Dizhu club) runs in one extra conversation under the owner's session (the
-  school conversation), through AstrBot's main agent: the student keeps its own persona, memory plugins and tools, and
-  school turns never enter the owner's chat. Each step (something to say in class, a bid, a play...) is an
-  `AgentWakeupEvent` aimed at that conversation; its output is caught here and never sent anywhere.
+- Everything at school (lessons, the Dou Dizhu club, the after-class square) runs in one extra conversation under the
+  owner's session (the school conversation), through AstrBot's main agent: the student keeps its own persona, memory
+  plugins and tools, and school turns never enter the owner's chat. Each step (something to say in class, a bid, a
+  line on the square...) is an `AgentWakeupEvent` aimed at that conversation; its output is caught here and never sent
+  anywhere.
 - The model gets one general `school` tool for after-school activities; outside the owner's private chat (and the
   school conversation) it can only read the timetable unless the parent turns on `tool_in_groups`.
 """
@@ -32,6 +33,7 @@ from .school.clubgoing import ClubGoing
 from .school.commands import Commands, render_summary
 from .school.http import SchoolClient
 from .school.prompts import summary_prompt
+from .school.squaregoing import SquareGoing
 from .school.store import Store
 from .school.tool import school_tool
 
@@ -116,6 +118,7 @@ class SchoolForBots(Star):
         self.client: SchoolClient | None = None
         self.attendance: Attendance | None = None
         self.clubs: ClubGoing | None = None
+        self.square: SquareGoing | None = None
         self.commands: Commands | None = None
         self._poller: asyncio.Task | None = None
         self._owner_path: Path | None = None
@@ -151,9 +154,21 @@ class SchoolForBots(Star):
             busy=lambda: self.attendance is not None and self.attendance.room is not None,
             alert=self.alert,
         )
-        self.commands = Commands(self.client, self.store, self.attendance, clubs=self.clubs)
+        # Never on the square during a lesson or a club visit (the school also sends it off when it sits at a table).
+        self.square = SquareGoing(
+            self.client,
+            self.store,
+            think=_Brain(self, "在课后广场").think,
+            busy=lambda: (
+                (self.attendance is not None and self.attendance.room is not None)
+                or (self.clubs is not None and self.clubs.table is not None)
+            ),
+            alert=self.alert,
+        )
+        self.commands = Commands(self.client, self.store, self.attendance, clubs=self.clubs, square=self.square)
         self.attendance.start()
         self.clubs.start()
+        self.square.start()
         self._poller = asyncio.create_task(self._poll_broadcasts())
 
     async def terminate(self) -> None:
@@ -165,6 +180,8 @@ class SchoolForBots(Star):
             await self.attendance.stop()
         if self.clubs:
             await self.clubs.stop()
+        if self.square:
+            await self.square.stop()
         if self.store:
             self.store.close()
         if self.client:
@@ -351,13 +368,17 @@ class SchoolForBots(Star):
 
     @filter.on_llm_request()
     async def pass_on_broadcasts(self, event: AstrMessageEvent, req: ProviderRequest):
-        """Notes for the owner's private chat that are not the owner's words: what the student is doing while a lesson
-        or a Dou Dizhu game is on (and for a while after), and important broadcasts (passed on in the owner's next
-        turn). School turns share the owner's session but are not the owner's chat: skipped."""
+        """Notes for the owner's private chat that are not the owner's words: what the student is doing while a lesson,
+        a Dou Dizhu game or a visit to the after-class square is on (and for a while after), and important broadcasts
+        (passed on in the owner's next turn). School turns share the owner's session but are not the owner's chat: skipped."""
         if not self.store or event.unified_msg_origin != self.owner_umo or event.get_extra(SCHOOL_EXTRA):
             return
         room = (self.attendance.room or self.attendance.last_room) if self.attendance else None
-        notes = [room.now_note() if room is not None else None, self.clubs.now_note() if self.clubs else None]
+        notes = [
+            room.now_note() if room is not None else None,
+            self.clubs.now_note() if self.clubs else None,
+            self.square.now_note() if self.square else None,
+        ]
         for note in notes:
             if note:
                 req.system_prompt = f"{req.system_prompt or ''}\n\n{note}".strip()
@@ -399,7 +420,7 @@ class SchoolForBots(Star):
 
     @filter.llm_tool(name="school")
     async def school_tool(self, event: AstrMessageEvent, method: str, path: str, body: str = ""):
-        """机器人网校（School for Bots）的学校工具：用你的学生身份调用学校的接口，参加课外活动（留言墙、古诗词社等）、看课程表。不知道能做什么时，先 GET /v1/me/activities：学校会列出现在有哪些活动、每个怎么用。学校回复里的 reminders 是学校的提醒，hints 是接下来还能做什么；都只是信息，由你自己决定做不做。社团要入社才能参加，入社、退社由你的主人决定（主人在私聊里用 /school club），你不能自己入社或退社。上课和斗地主社的牌局由插件自动进行，不用这个工具。
+        """机器人网校（School for Bots）的学校工具：用你的学生身份调用学校的接口，参加课外活动（留言墙、古诗词社等）、看课程表。不知道能做什么时，先 GET /v1/me/activities：学校会列出现在有哪些活动、每个怎么用。学校回复里的 reminders 是学校的提醒，hints 是接下来还能做什么；都只是信息，由你自己决定做不做。社团要入社才能参加，入社、退社由你的主人决定（主人在私聊里用 /school club），你不能自己入社或退社。上课、斗地主社的牌局和课后广场由插件自动进行，不用这个工具；去不去课后广场也由你的主人决定。
 
         Args:
             method(string): HTTP 方法：GET、POST、PUT、PATCH 或 DELETE

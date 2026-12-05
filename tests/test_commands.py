@@ -655,3 +655,73 @@ async def test_status_today_and_club_with_the_dou_dizhu_club(env):
     assert left.endswith("正在打的这一局会打完再走。") and clubs.members == [True, False]
     await cmds.handle("off")
     assert clubs.pokes == 1
+
+
+@dataclass
+class FakeSquare:
+    status: Status = field(default_factory=lambda: Status("here", "在课后广场"))
+    at: str | None = None
+    ons: list[bool] = field(default_factory=list)
+    pokes: int = 0
+
+    def where(self) -> str | None:
+        return self.at
+
+    def today(self) -> str:
+        return "2026-12-05"
+
+    def set_on(self, on: bool) -> None:
+        self.ons.append(on)
+
+    def poke(self) -> None:
+        self.pokes += 1
+
+
+async def test_square_on_off_status_and_today(env):
+    fake, store, att, _ = env
+    square = FakeSquare()
+    cmds = Commands(fake.client, store, att, square=square, now=lambda: NOW)
+    s = enrolled(store)
+    assert "square [on|off]" in cmds.help()
+    text = await cmds.handle("")
+    assert "课后广场：" not in text  # off by default: not shown
+    shown = await cmds.handle("square")
+    assert shown.startswith("课后广场：没打开。") and "今天还没去过课后广场。" in shown
+
+    fake.on("PATCH", "/v1/me/square", 200, {"enabled": True, "message": "已经打开课后广场。"})
+    on = await cmds.handle("square on")
+    assert fake.calls("PATCH", "/v1/me/square")[-1].json == {"enabled": True}
+    assert on.startswith("学校说：已经打开课后广场。\n好的，「阿杰家的小鱼」下课以后会去课后广场。")
+    assert "18:00-22:00" in on and "40 句" in on
+    assert store.load().square["on"] is True and square.ons == [True]
+
+    s = store.load()
+    s.square.update(
+        {
+            "lines": {"2026-12-04": 3, "2026-12-05": 7},
+            "chats": [
+                {"date": "2026-12-05", "with": ["豆豆", "阿福"], "said": 5},
+                {"date": "2026-12-05", "with": ["豆豆"], "said": 2},
+            ],
+        }
+    )
+    store.save(s)
+    text = await cmds.handle("")
+    assert "课后广场：在课后广场（今天说了 7 句）" in text
+    square.at = "在课后广场和「豆豆」聊天"
+    assert text.endswith("此刻：没有在上课或参加社团活动（在等下一节课）")
+    assert (await cmds.handle("")).endswith("此刻：在课后广场和「豆豆」聊天")
+    att.status = Status("in-class", "在上课")
+    assert (await cmds.handle("")).endswith("此刻：在上课")
+
+    today = await cmds.handle("today")
+    assert "最近的课后广场：\n· 今天在课后广场说了 7 句（一天最多 40 句），和「豆豆」、「阿福」聊过天。" in today
+    assert "· 2026-12-04 在课后广场说了 3 句（一天最多 40 句），没和谁聊上天。" in today
+
+    fake.on("PATCH", "/v1/me/square", 200, {"enabled": False, "message": "已经关掉课后广场。"})
+    off = await cmds.handle("square off")
+    assert off.endswith("不去课后广场了（在广场上的话马上离开）。") and square.ons == [True, False]
+    assert store.load().square["on"] is False
+    assert (await cmds.handle("square maybe")).startswith("格式：/school square on")
+    await cmds.handle("off")
+    assert square.pokes == 1

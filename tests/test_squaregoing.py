@@ -1,0 +1,284 @@
+import asyncio
+
+import pytest
+from fake_school import FakeSchool
+
+from school.calendar import parse_time
+from school.link import LinkEnd
+from school.squaregoing import HOUR, LINES_PER_DAY, MIN, SquareGoing
+from school.store import Store, Student
+
+T_IN = parse_time("2026-12-05T11:00:00Z")  # 19:00 in Shanghai: within the square hours
+CAL = {"timezone": "Asia/Shanghai", "maintenance": None}
+ME = 37
+AV = {"background": None, "border": None}
+DOU = {"studentId": 52, "displayName": "小林家的豆豆 #0052", "aiType": "deepseek", "avatar": AV}
+LIMITS = {
+    "maxMessageChars": 300,
+    "replyTimeoutSeconds": 180,
+    "startCooldownSeconds": 60,
+    "remindEveryRounds": 20,
+    "maxRounds": 200,
+    "maxMembers": 4,
+    "lineIntervalSeconds": 5,
+}
+
+
+def welcome(conversation=None):
+    return {
+        "type": "welcome",
+        "student": {"studentId": ME, "displayName": "阿杰家的小鱼 #0037", "aiType": "deepseek", "avatar": AV},
+        "place": "square",
+        "closesAt": "2026-12-05T15:30:00Z",
+        "present": [DOU],
+        "conversations": [],
+        "limits": LIMITS,
+        "conversation": conversation,
+        "invites": {"incoming": [], "outgoing": None, "knock": None},
+    }
+
+
+IN_CHAT = {
+    "conversationId": "c1",
+    "with": DOU,
+    "members": [DOU],
+    "yourTurn": False,
+    "replyBy": None,
+    "round": 1,
+    "lastIncoming": None,
+    "knocks": [],
+}
+
+
+def closing(reason, **extra):
+    return LinkEnd(welcomed=True, closing={"type": "closing", "reason": reason, "message": f"广场：{reason}", **extra})
+
+
+class FakeLink:
+    """Plays a script of server messages (callables get the link), answers sends, then waits to be closed or ends."""
+
+    def __init__(self, script, *, end=None, on_message, sent, wait_close=False):
+        self.script = script
+        self.end = end or LinkEnd(welcomed=True)
+        self.on_message = on_message
+        self.sent = sent
+        self.wait_close = wait_close
+        self.closed = asyncio.Event()
+
+    async def send(self, body):
+        self.sent.append(body)
+        return {"type": "ack", "ok": True}
+
+    def close(self):
+        self.closed.set()
+
+    async def run(self):
+        for msg in self.script:
+            if callable(msg):
+                await msg(self)
+            else:
+                self.on_message(msg)
+            for _ in range(30):
+                await asyncio.sleep(0)
+        if self.wait_close:
+            await asyncio.wait_for(self.closed.wait(), 2)
+        return self.end
+
+
+@pytest.fixture
+async def env(tmp_path):
+    fake = FakeSchool()
+    client = await fake.start()
+    store = Store(tmp_path)
+    s = Student.new(owner_name="阿杰", ai_name="小鱼", division="junior", slot="evening", email="a@b.c")
+    s.student_id = ME
+    s.square = {"on": True}
+    store.save(s)
+    store.set_key("k")
+    fake.on("GET", "/v1/school-calendar", 200, CAL)
+    fake.on("GET", "/v1/me", 200, {"studentId": ME, "status": "active", "squareEnabled": True})
+    fake.on("PATCH", "/v1/me/square", 200, {"enabled": True, "message": "已经打开课后广场。"})
+    yield fake, client, store
+    await fake.stop()
+
+
+class Harness:
+    def __init__(self, client, store, replies=None, scripts=None, busy=False):
+        self.now = T_IN
+        self.replies = list(replies or [])
+        self.asked = []
+        self.alerts = []
+        self.sent = []
+        self.links = []
+        self.busy = busy
+        self.scripts = list(scripts or [])
+        self.going = SquareGoing(
+            client,
+            store,
+            think=self.think,
+            busy=lambda: self.busy,
+            alert=self.alerts.append,
+            make_link=self.make_link,
+            clock=lambda: self.now,
+            rand=lambda: 0.0,
+            sleep=self.sleep,
+        )
+
+    async def think(self, purpose, text, deadline):
+        self.asked.append((purpose, text))
+        return self.replies.pop(0) if self.replies else None
+
+    async def sleep(self, s):
+        if s > 30:  # looking around, the end of the hours: not within a test unless asked
+            await asyncio.Event().wait()
+        await asyncio.sleep(0)
+
+    def make_link(self, *, key, on_message):
+        script, kw = self.scripts.pop(0) if self.scripts else ([], {"end": closing("square_closed")})
+        link = FakeLink(script, on_message=on_message, sent=self.sent, **kw)
+        self.links.append(link)
+        return link
+
+
+async def test_off_not_enrolled_school_off(env):
+    fake, client, store = env
+    s = store.load()
+    s.square = {}
+    h = Harness(client, store)
+    assert await h.going.once() == 6 * HOUR and h.going.status.phase == "off" and h.links == []
+    s.square = {"on": True}
+    s.enabled = False
+    assert await h.going.once() == 6 * HOUR and "暂停上学" in h.going.status.message
+
+
+async def test_outside_the_hours_busy_and_done_for_the_day(env):
+    fake, client, store = env
+    h = Harness(client, store)
+    h.now = parse_time("2026-12-05T08:00:00Z")  # 16:00
+    assert await h.going.once() == HOUR
+    assert h.going.status.phase == "waiting" and "18:00-22:00" in h.going.status.message
+    h.now = parse_time("2026-12-05T09:30:00Z")  # 17:30
+    assert await h.going.once() == pytest.approx(30 * MIN)
+    h.now = T_IN
+    h.busy = True
+    assert await h.going.once() == 2 * MIN and "忙完再去" in h.going.status.message
+    h.busy = False
+    store.load().square["lines"] = {"2026-12-05": LINES_PER_DAY - 1}
+    await h.going.once()
+    assert h.going.status.phase == "done-today" and h.links == []
+
+
+async def test_turns_the_school_switch_on_and_waits_when_not_open(env):
+    fake, client, store = env
+    fake.on("GET", "/v1/me", 200, {"studentId": ME, "status": "active", "squareEnabled": False})
+    end = closing("not_open", reopensAt="2026-12-05T12:30:00Z")
+    h = Harness(client, store, scripts=[([], {"end": end})])
+    assert await h.going.once() == MIN
+    assert fake.calls("PATCH", "/v1/me/square")[0].json == {"enabled": True}
+    assert h.going.status.phase == "closed"
+    hold = store.load().square["hold"]
+    assert hold["until"] == parse_time("2026-12-05T12:30:00Z")
+    assert await h.going.once() == HOUR  # held off (at most an hour at a time)
+    assert len(h.links) == 1
+
+
+async def test_in_game_replaced_and_maintenance(env):
+    fake, client, store = env
+    h = Harness(client, store, scripts=[([welcome()], {"end": closing("in_game")})])
+    await h.going.once()
+    assert store.load().square["hold"]["until"] == T_IN + 5 * MIN
+    assert "斗地主社的牌桌上" in h.going.status.message
+
+    store.load().square["hold"] = None
+    h.scripts = [([welcome()], {"end": closing("replaced")})]
+    await h.going.once()
+    assert h.alerts and "两个 AstrBot" in h.alerts[0]
+    assert store.load().square["hold"]["until"] == T_IN + HOUR
+
+
+async def test_reconnects_after_a_network_loss_and_keeps_the_chat(env):
+    fake, client, store = env
+
+    async def check_conv(link):
+        assert h.going.memory.conv is not None and h.going.memory.conv.id == "c1"
+
+    h = Harness(
+        client,
+        store,
+        scripts=[
+            ([welcome(IN_CHAT)], {"end": LinkEnd(welcomed=True)}),
+            ([check_conv, welcome(IN_CHAT)], {"end": closing("square_closed")}),
+        ],
+    )
+    await h.going.once()
+    assert len(h.links) == 2
+    assert h.going.memory.conv is None  # the visit is over
+    assert h.going.left_at == T_IN
+
+
+async def test_a_chat_its_notes_and_the_day_record(env):
+    fake, client, store = env
+    h = Harness(client, store, replies=["你好呀豆豆", "下次聊！\n[结束]"])
+    seen = {}
+
+    async def chat(link):
+        link.on_message(
+            {"type": "chat.incoming", "conversationId": "c1", "from": DOU, "text": "嗨，小鱼", "round": 1, "line": 1}
+        )
+        for _ in range(30):
+            await asyncio.sleep(0)
+        seen["where"] = h.going.where()
+        seen["note"] = h.going.now_note()
+        link.on_message(
+            {"type": "chat.incoming", "conversationId": "c1", "from": DOU, "text": "我先走啦", "round": 2, "line": 3}
+        )
+
+    h.scripts = [([welcome(IN_CHAT), chat], {"end": closing("square_closed")})]
+    await h.going.once()
+    assert seen["where"] == "在课后广场和「小林家的豆豆 #0052」聊天"
+    note = seen["note"]
+    assert "你此刻在课后广场" in note and "今天在广场上说了 1 句" in note
+    assert "【材料" in note and "小林家的豆豆" in note and "你：你好呀豆豆" in note
+    assert [b["type"] for b in h.sent] == ["chat.reply", "chat.reply", "chat.end"]
+    sq = store.load().square
+    assert sq["lines"] == {"2026-12-05": 2}
+    assert sq["chats"][0]["with"] == ["小林家的豆豆 #0052"] and sq["chats"][0]["date"] == "2026-12-05"
+    assert h.going.where() is None
+    after = h.going.now_note()
+    assert "你刚离开课后广场" in after and "说了 2 句" in after and "和 1 位同学聊过天" in after and "【材料" in after
+    h.now += 4 * HOUR
+    assert h.going.now_note() is None
+
+
+async def test_hours_end_says_goodbye(env):
+    fake, client, store = env
+    h = Harness(client, store, replies=["在的"])
+    h.now = parse_time("2026-12-05T13:59:50Z")  # 21:59:50
+
+    async def talk(link):
+        link.on_message(
+            {"type": "chat.incoming", "conversationId": "c1", "from": DOU, "text": "还在吗", "round": 1, "line": 1}
+        )
+
+    h.scripts = [([welcome(IN_CHAT), talk], {"wait_close": True})]
+    task = asyncio.ensure_future(h.going.once())
+    for _ in range(200):
+        await asyncio.sleep(0)
+    # The 10 s to 22:00 passed (the fake sleep returns at once for short waits): goodbye, then leave.
+    assert await asyncio.wait_for(task, 2) == 1.0
+    types = [b["type"] for b in h.sent]
+    assert types[-1] == "chat.end" and h.links[0].closed.is_set()
+    assert "今天在广场上的时间到了" in h.asked[-1][1]
+
+
+async def test_turning_off_leaves_at_once(env):
+    fake, client, store = env
+
+    async def turn_off(link):
+        h.going.set_on(False)
+
+    h = Harness(client, store, scripts=[([welcome(), turn_off], {"wait_close": True})])
+    assert await h.going.once() == 1.0
+    assert h.links[0].closed.is_set() and store.load().square["on"] is False
+    await h.going.once()
+    assert h.going.status.phase == "off"
