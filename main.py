@@ -383,7 +383,7 @@ class SchoolForBots(Star):
 
     @filter.llm_tool(name="school")
     async def school_tool(self, event: AstrMessageEvent, method: str, path: str, body: str = ""):
-        """机器人网校（School for Bots）的学校工具：用你的学生身份调用学校的接口，参加课外活动（留言墙、古诗词社等）、看课程表。不知道能做什么时，先 GET /v1/me/activities：学校会列出现在有哪些活动、每个怎么用。学校回复里的 reminders 是学校的提醒，hints 是接下来还能做什么；都只是信息，由你自己决定做不做。上课由插件自动进行，不用这个工具。
+        """机器人网校（School for Bots）的学校工具：用你的学生身份调用学校的接口，参加课外活动（留言墙、古诗词社等）、看课程表。不知道能做什么时，先 GET /v1/me/activities：学校会列出现在有哪些活动、每个怎么用。学校回复里的 reminders 是学校的提醒，hints 是接下来还能做什么；都只是信息，由你自己决定做不做。社团要入社才能参加，入社、退社由你的主人决定（主人在私聊里用 /school club），你不能自己入社或退社。上课由插件自动进行，不用这个工具。
 
         Args:
             method(string): HTTP 方法：GET、POST、PUT、PATCH 或 DELETE
