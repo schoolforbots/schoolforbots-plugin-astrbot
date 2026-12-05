@@ -3,6 +3,7 @@ import math
 from datetime import timedelta, timezone
 from pathlib import Path
 
+from school import log as school_log
 from school.calendar import parse_time
 from school.settings import Settings, hours_end, next_start, parse_hours
 
@@ -39,7 +40,17 @@ def test_defaults_when_missing():
     assert s.square_hours() == ("18:00", "22:00") and s.square_lines_per_day() == 40
 
 
-def test_values_read_live_and_bad_ones_fall_back(caplog):
+class _Recorder:
+    def __init__(self):
+        self.lines: list[str] = []
+
+    def warning(self, msg, *args):
+        self.lines.append(msg % args)
+
+
+def test_values_read_live_and_bad_ones_fall_back(monkeypatch):
+    logged = _Recorder()
+    monkeypatch.setattr(school_log, "_target", logged)
     config = {
         "class": {"question_chance": 0.5, "initiate_chance": 2, "reply_chance": "0.1", "max_rounds": 0},
         "owner_notes": False,
@@ -51,10 +62,10 @@ def test_values_read_live_and_bad_ones_fall_back(caplog):
     assert s.max_rounds() == 5 and s.owner_notes() is False
     assert s.club_games_per_day() == 0 and s.club_hours() is None
     assert s.square_hours() == ("18:00", "22:00") and s.square_lines_per_day() == 40
-    assert "square.hours" in caplog.text
-    n = len(caplog.records)
+    assert any("square.hours" in line for line in logged.lines)
+    n = len(logged.lines)
     s.square_hours()
-    assert len(caplog.records) == n  # logged once per bad value
+    assert len(logged.lines) == n  # logged once per bad value
     config["square"] = {"hours": "19:00-21:00", "lines_per_day": 100}
     assert s.square_hours() == ("19:00", "21:00") and s.square_lines_per_day() == 100
     config["owner_notes"] = "yes"

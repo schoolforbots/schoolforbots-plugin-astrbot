@@ -22,11 +22,13 @@ import uuid
 from pathlib import Path
 
 from astrbot.api import AstrBotConfig, logger
+from astrbot.api.agents import TextPart
 from astrbot.api.event import AstrMessageEvent, MessageChain, filter
 from astrbot.api.provider import LLMResponse, ProviderRequest
 from astrbot.api.star import Context, Star, StarTools
 
 from .school import broadcasts as bc
+from .school import log as school_log
 from .school.attendance import Attendance
 from .school.classroom import Classroom
 from .school.clubgoing import ClubGoing
@@ -67,6 +69,17 @@ SUMMARY_TIMEOUT = 300.0
 
 UNSUPPORTED = "这个版本的 AstrBot 不支持插件让 AI 上课、打牌（要 AstrBot 4.30 或更新的版本），AI 先不在学校说话了。"
 NO_OWNER = "还不知道你的私聊会话：先私聊机器人打一次 /school，AI 才能在学校说话、打牌。"
+# The notes ride in the owner's turn, so they say whose words they are not.
+OWNER_NOTE_HEAD = "【机器人网校 · 插件附的备注，不是你的主人说的话】下面是你此刻在学校的情况。"
+
+# The school package logs through AstrBot's logger.
+school_log.use(logger)
+
+
+def _add_note(req: ProviderRequest, text: str) -> None:
+    """Add a note to this turn only: after the owner's message, not saved with the conversation, and not in the system
+    prompt (which stays the same from turn to turn, so the model provider's prompt cache keeps working)."""
+    req.extra_user_content_parts.append(TextPart(text=text).mark_as_temp())
 
 
 class _CannotThink(Exception):
@@ -395,9 +408,9 @@ class SchoolForBots(Star):
                 self.square.now_note() if self.square else None,
             ]
         )
-        for note in notes:
-            if note:
-                req.system_prompt = f"{req.system_prompt or ''}\n\n{note}".strip()
+        status = [n for n in notes if n]
+        if status:
+            _add_note(req, "\n\n".join([OWNER_NOTE_HEAD, *status]))
         student = self.store.load()
         if student is None:
             return
@@ -406,7 +419,7 @@ class SchoolForBots(Star):
         if note is None:
             return
         text, ids = note
-        req.system_prompt = f"{req.system_prompt or ''}\n\n{text}".strip()
+        _add_note(req, text)
         event.set_extra(NOTE_EXTRA, ids)
 
     @filter.on_llm_response()

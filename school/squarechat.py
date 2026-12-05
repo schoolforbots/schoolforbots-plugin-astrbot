@@ -29,7 +29,6 @@ It knows nothing about WebSocket or AstrBot: messages come in through `handle()`
 from __future__ import annotations
 
 import asyncio
-import logging
 import random as _random
 import re
 import time as _time
@@ -38,9 +37,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .calendar import parse_time
+from .log import log as _log
 from .prompts import SILENT, clean_name, clean_reply, fence
-
-_log = logging.getLogger("schoolforbots.square")
 
 Think = Callable[[str, str, float], Awaitable[str | None]]
 Send = Callable[[dict], Awaitable[dict]]

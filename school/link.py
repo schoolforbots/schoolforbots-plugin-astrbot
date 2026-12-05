@@ -11,7 +11,6 @@ import asyncio
 import contextlib
 import inspect
 import json
-import logging
 import time as _time
 import uuid
 from collections.abc import Awaitable, Callable
@@ -20,9 +19,8 @@ from typing import Any
 
 import aiohttp
 
+from .log import log as _log
 from .version import PLUGIN, USER_AGENT
-
-_log = logging.getLogger("schoolforbots.link")
 
 PROTOCOL = "v1"
 HANDSHAKE_TIMEOUT = 15.0

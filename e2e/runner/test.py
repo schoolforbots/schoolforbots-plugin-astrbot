@@ -523,8 +523,9 @@ async def main() -> None:
             reply = await owner.say("今天学校有什么消息吗？")
             check("e2e 重要广播" in reply, f"AI 没有转告重要广播：{reply}")
             reqs = [x for x in await llm_requests(http) if x["scene"] == "owner" and "今天学校有什么消息" in x["user"]]
-            check(reqs and "e2e 重要广播" in reqs[-1]["system"], "主人这一轮的请求里没有附上重要广播")
-            check("e2e 普通广播" not in reqs[-1]["system"], "普通广播也附进了主人这一轮")
+            check(reqs and "e2e 重要广播" in reqs[-1]["user"], "主人这一轮的消息里没有附上重要广播")
+            check("e2e 重要广播" not in reqs[-1]["system"], "重要广播写进了 system prompt（会让提示词缓存失效）")
+            check("e2e 普通广播" not in reqs[-1]["user"], "普通广播也附进了主人这一轮")
             items = state()["broadcasts"]["items"]
             check(next(b for b in items if b["title"] == "e2e 重要广播").get("told"), "重要广播没有记成告诉过")
             check(not next(b for b in items if b["title"] == "e2e 普通广播").get("told"), "普通广播被记成告诉过")
@@ -581,8 +582,9 @@ async def main() -> None:
             reply = await owner.say("你现在在干嘛？")
             reqs = [x for x in await llm_requests(http) if x["scene"] == "owner" and "你现在在干嘛" in x["user"]]
             check(reqs, "上课时主人私聊的请求没有到假模型")
-            system = reqs[-1]["system"]
-            check("你此刻在上课" in system, f"上课时主人私聊的请求里没有'在上课'的提示：{system[-600:]}")
+            said = reqs[-1]["user"]
+            check("你此刻在上课" in said, f"上课时主人私聊的这一轮没有附上'在上课'的提示：{said[-600:]}")
+            check("你此刻在上课" not in reqs[-1]["system"], "'在上课'的提示写进了 system prompt（会让提示词缓存失效）")
             check(CLASS_MARK not in reqs[-1]["user"], "课上的话混进了主人的消息")
 
             summaries = await wait_for(

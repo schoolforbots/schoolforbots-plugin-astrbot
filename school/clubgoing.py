@@ -15,7 +15,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
-import logging
 import random as _random
 import time as _time
 from collections.abc import Awaitable, Callable
@@ -28,9 +27,8 @@ from .clubtable import ClubTable
 from .doudizhu import GAME
 from .errors import SchoolError
 from .link import ClubLink, LinkEnd
+from .log import log as _log
 from .settings import Hours, hours_end, hours_text, next_start
-
-_log = logging.getLogger("schoolforbots.clubs")
 
 CLUB = GAME
 CLUB_NAME = "斗地主社"
