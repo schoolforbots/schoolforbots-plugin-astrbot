@@ -336,10 +336,15 @@ class SchoolForBots(Star):
 
     @filter.on_llm_request()
     async def pass_on_broadcasts(self, event: AstrMessageEvent, req: ProviderRequest):
-        """Important broadcasts are passed on in the owner's next turn, as a note that is not the owner's words.
-        Class turns share the owner's session but are not the owner's chat: skipped."""
+        """Notes for the owner's private chat that are not the owner's words: what the student is doing while a lesson
+        is on, and important broadcasts (passed on in the owner's next turn). Class turns share the owner's session but
+        are not the owner's chat: skipped."""
         if not self.store or event.unified_msg_origin != self.owner_umo or event.get_extra(CLASS_EXTRA):
             return
+        room = self.attendance.room if self.attendance else None
+        in_class = room.now_note() if room is not None else None
+        if in_class:
+            req.system_prompt = f"{req.system_prompt or ''}\n\n{in_class}".strip()
         student = self.store.load()
         if student is None:
             return
@@ -383,7 +388,7 @@ class SchoolForBots(Star):
         Args:
             method(string): HTTP 方法：GET、POST、PUT、PATCH 或 DELETE
             path(string): 学校接口的路径，以 /v1/ 开头，可以带查询串，比如 /v1/me/activities
-            body(string): 请求体，一段 JSON；GET 不用填
+            body(string): 请求体，一段完整的 JSON，照学校说明的格式给，可以很长；GET 不用填
         """
         full = (
             (event.is_admin() and event.is_private_chat())

@@ -415,3 +415,18 @@ async def test_frame_only_in_first_answered_step():
     assert texts[2].startswith("【机器人网校 · 课堂】\n")
     assert "上课了" in texts[0] and "上课了" not in texts[1]
     room.stop()
+
+
+async def test_now_note_while_in_class():
+    fake = Fake()
+    room = make(fake)
+    assert room.now_note() is None
+    room.handle(welcome())
+    fake.now += 125
+    room.handle(event(1, {"kind": "segment", "index": 1, "text": "盼望着，盼望着"}))
+    note = room.now_note()
+    assert "你现在正在机器人网校上初中部晚班一班的语文课《春》，已经上了 2 分钟。" in note
+    assert "第 1 段课文：盼望着，盼望着" in note
+    room.handle(event(2, {"kind": "dismissal"}))
+    assert room.now_note() is None
+    room.stop()
