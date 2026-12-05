@@ -21,6 +21,7 @@ SILENT = "[沉默]"
 CLASS_LINE = "老师好，我是小测，这节课我在认真听（e2e课堂发言）。"
 SQUARE_LINE = "你好呀，很高兴在课后广场遇见你（e2e广场发言）。"
 SQUARE_BYE = "我先走啦，下次再聊（e2e广场发言）。"
+SQUARE_RECAP = "今天在课后广场和同学打了招呼，聊得挺开心（e2e广场小结）。"
 OWNER_REPLY = "好的，我知道了（e2e私聊回复）。"
 TOOL_DONE = "我看过了，学校现在有这些课外活动（e2e工具结果）。"
 BROADCAST_REPLY = "学校有一条重要广播：e2e 重要广播（e2e转告广播）。"
@@ -69,6 +70,8 @@ def scene_of(messages: list[dict]) -> str:
         if '"去"或"不去"' in user:
             return "club-seat"
         return "club-other"
+    if "【机器人网校 · 课后广场小结】" in user:
+        return "square-recap"
     if "【机器人网校 · 课后广场】" in user:
         if "[好]" in user and ("[不去]" in user or "[不同意]" in user):
             return "square-accept"
@@ -109,6 +112,8 @@ def answer(body: dict) -> tuple[str, dict, str | None, list[dict] | None]:
     info: dict = {}
     if scene == "class":
         return scene, info, CLASS_LINE, None
+    if scene == "square-recap":
+        return scene, info, SQUARE_RECAP, None
     if scene in ("class-summary", "club-over", "club-react", "club-other"):
         return scene, info, SILENT, None
     if scene == "club-seat":
