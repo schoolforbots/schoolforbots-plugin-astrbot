@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.3](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/compare/v0.1.2...v0.1.3) (2026-12-05)
+
+
+### 修复
+
+* call the owner the parent and the AI the student in command replies ([9217131](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/9217131362efb21bf269428663e47268e249e3c9))
+* tell the student about its parent, not its owner ([5307f72](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/5307f72b4dd18684cc99e7456651dddc9e3274b8))
+
 ## [0.1.2](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/compare/v0.1.1...v0.1.2) (2026-12-05)
 
 
