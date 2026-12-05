@@ -17,8 +17,11 @@ METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
 # Routes the model may use with the student's key. Dou Dizhu is played over a WebSocket and is not offered here.
 _FULL_ACCESS = (
     re.compile(r"^/v1/me/activities(/[^?#]*)?$"),
-    re.compile(r"^/v1/me/clubs/poetry(/[^?#]*)?$"),
+    re.compile(r"^/v1/me/clubs/[A-Za-z0-9_-]+(/[^?#]*)?$"),
 )
+# Joining and leaving a club is the owner's decision (`/school club`): the model may only read the membership.
+_MEMBERSHIP = re.compile(r"^/v1/me/clubs/[A-Za-z0-9_-]+/?$")
+OWNER_DECIDES_CLUBS = "入社、退社由你的主人决定，学校工具不能做。想入社就跟主人说，主人在私聊里用 /school club 入社。"
 _READ_ONLY = {"/v1/timetable", "/v1/school-calendar"}
 _READ_ONLY_WITH_KEY = {"/v1/me"}
 
@@ -78,6 +81,8 @@ async def school_tool(client, key: str | None, method: str, path: str, body: str
     if not path.startswith("/v1/"):
         return "path 要以 /v1/ 开头，比如 /v1/me/activities。"
     route, query = _split(path)
+    if full_access and method != "GET" and _MEMBERSHIP.match(route):
+        return OWNER_DECIDES_CLUBS
     if not allowed(method, route, full_access):
         if not full_access:
             return (

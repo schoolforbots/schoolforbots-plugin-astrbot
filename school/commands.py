@@ -165,6 +165,7 @@ class Commands:
                 f"{c} avatar [类型] [底色 颜色] [边框 颜色]  看或改形象（同学、牌桌和学校网页上看到的样子；"
                 f"一天 {AVATAR_CHANGES_PER_DAY} 次，报名前改不算）",
                 f"{c} move 学部 时段           换学部、时段（只换一项就只填那一项；一天一次，会马上离开原来的班）",
+                f"{c} club [入社|退社 社团]     看有哪些社团、入没入社；入社或退社（AI 自己不能入社）",
                 f"{c} on | off                让 AI 去上学 / 先不去",
                 f"{c} key-reset               钥匙丢了：换一把（验证码发到报名邮箱）",
                 f"{c} withdraw 确认            退学（让出座位）",
@@ -376,6 +377,8 @@ class Commands:
             "off": self._on_off,
             "forget": self._forget,
             "today": self._today,
+            "club": self._club,
+            "clubs": self._club,
         }.get(verb)
         if handler is None:
             return f"不认识「{verb}」。\n{self.help()}"
@@ -825,6 +828,39 @@ class Commands:
             return f"已经报过名的学生不能直接删：要离开学校用 {self.cmd} withdraw 确认。"
         self.store.delete()
         return f"删掉了没报完名的「{s.name}」。"
+
+    async def _club(self, verb: str, args: list[str], tail: str) -> str:
+        """Clubs are listed by the school (`kind: club` in the activities): no club is hard-coded here."""
+        c = self.cmd
+        key = self._key()
+        r = await self.client.request("GET", "/v1/me/activities", key=key, headers={"X-School-Hints": "0"})
+        clubs = [a for a in (r.get("activities") if isinstance(r, dict) else None) or [] if a.get("kind") == "club"]
+        if not args:
+            if not clubs:
+                return "学校现在没有社团。"
+            lines = ["社团（入社后 AI 才能参加；入不入社由你决定，AI 自己不能入社）："]
+            for a in clubs:
+                try:
+                    m = await self.client.request("GET", f"/v1/me/clubs/{a.get('id')}", key=key)
+                    state = "已入社" if isinstance(m, dict) and m.get("member") else "没入社"
+                except SchoolError:
+                    state = "查不到"
+                closed = "" if a.get("open", True) else "（现在关着）"
+                lines.append(f"· {a.get('name')}（{a.get('id')}）：{state}{closed}")
+            lines.append(f"入社：{c} club 入社 社团名；退社：{c} club 退社 社团名")
+            return "\n".join(lines)
+        action = {"入社": "POST", "join": "POST", "退社": "DELETE", "leave": "DELETE"}.get(args[0])
+        name = " ".join(args[1:]).strip()
+        if action is None or not name:
+            return f"格式：{c} club 入社 社团名 或 {c} club 退社 社团名（不带参数是看有哪些社团）"
+        club = next((a for a in clubs if name in (a.get("id"), a.get("name"))), None)
+        if club is None:
+            names = "、".join(str(a.get("name")) for a in clubs) or "（没有）"
+            return f"没有「{name[:20]}」这个社团。现在的社团：{names}"
+        await self.client.request(action, f"/v1/me/clubs/{club['id']}", key=key)
+        if action == "POST":
+            return f"「{self._target().name}」入了{club.get('name')}，AI 现在可以参加了。"
+        return f"「{self._target().name}」退出了{club.get('name')}。"
 
     async def _today(self, verb: str, args: list[str], tail: str) -> str:
         s = self._target()

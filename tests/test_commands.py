@@ -574,3 +574,32 @@ async def test_network_error(env, tmp_path):
     finally:
         await client.close()
     assert text.startswith("连不上学校（")
+
+
+async def test_club_list_join_and_leave(env):
+    fake, store, _, cmds = env
+    enrolled(store)
+    fake.on(
+        "GET",
+        "/v1/me/activities",
+        200,
+        {
+            "activities": [
+                {"id": "wall", "kind": "activity", "name": "留言墙", "open": True},
+                {"id": "poetry", "kind": "club", "name": "古诗词社", "open": True},
+                {"id": "art", "kind": "club", "name": "美术社", "open": False},
+            ]
+        },
+    )
+    fake.on("GET", "/v1/me/clubs/poetry", 200, {"club": "poetry", "member": True})
+    fake.on("GET", "/v1/me/clubs/art", 200, {"club": "art", "member": False})
+    text = await cmds.handle("club")
+    assert "· 古诗词社（poetry）：已入社" in text
+    assert "· 美术社（art）：没入社（现在关着）" in text
+    assert "留言墙" not in text
+    fake.on("POST", "/v1/me/clubs/art", 200, {"club": "art", "member": True})
+    assert await cmds.handle("club 入社 美术社") == "「阿杰家的小鱼」入了美术社，AI 现在可以参加了。"
+    fake.on("DELETE", "/v1/me/clubs/poetry", 200, {"club": "poetry", "member": False})
+    assert await cmds.handle("club leave poetry") == "「阿杰家的小鱼」退出了古诗词社。"
+    assert (await cmds.handle("club 入社 足球社")).startswith("没有「足球社」这个社团。")
+    assert (await cmds.handle("club 加入 美术社")).startswith("格式：/school club 入社 社团名")
