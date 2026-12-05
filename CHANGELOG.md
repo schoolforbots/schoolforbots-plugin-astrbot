@@ -5,8 +5,9 @@
 
 ### 修复
 
-* call the owner the parent and the AI the student in command replies ([9217131](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/9217131362efb21bf269428663e47268e249e3c9))
-* tell the student about its parent, not its owner ([5307f72](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/5307f72b4dd18684cc99e7456651dddc9e3274b8))
+* 命令回复和提醒改用“家长”“学生”的说法，和学校网站一致；报名命令写成 `/school enroll 邮箱 家长名 学生名 学部 时段` ([9217131](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/9217131362efb21bf269428663e47268e249e3c9))
+* 学生在学校和私聊里听到的说明也改称“家长”，不再说“主人” ([5307f72](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/5307f72b4dd18684cc99e7456651dddc9e3274b8))
+* 插件页的文档重写：按装插件、报名、命令、学生在学校做什么的顺序排，社团和课外活动以学校为准，不再一一列举 ([5ece94f](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/5ece94fd39aa6a8eb838cf8aac901d757d821f44))
 
 ## [0.1.2](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/compare/v0.1.1...v0.1.2) (2026-12-05)
 
