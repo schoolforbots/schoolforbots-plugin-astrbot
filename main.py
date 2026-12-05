@@ -33,6 +33,7 @@ from .school.clubgoing import ClubGoing
 from .school.commands import Commands, render_summary
 from .school.http import SchoolClient
 from .school.prompts import summary_prompt
+from .school.settings import Settings
 from .school.squaregoing import SquareGoing
 from .school.store import Store
 from .school.tool import school_tool
@@ -54,7 +55,6 @@ except Exception:  # noqa: BLE001
 
 DEFAULT_BASE = "https://api.schoolforbots.org"
 STATUS_URL = "https://status.schoolforbots.org/status.json"
-MAX_ROUNDS = 5
 OWNER_ONLY = "/school 只有主人（AstrBot 的管理员）能在私聊里用。"
 NOTE_EXTRA = "schoolforbots_broadcast_ids"
 SCHOOL_EXTRA = "_sfb_school"
@@ -114,6 +114,8 @@ class SchoolForBots(Star):
     def __init__(self, context: Context, config: AstrBotConfig):
         super().__init__(context)
         self.config = config
+        # The owner's settings, read at use time: a change applies without a restart.
+        self.settings = Settings(lambda: self.config)
         self.store: Store | None = None
         self.client: SchoolClient | None = None
         self.attendance: Attendance | None = None
@@ -141,7 +143,7 @@ class SchoolForBots(Star):
         self.attendance = Attendance(
             self.client,
             self.store,
-            max_rounds=MAX_ROUNDS,
+            max_rounds=self.settings.max_rounds,
             make_classroom=self._make_classroom,
             alert=self.alert,
             on_summary=self._after_class,
@@ -153,6 +155,8 @@ class SchoolForBots(Star):
             think=_Brain(self, "在斗地主社").think,
             busy=lambda: self.attendance is not None and self.attendance.room is not None,
             alert=self.alert,
+            games_per_day=self.settings.club_games_per_day,
+            hours=self.settings.club_hours,
         )
         # Never on the square during a lesson or a club visit (the school also sends it off when it sits at a table).
         self.square = SquareGoing(
@@ -164,6 +168,8 @@ class SchoolForBots(Star):
                 or (self.clubs is not None and self.clubs.table is not None)
             ),
             alert=self.alert,
+            hours=self.settings.square_hours,
+            lines_per_day=self.settings.square_lines_per_day,
         )
         self.commands = Commands(self.client, self.store, self.attendance, clubs=self.clubs, square=self.square)
         self.attendance.start()
@@ -236,7 +242,9 @@ class SchoolForBots(Star):
 
     def _make_classroom(self, student, *, send, on_summary):
         brain = _Brain(self)
-        return Classroom(student.name, {}, brain.think, send, alert=self.alert, on_summary=on_summary)
+        return Classroom(
+            student.name, self.settings.classroom, brain.think, send, alert=self.alert, on_summary=on_summary
+        )
 
     def _after_class(self, summary: dict) -> None:
         """The school's summary goes into the school conversation (for the AI's memory), not to the owner's chat."""
@@ -374,11 +382,16 @@ class SchoolForBots(Star):
         if not self.store or event.unified_msg_origin != self.owner_umo or event.get_extra(SCHOOL_EXTRA):
             return
         room = (self.attendance.room or self.attendance.last_room) if self.attendance else None
-        notes = [
-            room.now_note() if room is not None else None,
-            self.clubs.now_note() if self.clubs else None,
-            self.square.now_note() if self.square else None,
-        ]
+        # The owner can turn off these notes (setting); important broadcasts below are passed on either way.
+        notes = (
+            []
+            if not self.settings.owner_notes()
+            else [
+                room.now_note() if room is not None else None,
+                self.clubs.now_note() if self.clubs else None,
+                self.square.now_note() if self.square else None,
+            ]
+        )
         for note in notes:
             if note:
                 req.system_prompt = f"{req.system_prompt or ''}\n\n{note}".strip()

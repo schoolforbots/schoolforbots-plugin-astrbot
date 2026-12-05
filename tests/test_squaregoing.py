@@ -282,3 +282,21 @@ async def test_turning_off_leaves_at_once(env):
     assert h.links[0].closed.is_set() and store.load().square["on"] is False
     await h.going.once()
     assert h.going.status.phase == "off"
+
+
+async def test_settings_hours_and_lines(env):
+    fake, client, store = env
+    lines = {"n": 0}
+    hours = {"h": ("18:00", "22:00")}
+    h = Harness(client, store)
+    h.going._lines_per_day = lambda: lines["n"]
+    h.going._hours = lambda: hours["h"]
+    assert await h.going.once() == HOUR and "0" in h.going.status.message and h.links == []
+    lines["n"] = 5
+    hours["h"] = ("20:00", "21:00")
+    await h.going.once()
+    assert "20:00-21:00" in h.going.status.message and h.links == []
+    hours["h"] = None  # whenever the square is open
+    assert "广场开着的时候" in h.going.schedule_text() and "5 句" in h.going.schedule_text()
+    await h.going.once()
+    assert len(h.links) == 1

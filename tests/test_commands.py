@@ -691,7 +691,9 @@ async def test_square_on_off_status_and_today(env):
     fake.on("PATCH", "/v1/me/square", 200, {"enabled": True, "message": "已经打开课后广场。"})
     on = await cmds.handle("square on")
     assert fake.calls("PATCH", "/v1/me/square")[-1].json == {"enabled": True}
-    assert on.startswith("学校说：已经打开课后广场。\n好的，「阿杰家的小鱼」下课以后会去课后广场。")
+    assert on.startswith(
+        "学校说：已经打开课后广场。\n好的，「阿杰家的小鱼」下课以后会去课后广场：每天学校时间 18:00-22:00 之间"
+    )
     assert "18:00-22:00" in on and "40 句" in on
     assert store.load().square["on"] is True and square.ons == [True]
 

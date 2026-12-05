@@ -6,8 +6,8 @@ Whether the student is a member is the owner's decision (`/school club`); the pl
 close during lessons (from the doors opening to the end of each slot), so club and class never overlap; a lesson going
 on is checked too.
 
-Scheduling follows the DSH plugin's defaults, fixed here instead of settings (the plugin stays thin): one game a day,
-between 15:00 and 18:00 school time.
+How many games a day and the club hours are the owner's settings (read at use time; defaults: one game a day,
+between 15:00 and 18:00 school time; no hours = whenever the club is open; 0 games = do not go).
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ import random as _random
 import time as _time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from .calendar import backoff_ms, fmt_time, maintenance_text, parse_time, school_midnight, school_tz
@@ -28,6 +28,7 @@ from .clubtable import ClubTable
 from .doudizhu import GAME
 from .errors import SchoolError
 from .link import ClubLink, LinkEnd
+from .settings import Hours, hours_end, hours_text, next_start
 
 _log = logging.getLogger("schoolforbots.clubs")
 
@@ -36,8 +37,8 @@ CLUB_NAME = "斗地主社"
 MIN = 60.0
 HOUR = 60 * MIN
 SPREAD = 30.0  # when the club opens again, plugins spread out over this many seconds
-GAMES_PER_DAY = 1
-CLUB_HOURS = ("15:00", "18:00")  # school time
+GAMES_PER_DAY = 1  # default of the setting
+CLUB_HOURS = ("15:00", "18:00")  # school time, default of the setting
 MAX_GAMES_KEPT = 20
 
 REPLACED_TEXT = "同一个学生在别处也连上了斗地主社，这台 AstrBot 一小时内先不去。是不是开了两个 AstrBot？"
@@ -48,11 +49,6 @@ class ClubStatus:
     phase: str = "starting"  # off / not-eligible / closed / waiting / playing / done-today / maintenance / offline
     message: str = "正在启动"
     updated_at: float = 0.0
-
-
-def _hhmm(text: str) -> time:
-    h, _, m = text.partition(":")
-    return time(int(h), int(m))
 
 
 class ClubGoing:
@@ -66,6 +62,8 @@ class ClubGoing:
         think: Callable[[str, str, float], Awaitable[str | None]],
         busy: Callable[[], bool] | None = None,
         alert: Callable[[str], Any] | None = None,
+        games_per_day: Callable[[], int] | None = None,
+        hours: Callable[[], Hours] | None = None,
         make_link: Callable[..., Any] | None = None,
         clock: Callable[[], float] = _time.time,
         rand: Callable[[], float] = _random.random,
@@ -75,6 +73,8 @@ class ClubGoing:
         self.store = store
         self._think = think
         self._busy = busy or (lambda: False)
+        self._games_per_day = games_per_day or (lambda: GAMES_PER_DAY)
+        self._hours = hours or (lambda: CLUB_HOURS)
         self._alert_fn = alert
         self._make_link = make_link or self._default_link
         self._clock = clock
@@ -209,28 +209,32 @@ class ClubGoing:
     def games_on(self, day: str) -> int:
         return sum(1 for g in self._club_state().get("games") or [] if g.get("date") == day)
 
-    def _window(self, day: str) -> tuple[float, float]:
-        tz = school_tz((self._cal or {}).get("timezone"))
-        d = date.fromisoformat(day)
-        start = datetime.combine(d, _hhmm(CLUB_HOURS[0]), tzinfo=tz)
-        end = datetime.combine(d, _hhmm(CLUB_HOURS[1]), tzinfo=tz)
-        if end <= start:
-            end += timedelta(days=1)
-        return start.timestamp(), end.timestamp()
+    def games_per_day(self) -> int:
+        try:
+            return max(0, int(self._games_per_day()))
+        except Exception:
+            return GAMES_PER_DAY
+
+    def hours(self) -> Hours:
+        try:
+            return self._hours()
+        except Exception:
+            return CLUB_HOURS
+
+    def schedule_text(self) -> str:
+        """For the owner: when the student goes (by the settings)."""
+        h = self.hours()
+        when = f"每天学校时间 {hours_text(h)} 之间" if h else "每天社团开着的时候"
+        return f"{when}（社团开着、没在上课）它会去打 {self.games_per_day()} 局"
+
+    def _tz(self) -> Any:
+        return school_tz((self._cal or {}).get("timezone"))
 
     def _in_hours(self) -> bool:
-        now = self._clock()
-        today = self.today()
-        yesterday = (date.fromisoformat(today) - timedelta(days=1)).isoformat()
-        return any(a <= now < b for a, b in (self._window(today), self._window(yesterday)))
+        return hours_end(self._clock(), self.hours(), self._tz()) is not None
 
     def _next_hours(self) -> float:
-        now = self._clock()
-        start, _ = self._window(self.today())
-        if now < start:
-            return start
-        tomorrow = (date.fromisoformat(self.today()) + timedelta(days=1)).isoformat()
-        return self._window(tomorrow)[0]
+        return next_start(self._clock(), self.hours(), self._tz())
 
     def _tomorrow(self) -> float:
         tomorrow = (date.fromisoformat(self.today()) + timedelta(days=1)).isoformat()
@@ -244,7 +248,7 @@ class ClubGoing:
         s = self.store.load()
         if self._stopped or s is None or not s.enabled or self.member is False or self._skipped_today():
             return False
-        return self.games_on(self.today()) < GAMES_PER_DAY and self._in_hours()
+        return self.games_on(self.today()) < self.games_per_day() and self._in_hours()
 
     def _on_game(self, record: dict) -> None:
         state = self._club_state()
@@ -333,12 +337,16 @@ class ClubGoing:
         if self._skipped_today():
             self._set("done-today", "今天它不想去打牌，明天再说。")
             return min(max(self._tomorrow() - now, MIN), HOUR)
-        if self.games_on(today) >= GAMES_PER_DAY:
-            self._set("done-today", f"今天的 {GAMES_PER_DAY} 局打完了，明天再去。")
+        per_day = self.games_per_day()
+        if per_day <= 0:
+            self._set("off", "设置里一天最多几局是 0，不去斗地主社。")
+            return HOUR
+        if self.games_on(today) >= per_day:
+            self._set("done-today", f"今天的 {per_day} 局打完了，明天再去。")
             return min(max(self._tomorrow() - now, MIN), HOUR)
         if not self._in_hours():
             nxt = self._next_hours()
-            self._set("waiting", f"社团活动时间是每天 {CLUB_HOURS[0]}-{CLUB_HOURS[1]}，{fmt_time(nxt)} 再去。")
+            self._set("waiting", f"社团活动时间是每天 {hours_text(self.hours())}，{fmt_time(nxt)} 再去。")
             return min(max(nxt - now, 1.0), HOUR)
         return await self.play(key)
 

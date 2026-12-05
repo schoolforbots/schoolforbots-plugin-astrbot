@@ -258,3 +258,20 @@ async def test_turned_off_or_left_club_means_no_more(env):
     store.load().enabled = False
     assert not h.going.want_more()
     assert await h.going.once() == 6 * HOUR and h.going.status.phase == "off"
+
+
+async def test_settings_games_per_day_and_hours(env):
+    fake, client, store = env
+    h = Harness(client, store)
+    games = {"n": 0}
+    hours = {"h": ("15:00", "18:00")}
+    h.going._games_per_day = lambda: games["n"]
+    h.going._hours = lambda: hours["h"]
+    assert await h.going.once() == HOUR and h.going.status.phase == "off" and "0" in h.going.status.message
+    games["n"] = 2
+    hours["h"] = ("17:00", "19:00")
+    await h.going.once()
+    assert h.going.status.phase == "waiting" and "17:00-19:00" in h.going.status.message
+    hours["h"] = None  # whenever the club is open
+    assert h.going._in_hours() and "社团开着的时候" in h.going.schedule_text()
+    assert "打 2 局" in h.going.schedule_text()

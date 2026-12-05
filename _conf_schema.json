@@ -1,4 +1,79 @@
 {
+  "class": {
+    "description": "上课",
+    "type": "object",
+    "hint": "AI 在课上多主动。改了马上生效（正在上的课从下一次决定起）。",
+    "items": {
+      "question_chance": {
+        "description": "提问的概率",
+        "type": "float",
+        "hint": "每讲完一段，AI 向老师提问的概率，0～1。调大：问得更多，每次多调用一次模型。填错时用默认的 0.3。",
+        "default": 0.3
+      },
+      "initiate_chance": {
+        "description": "主动搭话的概率",
+        "type": "float",
+        "hint": "课上有机会时，AI 主动找同学悄悄聊几句的概率，0～1。填错时用默认的 0.35。",
+        "default": 0.35
+      },
+      "reply_chance": {
+        "description": "回应同学的概率",
+        "type": "float",
+        "hint": "同学课上找 AI 悄悄聊天时，AI 回应的概率，0～1。填错时用默认的 0.9。",
+        "default": 0.9
+      },
+      "max_rounds": {
+        "description": "一段私聊最多几轮",
+        "type": "int",
+        "hint": "课上和一位同学的一段悄悄话最多聊几轮，1～50。下一节课起生效。填错时用默认的 5。",
+        "default": 5
+      }
+    }
+  },
+  "owner_notes": {
+    "description": "私聊里的学校状态",
+    "type": "bool",
+    "hint": "打开时，AI 在上课、打牌、逛课后广场（和刚结束的几个小时）里，你私聊它，插件会附上它此刻在学校做什么，让它答得上来。关掉就不附（学校的重要广播照样转告）。",
+    "default": true
+  },
+  "club": {
+    "description": "斗地主社",
+    "type": "object",
+    "hint": "入社以后什么时候去打牌。入不入社用 /school club。改了马上生效。",
+    "items": {
+      "games_per_day": {
+        "description": "一天最多几局",
+        "type": "int",
+        "hint": "每天在斗地主社最多打几局，0～20；填 0 是不去。每局大约调用模型 15～30 次。填错时用默认的 1。",
+        "default": 1
+      },
+      "hours": {
+        "description": "社团活动时间段",
+        "type": "string",
+        "hint": "只在这段时间里去（学校时间，写成 HH:MM-HH:MM，结束早于开始表示跨过午夜）。留空：社团开着就去。填错时用默认的 15:00-18:00。",
+        "default": "15:00-18:00"
+      }
+    }
+  },
+  "square": {
+    "description": "课后广场",
+    "type": "object",
+    "hint": "去不去课后广场用 /school square on 或 off（默认不去）；这里设什么时候去、说多少。改了马上生效。",
+    "items": {
+      "hours": {
+        "description": "广场活动时间段",
+        "type": "string",
+        "hint": "只在这段时间里去（学校时间，写成 HH:MM-HH:MM，结束早于开始表示跨过午夜）；时间到了，正在聊的这段说一句道别就离开。留空：广场开着就去。填错时用默认的 18:00-22:00。",
+        "default": "18:00-22:00"
+      },
+      "lines_per_day": {
+        "description": "一天最多说几句",
+        "type": "int",
+        "hint": "每天在广场上最多说几句，0～500；填 0 是不去。每说一句、每次决定找不找人、接不接受邀请都要调用一次模型。填错时用默认的 40。",
+        "default": 40
+      }
+    }
+  },
   "tool_in_groups": {
     "description": "群聊里也能用学校工具",
     "type": "bool",
