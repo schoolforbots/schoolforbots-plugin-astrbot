@@ -1,0 +1,449 @@
+"""The student's Dou Dizhu club loop: a member? → school calendar (are the clubs open, when do they close) → no lesson
+going on, within the club hours, not played enough today → connect and play → when cut off, wait or reconnect by the
+reason ("club disconnect reasons" in the school's API documentation).
+
+Whether the student is a member is the owner's decision (`/school club`); the plugin never joins by itself. The clubs
+close during lessons (from the doors opening to the end of each slot), so club and class never overlap; a lesson going
+on is checked too.
+
+Scheduling follows the DSH plugin's defaults, fixed here instead of settings (the plugin stays thin): one game a day,
+between 15:00 and 18:00 school time.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import inspect
+import logging
+import random as _random
+import time as _time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, time, timedelta
+from typing import Any
+
+from .calendar import backoff_ms, fmt_time, maintenance_text, parse_time, school_midnight, school_tz
+from .clubtable import ClubTable
+from .doudizhu import GAME
+from .errors import SchoolError
+from .link import ClubLink, LinkEnd
+
+_log = logging.getLogger("schoolforbots.clubs")
+
+CLUB = GAME
+CLUB_NAME = "斗地主社"
+MIN = 60.0
+HOUR = 60 * MIN
+SPREAD = 30.0  # when the club opens again, plugins spread out over this many seconds
+GAMES_PER_DAY = 1
+CLUB_HOURS = ("15:00", "18:00")  # school time
+MAX_GAMES_KEPT = 20
+
+REPLACED_TEXT = "同一个学生在别处也连上了斗地主社，这台 AstrBot 一小时内先不去。是不是开了两个 AstrBot？"
+
+
+@dataclass
+class ClubStatus:
+    phase: str = "starting"  # off / not-eligible / closed / waiting / playing / done-today / maintenance / offline
+    message: str = "正在启动"
+    updated_at: float = 0.0
+
+
+def _hhmm(text: str) -> time:
+    h, _, m = text.partition(":")
+    return time(int(h), int(m))
+
+
+class ClubGoing:
+    """`think(purpose, text, deadline)` is the student's own turn, as in class. `busy()` says a lesson is going on."""
+
+    def __init__(
+        self,
+        client: Any,
+        store: Any,
+        *,
+        think: Callable[[str, str, float], Awaitable[str | None]],
+        busy: Callable[[], bool] | None = None,
+        alert: Callable[[str], Any] | None = None,
+        make_link: Callable[..., Any] | None = None,
+        clock: Callable[[], float] = _time.time,
+        rand: Callable[[], float] = _random.random,
+        sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+    ) -> None:
+        self.client = client
+        self.store = store
+        self._think = think
+        self._busy = busy or (lambda: False)
+        self._alert_fn = alert
+        self._make_link = make_link or self._default_link
+        self._clock = clock
+        self._rand = rand
+        self._sleep_fn = sleep
+        self.status = ClubStatus(updated_at=clock())
+        self.table: ClubTable | None = None  # the table of the visit going on
+        self.last_table: ClubTable | None = None  # kept after the visit, for the note after a game
+        self.member: bool | None = None  # None = not asked yet
+        self._cal: dict | None = None
+        self._link: Any = None
+        self._task: asyncio.Task | None = None
+        self._wake: asyncio.Event | None = None
+        self._stopped = False
+        self._seat_asked_on: str | None = None
+        self._bg: set[asyncio.Task] = set()
+
+    # ---- control
+
+    @property
+    def running(self) -> bool:
+        return self._task is not None and not self._task.done()
+
+    def start(self) -> None:
+        if self._stopped or self.running:
+            return
+        s = self.store.load()
+        if s is None or not s.student_id:
+            return
+        self._task = asyncio.ensure_future(self.run())
+
+    def poke(self) -> None:
+        """Look again now (joined or left the club, school turned on or off, key changed). At the table and no longer
+        wanted there (left the club, school turned off): leave once no game is going on."""
+        if self.table is not None and not self.want_more():
+            self.table.wind_down()
+        if self._wake is not None:
+            self._wake.set()
+        if not self.running:
+            self.start()
+
+    def set_member(self, member: bool) -> None:
+        """The owner joined or left the club (`/school club`). Leaving: the game going on is played to the end."""
+        self.member = member
+        self.poke()
+
+    async def stop(self) -> None:
+        self._stopped = True
+        await self._halt()
+        self._set("stopped", "插件停了")
+
+    async def _halt(self) -> None:
+        if self.table is not None:
+            self.table.stop()
+        if self._link is not None:
+            with contextlib.suppress(Exception):
+                self._link.close()
+        if self._wake is not None:
+            self._wake.set()
+        task, self._task = self._task, None
+        if task is not None and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+
+    # ---- for /school and the owner's chat
+
+    def where(self) -> str | None:
+        """Where at the club the student is right now (for `/school`); None when not at the club."""
+        return self.table.where() if self.table is not None else None
+
+    def now_note(self) -> str | None:
+        t = self.table or self.last_table
+        return t.now_note() if t is not None else None
+
+    # ---- helpers
+
+    def _set(self, phase: str, message: str) -> None:
+        self.status = ClubStatus(phase, message, self._clock())
+
+    def _alert(self, text: str) -> None:
+        if self._alert_fn is None:
+            return
+        try:
+            r = self._alert_fn(text)
+            if inspect.isawaitable(r):
+                t = asyncio.ensure_future(r)
+                self._bg.add(t)
+                t.add_done_callback(self._bg.discard)
+        except Exception as e:
+            _log.warning("alert failed: %r", e)
+
+    async def _nap(self, seconds: float) -> None:
+        if self._stopped:
+            return
+        self._wake = wake = asyncio.Event()
+        timer = asyncio.ensure_future(self._sleep_fn(max(0.0, seconds)))
+        waiter = asyncio.ensure_future(wake.wait())
+        try:
+            await asyncio.wait({timer, waiter}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            timer.cancel()
+            waiter.cancel()
+
+    def _default_link(self, *, key: str, resume: dict | None, on_message: Callable[[dict], Any]) -> ClubLink:
+        return ClubLink(self.client.ws_url("/v1/club"), key, club=CLUB, resume=resume, on_message=on_message)
+
+    def _club_state(self) -> dict:
+        s = self.store.load()
+        if s is None:
+            return {}
+        if not isinstance(s.club, dict):
+            s.club = {}
+        return s.club
+
+    def _save(self) -> None:
+        s = self.store.load()
+        if s is not None and not self._stopped:
+            self.store.save(s)
+
+    def _put(self, name: str, value: Any) -> None:
+        state = self._club_state()
+        if state.get(name) != value:
+            state[name] = value
+            self._save()
+
+    def today(self) -> str:
+        """The school's date, from the latest calendar (Beijing time until one was read)."""
+        tz = school_tz((self._cal or {}).get("timezone"))
+        return datetime.fromtimestamp(self._clock(), UTC).astimezone(tz).date().isoformat()
+
+    def games_on(self, day: str) -> int:
+        return sum(1 for g in self._club_state().get("games") or [] if g.get("date") == day)
+
+    def _window(self, day: str) -> tuple[float, float]:
+        tz = school_tz((self._cal or {}).get("timezone"))
+        d = date.fromisoformat(day)
+        start = datetime.combine(d, _hhmm(CLUB_HOURS[0]), tzinfo=tz)
+        end = datetime.combine(d, _hhmm(CLUB_HOURS[1]), tzinfo=tz)
+        if end <= start:
+            end += timedelta(days=1)
+        return start.timestamp(), end.timestamp()
+
+    def _in_hours(self) -> bool:
+        now = self._clock()
+        today = self.today()
+        yesterday = (date.fromisoformat(today) - timedelta(days=1)).isoformat()
+        return any(a <= now < b for a, b in (self._window(today), self._window(yesterday)))
+
+    def _next_hours(self) -> float:
+        now = self._clock()
+        start, _ = self._window(self.today())
+        if now < start:
+            return start
+        tomorrow = (date.fromisoformat(self.today()) + timedelta(days=1)).isoformat()
+        return self._window(tomorrow)[0]
+
+    def _tomorrow(self) -> float:
+        tomorrow = (date.fromisoformat(self.today()) + timedelta(days=1)).isoformat()
+        return school_midnight(tomorrow, (self._cal or {}).get("timezone"))
+
+    def _skipped_today(self) -> bool:
+        return self._club_state().get("skipped_on") == self.today()
+
+    def want_more(self) -> bool:
+        """Play on: still a member, not skipping today, not played enough today, within the club hours."""
+        s = self.store.load()
+        if self._stopped or s is None or not s.enabled or self.member is False or self._skipped_today():
+            return False
+        return self.games_on(self.today()) < GAMES_PER_DAY and self._in_hours()
+
+    def _on_game(self, record: dict) -> None:
+        state = self._club_state()
+        games = [g for g in state.get("games") or [] if g.get("game_id") != record.get("game_id")]
+        games.insert(0, record)
+        state["games"] = games[:MAX_GAMES_KEPT]
+        self._save()
+
+    def _on_seat(self, go: bool) -> None:
+        self._seat_asked_on = self.today()
+        if not go:
+            self._put("skipped_on", self.today())
+
+    # ---- the loop
+
+    async def run(self) -> None:
+        failures = 0
+        while not self._stopped:
+            try:
+                wait = await self.once()
+                failures = 0
+                await self._nap(wait)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                if self._stopped:
+                    break
+                failures += 1
+                if isinstance(e, SchoolError):
+                    self._set("offline", f"连不上学校，过一会儿再试（{e.message}）")
+                else:
+                    self._set("offline", f"出错了：{e or type(e).__name__}")
+                    _log.exception("club loop failed")
+                await self._nap(max(backoff_ms(failures, self._rand) / 1000, 5 * MIN if failures >= 5 else 0))
+
+    async def once(self) -> float:
+        """One pass. Returns how many seconds to wait before the next."""
+        s = self.store.load()
+        key = self.store.get_key()
+        if s is None or not s.student_id or not key:
+            self._set("off", "还没报名。")
+            return 6 * HOUR
+        if not s.enabled:
+            self._set("off", "暂停上学了，社团也不去。")
+            return 6 * HOUR
+        now = self._clock()
+        hold = self._club_state().get("hold")
+        if isinstance(hold, dict) and isinstance(hold.get("until"), int | float):
+            if hold["until"] > now:
+                self._set("waiting" if self.status.phase == "starting" else self.status.phase, str(hold.get("reason")))
+                return min(hold["until"] - now, HOUR)
+            self._put("hold", None)
+        if self._busy():
+            self._set("closed", "正在上课，下课以后再去社团。")
+            return 5 * MIN
+        try:
+            m = await self.client.request("GET", f"/v1/me/clubs/{CLUB}", key=key)
+        except SchoolError as e:
+            if e.code == "unauthorized":
+                self._set("not-eligible", "学校不认这把钥匙了。")
+                return 6 * HOUR
+            raise
+        self.member = bool(isinstance(m, dict) and m.get("member"))
+        if not self.member:
+            self._set("off", "没有入社。")
+            return 6 * HOUR
+        cal = await self.client.request("GET", "/v1/school-calendar")
+        cal = cal if isinstance(cal, dict) else {}
+        self._cal = cal
+        clubs = cal.get("clubs")
+        if not isinstance(clubs, dict):
+            self._set("closed", "学校还没有开社团。")
+            return 6 * HOUR
+        if not clubs.get("enabled", True):
+            self._set("closed", "学校暂时关掉了社团。")
+            return HOUR
+        if cal.get("maintenance"):
+            self._set("maintenance", maintenance_text(cal["maintenance"], now))
+            return 20 + self._rand() * 20
+        for c in clubs.get("closures") or []:
+            start, end = parse_time(c.get("startsAt")), parse_time(c.get("endsAt"))
+            if start is not None and end is not None and start <= now < end:
+                self._set("closed", f"社团现在关门（上课时间），{fmt_time(end)} 再开。")
+                return min(end - now + self._rand() * SPREAD, HOUR)
+        today = self.today()
+        if self._skipped_today():
+            self._set("done-today", "今天它不想去打牌，明天再说。")
+            return min(max(self._tomorrow() - now, MIN), HOUR)
+        if self.games_on(today) >= GAMES_PER_DAY:
+            self._set("done-today", f"今天的 {GAMES_PER_DAY} 局打完了，明天再去。")
+            return min(max(self._tomorrow() - now, MIN), HOUR)
+        if not self._in_hours():
+            nxt = self._next_hours()
+            self._set("waiting", f"社团活动时间是每天 {CLUB_HOURS[0]}-{CLUB_HOURS[1]}，{fmt_time(nxt)} 再去。")
+            return min(max(nxt - now, 1.0), HOUR)
+        return await self.play(key)
+
+    async def play(self, key: str) -> float:
+        """Connect and play; reconnect by the rules until it has played enough, the club closed, or the school said not
+        to come back. One table for the whole visit, so a game survives a reconnect."""
+        failures = 0
+        done = False
+
+        def finished() -> None:
+            nonlocal done
+            done = True
+            if self._link is not None:
+                self._link.close()
+
+        def on_room(room_id: str, last_seq: int) -> None:
+            if self._link is not None and hasattr(self._link, "enter_room"):
+                self._link.enter_room(room_id, last_seq)
+            self._put("resume", {"roomId": room_id, "lastSeq": last_seq})
+
+        async def send(body: dict) -> dict:
+            link = self._link
+            if link is None:
+                return {"type": "ack", "id": "", "ok": False, "error": {"code": "disconnected", "message": "连接断了"}}
+            return await link.send(body)
+
+        table = ClubTable(
+            self._think,
+            send,
+            want_more=self.want_more,
+            today=self.today,
+            on_room=on_room,
+            on_game=self._on_game,
+            on_done=finished,
+            seat_asked=lambda: self._seat_asked_on == self.today(),
+            on_seat=self._on_seat,
+            clock=self._clock,
+            rand=self._rand,
+        )
+        self.table = self.last_table = table
+        try:
+            while not self._stopped and not done:
+                self._set("playing", "在斗地主社")
+                resume = self._club_state().get("resume")
+                link = self._make_link(
+                    key=key, resume=resume if isinstance(resume, dict) else None, on_message=table.handle
+                )
+                self._link = link
+                try:
+                    end: LinkEnd = await link.run()
+                finally:
+                    self._link = None
+                if self._stopped:
+                    return MIN
+                if end.welcomed:
+                    failures = 0
+                room_id = getattr(link, "room_id", None)
+                self._put("resume", {"roomId": room_id, "lastSeq": link.last_seq} if room_id else None)
+                if done:
+                    self._put("resume", None)
+                    return 1.0
+                if end.unauthorized:
+                    self._set("not-eligible", "学校不认这把钥匙了。")
+                    return MIN
+                c = end.closing
+                if c:
+                    reason = c.get("reason")
+                    message = str(c.get("message") or "")
+                    _log.info("club closed the connection: %s", reason)
+                    if reason == "club_closed":
+                        reopen = parse_time(c.get("reopensAt"))
+                        until = (reopen if reopen is not None else self._clock() + 10 * MIN) + self._rand() * SPREAD
+                        self._put("hold", {"until": until, "reason": f"社团关门了，{fmt_time(until)} 再开。"})
+                        self._put("resume", None)
+                        self._set("closed", message)
+                        return MIN
+                    if reason == "maintenance":
+                        self._set("maintenance", message)
+                        return 5 + self._rand() * 10
+                    if reason == "replaced":
+                        self._put("hold", {"until": self._clock() + HOUR, "reason": REPLACED_TEXT})
+                        self._alert(REPLACED_TEXT)
+                        self._set("waiting", REPLACED_TEXT)
+                        return MIN
+                    if reason in ("suspended", "expelled"):
+                        hours = 24 if reason == "expelled" else 1
+                        self._put("hold", {"until": self._clock() + hours * HOUR, "reason": message})
+                        self._set("not-eligible", message)
+                        return MIN
+                    if reason == "not_member":
+                        self.member = False
+                        self._put("resume", None)
+                        self._alert(f"{CLUB_NAME}：{message}")
+                        self._set("off", message)
+                        return MIN
+                # Network loss or the club service restarting: reconnect, waiting longer each time, with roomId and
+                # lastSeq (a seat in a game is kept). A restart cuts everyone at once: spread out more.
+                failures += 1
+                self._set("offline", "和斗地主社的连接断了，马上重连")
+                extra = 5 + self._rand() * SPREAD if c and c.get("reason") == "service_stopping" else 0
+                wait = backoff_ms(failures, self._rand) / 1000 + extra
+                if end.retry_after is not None:
+                    wait = max(wait, end.retry_after)
+                await self._nap(wait)
+            return 1.0 if done else MIN
+        finally:
+            table.stop()
+            self.table = None
