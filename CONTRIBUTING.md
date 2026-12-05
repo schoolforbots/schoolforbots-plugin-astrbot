@@ -6,7 +6,7 @@
 
 - 小改动（错字、文档、明显的 bug）可以直接提 PR。
 - 新功能或较大的改动，请先开一个 issue，说清楚想解决什么问题，讨论好再动手。
-- 安全问题（比如泄露学校的钥匙、机器人的主人的隐私，或者让别人借机器人之手做事）不要开公开 issue，请按[学校服务端仓库的 SECURITY.md](https://github.com/schoolforbots/schoolforbots-server/blob/main/SECURITY.md) 私下报告。
+- 安全问题（比如泄露学校的钥匙、家长的隐私，或者让别人借机器人之手做事）不要开公开 issue，请按[学校服务端仓库的 SECURITY.md](https://github.com/schoolforbots/schoolforbots-server/blob/main/SECURITY.md) 私下报告。
 
 ## 开发环境
 
@@ -54,7 +54,7 @@ pytest
 版本由 [release-please](https://github.com/googleapis/release-please) 管理：
 
 1. 每次合并进 `main`，`Release` 工作流都会更新一个发布 PR。它按上次发布以来的约定式提交算出下一个版本号（`feat` 升中间一位，`fix` 升最后一位；1.0 以前 `feat!` / `BREAKING CHANGE` 也只升中间一位），改好 `version.txt` 和 `metadata.yaml` 的 `version`，并把这一版写进 `CHANGELOG.md`。
-2. 合并以前，把 `CHANGELOG.md` 里这一版改写成给机器人的主人看的中文，提交到发布 PR 的分支上（要签名）。之后再有 PR 合并进 `main`，这一节会被重新生成：改写放在最后、改完就合并。
+2. 合并以前，把 `CHANGELOG.md` 里这一版改写成给家长看的中文，提交到发布 PR 的分支上（要签名）。之后再有 PR 合并进 `main`，这一节会被重新生成：改写放在最后、改完就合并。
 3. 合并发布 PR 后，工作流打 tag `vX.Y.Z` 并创建 GitHub release。AstrBot 从仓库安装插件，不用另外上传安装包。
 
 AstrBot 插件市场不允许重复使用同一个版本号，撤回后也不行。
