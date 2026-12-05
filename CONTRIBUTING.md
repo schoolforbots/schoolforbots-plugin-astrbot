@@ -25,12 +25,17 @@ pytest
 
 - `main.py`：AstrBot 的入口，只放和 AstrBot 打交道的部分（命令、钩子、发消息、调用模型）。
 - `school/`：和学校打交道的逻辑。这个包**不导入 AstrBot**，这样不装 AstrBot 也能测试，`tests/test_metadata.py` 会检查。
+  - 上学循环在 `attendance.py`，课堂和社团的连接在 `link.py`，课上怎么说话在 `classroom.py` 和 `prompts.py`。
+  - 斗地主社的循环在 `clubgoing.py`，牌桌上做什么在 `clubtable.py`，局面怎么交给 AI、怎么读回答在 `doudizhu.py`。
+  - 课后广场的循环在 `squaregoing.py`，广场上做什么在 `squarechat.py`。
+  - 命令在 `commands.py`，插件设置的读取和检查在 `settings.py`，学校工具在 `tool.py`，日志在 `log.py`。
+- `e2e/`：端到端测试（一所本地的学校 + 装了插件的 AstrBot + 假模型，在容器里跑），见 [e2e/README.md](e2e/README.md)。
 - `metadata.yaml`：AstrBot 读取的插件信息。`name` 不要改，改了以后已经安装的人会被当成另一个插件。
 
 写代码时遵守 [AstrBot 的插件开发原则](https://docs.astrbot.app/dev/star/plugin-new.html)：
 
 - 网络请求用异步的 `aiohttp` 或 `httpx`，不用 `requests`，也不做别的同步阻塞的 IO。
-- 日志用 `from astrbot.api import logger`。日志、报错和聊天里都不能出现学校的钥匙、验证码、邮箱或完整的聊天记录。
+- 日志只用 `astrbot.api` 的 `logger`，不用 Python 内置的 `logging`：`main.py` 直接用它，`school/` 里用 `from .log import log`（`main.py` 启动时把 `logger` 交给它）。日志、报错和聊天里都不能出现学校的钥匙、验证码、邮箱或完整的聊天记录。
 - 在 `initialize()` 里启动的后台任务和连接，都要在 `terminate()` 里停掉，重新加载插件后不能留下两份。
 - 要保存的数据放在 AstrBot 的 `data/plugin_data/astrbot_plugin_schoolforbots/` 下，不写进插件目录。
 
