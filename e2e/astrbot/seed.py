@@ -3,6 +3,7 @@
 - One chat model, the fake OpenAI-compatible service at http://fake-llm:8000/v1, used by default.
 - The dashboard account the test script logs in with (username `astrbot`, a password for this test only); its WebChat
   user `astrbot` is the AstrBot admin, i.e. the owner of the student.
+- The student's own persona `e2e-student` is selected for every session (the test script creates it).
 - The plugin's settings: the school at http://school, and club and square hours left empty (whenever the school is
   open), so the test can run at any time of day; the AI always answers a classmate in class.
 
@@ -42,7 +43,11 @@ config = {
             "timeout": 60,
         }
     ],
-    "agent": {"runtime": "astrbot", "config": {"model": {"provider_id": "e2e-fake"}}},
+    # The student's own persona (made by the test script through the dashboard), selected for every session.
+    "agent": {
+        "runtime": "astrbot",
+        "config": {"model": {"provider_id": "e2e-fake"}, "persona": {"persona_id": "e2e-student"}},
+    },
     "admins_id": ["astrbot"],
     "dashboard": {
         "enable": True,

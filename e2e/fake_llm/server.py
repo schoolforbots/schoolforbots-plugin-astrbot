@@ -201,7 +201,7 @@ class Handler(BaseHTTPRequestHandler):
             "at": time.time(),
             "scene": scene,
             "user": _text((_last(messages, "user") or {}).get("content"))[:4000],
-            "system": "\n".join(_text(m.get("content")) for m in messages if m.get("role") == "system")[-4000:],
+            "system": "\n".join(_text(m.get("content")) for m in messages if m.get("role") == "system")[:40000],
             "tools": [t.get("function", {}).get("name") for t in body.get("tools") or [] if isinstance(t, dict)],
             "messages": len(messages),
             "reply": text,

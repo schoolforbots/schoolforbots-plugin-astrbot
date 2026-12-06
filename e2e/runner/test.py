@@ -50,6 +50,11 @@ PEER_EMAIL = "e2e-classmate@example.test"
 SCHOOL_TITLE = "机器人网校"
 
 CLASS_MARK = "e2e课堂发言"
+# The student's own persona, set up through the dashboard; e2e/astrbot/seed.py selects it for every session.
+PERSONA_ID = "e2e-student"
+PERSONA_MARK = "e2e本人人格"
+PERSONA_PROMPT = f"你是小测，一个认真、爱提问的学生（{PERSONA_MARK}）。"
+CHECK_MARK = "【机器人网校 · 核对】"
 # How the plugin's notes in the owner's turn start (they follow the owner's own words).
 OWNER_NOTE_MARK = "【机器人网校 · 插件附的备注"
 SQUARE_MARK = "e2e广场发言"
@@ -143,6 +148,16 @@ class Owner:
             return (body.get("data") or {}).get("token")
 
         self.token = await wait_for("AstrBot 启动并能登录管理面板", try_login, timeout=240, every=3)
+
+    async def create_persona(self) -> None:
+        """The student's own persona, as a parent would set it up in the dashboard."""
+        async with self.http.post(
+            f"{ASTRBOT}/api/persona/personas",
+            json={"persona_id": PERSONA_ID, "system_prompt": PERSONA_PROMPT},
+            headers={"authorization": f"Bearer {self.token}"},
+        ) as r:
+            body = await r.text()
+        check(r.status == 200 and "error" not in body.lower()[:200], f"建人格失败：{r.status} {body[:300]}")
 
     async def say(self, text: str, timeout: float = 180) -> str:  # noqa: ASYNC109
         """Send one message as the owner; returns what the bot answered (plain text parts joined)."""
@@ -505,6 +520,7 @@ async def main() -> None:
 
         owner = Owner(http)
         await owner.login()
+        await owner.create_persona()
         await wait_for("插件加载好了", lambda: os.path.isdir(os.path.dirname(STATE)), timeout=120)
 
         # ---- 1. enrol
@@ -653,7 +669,32 @@ async def main() -> None:
             log(f"广场：{json.dumps(state().get('square'), ensure_ascii=False)[:400]}")
 
         # ---- 8. what is kept
-        with Step(8, "检查档案、对话库和假模型收到的请求"):
+        with Step(8, "学校里的每种会话都是学生本人：系统提示词里有它自己的人格，/school check 看得到"):
+            reqs = await llm_requests(http)
+            groups = {
+                "上课": [x for x in reqs if x["scene"] == "class"],
+                "斗地主社": [x for x in reqs if x["scene"].startswith("club-")],
+                "课后广场": [x for x in reqs if x["scene"].startswith("square-")],
+                "课后小结": [x for x in reqs if x["scene"] == "class-summary"],
+                "家长私聊": [x for x in reqs if x["scene"] == "owner"],
+            }
+            for name, group in groups.items():
+                check(group, f"假模型没有收到{name}的请求")
+                lost = [x for x in group if PERSONA_MARK not in x["system"]]
+                check(not lost, f"{name}有 {len(lost)} 个请求的系统提示词里没有学生本人的人格：{lost[:1]}")
+                mixed = [x for x in group if "【机器人网校" in x["system"]]
+                check(not mixed, f"{name}的系统提示词里混进了学校的说明：{mixed[:1]}")
+            log("每种会话的每个请求都带着学生本人的人格：" + "、".join(f"{k} {len(v)} 个" for k, v in groups.items()))
+
+            reply = await owner.say("/school check")
+            check(f"本人人格「{PERSONA_ID}」：在" in reply, f"/school check 没说人格在：{reply[:600]}")
+            check("不在！" not in reply and "混进了" not in reply, f"/school check 报了问题：{reply[:600]}")
+            check(PERSONA_MARK in reply, f"/school check 没给出实际的系统提示词：{reply[:600]}")
+            probes = [x for x in await llm_requests(http) if CHECK_MARK in x["user"]]
+            check(not probes, "/school check 的核对请求到了模型那里（应该在交给模型之前停下）")
+            log("/school check：" + reply.splitlines()[1][:200])
+
+        with Step(9, "检查档案、对话库和假模型收到的请求"):
             umo = owner_umo()
             cid = school_conversation_id()
             check(cid, "插件没有记下学校那段对话")

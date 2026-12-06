@@ -29,6 +29,7 @@ from astrbot.api.star import Context, Star, StarTools
 
 from .school import broadcasts as bc
 from .school import log as school_log
+from .school import selfcheck
 from .school.attendance import Attendance
 from .school.classroom import Classroom
 from .school.clubgoing import ClubGoing
@@ -61,6 +62,10 @@ OWNER_ONLY = "/school 只有家长（AstrBot 的管理员）能在私聊里用�
 NOTE_EXTRA = "schoolforbots_broadcast_ids"
 SCHOOL_EXTRA = "_sfb_school"
 SCHOOL_TEXT_EXTRA = "_sfb_school_text"
+KIND_EXTRA = "_sfb_school_kind"  # where the student is: 课上 / 在斗地主社 / 在课后广场 / 课后小结 / 核对
+PROBE_EXTRA = "_sfb_school_probe"  # /school check: capture the built request, then stop before the model
+CHECK_TEXT = "【机器人网校 · 核对】这是插件的核对请求，只用来看系统提示词，不会交给模型。"
+CHECK_TIMEOUT = 60.0
 # New school conversations get this title; one made by an older version ("机器人网校·上课") keeps working.
 SCHOOL_TITLE = "机器人网校"
 PLUGIN_ID = "astrbot_plugin_schoolforbots"
@@ -105,7 +110,7 @@ class _Brain:
         if left < 2:
             return None
         try:
-            reply = await self.plugin.school_turn(text, left, check=not self.checked)
+            reply = await self.plugin.school_turn(text, left, check=not self.checked, kind=self.where)
         except _CannotThink as e:
             logger.warning(f"[schoolforbots] school step {purpose}: {e}")
             if not self.told:
@@ -147,6 +152,8 @@ class SchoolForBots(Star):
         self._waiting: dict[str, asyncio.Future] = {}
         self._conv_lock = asyncio.Lock()
         self._not_herself_told: str | None = None
+        self._prompts: dict[str, selfcheck.Captured] = {}  # the latest request AstrBot built, by kind
+        self._prompts_dir: Path | None = None
 
     # ---- only the student itself goes to school
 
@@ -181,6 +188,7 @@ class SchoolForBots(Star):
         self._owner_path = data_dir / "owner.json"
         self._conv_path = data_dir / "class_conversation.json"  # the school conversation (old file name kept)
         self.owner_umo = self._read_owner()
+        self._prompts_dir = data_dir / "prompts"
         base = (self.config.get("base") or DEFAULT_BASE).strip().rstrip("/")
         self.store = Store(data_dir)
         self.client = SchoolClient(base)
@@ -296,9 +304,11 @@ class SchoolForBots(Star):
     def _after_class(self, summary: dict) -> None:
         """The school's summary goes into the school conversation (for the AI's memory), not to the owner's chat."""
         text = summary_prompt(render_summary(summary))
-        self._spawn(self.school_turn(text, SUMMARY_TIMEOUT, check=True), "after-class summary")
+        self._spawn(self.school_turn(text, SUMMARY_TIMEOUT, check=True, kind="课后小结"), "after-class summary")
 
-    async def school_turn(self, text: str, wait_s: float, *, check: bool) -> str | None:
+    async def school_turn(
+        self, text: str, wait_s: float, *, check: bool, kind: str = "课上", probe: bool = False
+    ) -> str | None:
         """One turn of the main agent in the school conversation; returns its reply (None = no text). Never run when
         the turn could not be the student itself."""
         why = self._why_not_herself()
@@ -330,6 +340,9 @@ class SchoolForBots(Star):
         except (TypeError, ValueError) as e:
             raise _CannotThink(UNSUPPORTED) from e
         event.set_extra(SCHOOL_EXTRA, tag)
+        event.set_extra(KIND_EXTRA, kind)
+        if probe:
+            event.set_extra(PROBE_EXTRA, True)
         fut = asyncio.get_running_loop().create_future()
         self._waiting[tag] = fut
         try:
@@ -386,6 +399,66 @@ class SchoolForBots(Star):
         if text and text.strip():
             event.set_extra(SCHOOL_TEXT_EXTRA, text)
         event.clear_result()
+
+    # ---- proof that school turns are the student itself
+
+    @filter.on_llm_request(priority=-100000)
+    async def capture_prompt(self, event: AstrMessageEvent, req: ProviderRequest):
+        """Runs after every other plugin's `on_llm_request`: the system prompt here is the one AstrBot hands the model
+        (its persona, then what persona and memory plugins added). Kept for /school check, for school turns and for the
+        parent's own private chat. A /school check probe stops here: the model is not called."""
+        tag = event.get_extra(SCHOOL_EXTRA)
+        if tag:
+            kind = event.get_extra(KIND_EXTRA) or "课上"
+        elif self.owner_umo and event.unified_msg_origin == self.owner_umo:
+            kind = selfcheck.PRIVATE
+        else:
+            return
+        pid = event.get_extra("_trace_persona_id")
+        captured = selfcheck.Captured(kind, time.time(), req.system_prompt or "", pid, self._persona_prompt(pid))
+        self._prompts[kind] = captured
+        self._save_prompt(captured)
+        if tag and event.get_extra(PROBE_EXTRA):
+            fut = self._waiting.get(tag)
+            if fut is not None and not fut.done():
+                fut.set_result(captured)
+            event.stop_event()
+
+    def _persona_prompt(self, persona_id: str | None) -> str | None:
+        if not persona_id:
+            return None
+        try:
+            for p in getattr(self.context.persona_manager, "personas_v3", None) or []:
+                if isinstance(p, dict) and p.get("name") == persona_id:
+                    return p.get("prompt") or None
+        except Exception:  # noqa: BLE001 - no persona list: nothing to compare with
+            return None
+        return None
+
+    def _save_prompt(self, c: selfcheck.Captured) -> None:
+        if self._prompts_dir is None:
+            return
+        try:
+            self._prompts_dir.mkdir(parents=True, exist_ok=True)
+            head = f"# {c.kind} · {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(c.at))} · 人格 {c.persona_id}\n\n"
+            path = self._prompts_dir / f"{selfcheck.SLUGS.get(c.kind, 'other')}.txt"
+            path.write_text(head + c.system_prompt, encoding="utf-8")
+        except OSError as e:
+            logger.warning(f"[schoolforbots] keeping the system prompt: {type(e).__name__}")
+
+    async def self_check(self) -> str:
+        """/school check: one probe turn in the school conversation, captured and stopped before the model."""
+        why = self._why_not_herself()
+        if why:
+            return f"学生现在不去学校：{why}"
+        try:
+            probe = await self.school_turn(CHECK_TEXT, CHECK_TIMEOUT, check=True, kind="核对", probe=True)
+        except _CannotThink as e:
+            return f"核对没做成：{e}"
+        except TimeoutError:
+            probe = None
+        probe = probe if isinstance(probe, selfcheck.Captured) else None
+        return selfcheck.report(probe, self._prompts, self._prompts.get(selfcheck.PRIVATE), str(self._prompts_dir))
 
     @filter.on_agent_done()
     async def school_turn_done(self, event: AstrMessageEvent, run_context, resp: LLMResponse | None):
@@ -478,6 +551,9 @@ class SchoolForBots(Star):
         raw = (event.message_str or "").strip().lstrip("/")
         if raw.startswith("school"):
             raw = raw[len("school") :]
+        if raw.strip() == "check":
+            yield event.plain_result(await self.self_check())
+            return
         reply = await self.commands.handle(raw.strip())
         yield event.plain_result(reply)
 
