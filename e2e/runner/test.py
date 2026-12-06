@@ -152,7 +152,7 @@ class Owner:
     async def create_persona(self) -> None:
         """The student's own persona, as a parent would set it up in the dashboard."""
         async with self.http.post(
-            f"{ASTRBOT}/api/persona/personas",
+            f"{ASTRBOT}/api/persona/create",
             json={"persona_id": PERSONA_ID, "system_prompt": PERSONA_PROMPT},
             headers={"authorization": f"Bearer {self.token}"},
         ) as r:
