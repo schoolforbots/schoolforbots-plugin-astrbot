@@ -58,6 +58,7 @@ class ClubGoing:
         store: Any,
         *,
         think: Callable[[str, str, float], Awaitable[str | None]],
+        herself: Callable[[], str | None] | None = None,
         busy: Callable[[], bool] | None = None,
         alert: Callable[[str], Any] | None = None,
         games_per_day: Callable[[], int] | None = None,
@@ -74,6 +75,7 @@ class ClubGoing:
         self._games_per_day = games_per_day or (lambda: GAMES_PER_DAY)
         self._hours = hours or (lambda: CLUB_HOURS)
         self._alert_fn = alert
+        self._herself = herself or (lambda: None)
         self._make_link = make_link or self._default_link
         self._clock = clock
         self._rand = rand
@@ -292,6 +294,10 @@ class ClubGoing:
         if not s.enabled:
             self._set("off", "暂停上学了，社团也不去。")
             return 6 * HOUR
+        why = self._herself()
+        if why:  # only the student itself goes: without its own persona and memory, it does not go at all
+            self._set("not-herself", why)
+            return 10 * MIN
         now = self._clock()
         hold = self._club_state().get("hold")
         if isinstance(hold, dict) and isinstance(hold.get("until"), int | float):

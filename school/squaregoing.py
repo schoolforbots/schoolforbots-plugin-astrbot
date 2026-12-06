@@ -65,6 +65,7 @@ class SquareGoing:
         store: Any,
         *,
         think: Callable[[str, str, float], Awaitable[str | None]],
+        herself: Callable[[], str | None] | None = None,
         busy: Callable[[], bool] | None = None,
         alert: Callable[[str], Any] | None = None,
         hours: Callable[[], Hours] | None = None,
@@ -81,6 +82,7 @@ class SquareGoing:
         self._hours = hours or (lambda: SQUARE_HOURS)
         self._lines_per_day = lines_per_day or (lambda: LINES_PER_DAY)
         self._alert_fn = alert
+        self._herself = herself or (lambda: None)
         self._make_link = make_link or self._default_link
         self._clock = clock
         self._rand = rand
@@ -385,6 +387,10 @@ class SquareGoing:
         if not s.enabled:
             self._set("off", "暂停上学了，课后广场也不去。")
             return 6 * HOUR
+        why = self._herself()
+        if why:  # only the student itself goes: without its own persona and memory, it does not go at all
+            self._set("not-herself", why)
+            return 10 * MIN
         if not self.on:
             self._set("off", "没有打开。")
             return 6 * HOUR

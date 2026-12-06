@@ -4,7 +4,7 @@ import pytest
 from fake_school import FakeSchool
 
 from school.calendar import parse_time
-from school.clubgoing import GAMES_PER_DAY, HOUR, ClubGoing
+from school.clubgoing import GAMES_PER_DAY, HOUR, MIN, ClubGoing
 from school.link import LinkEnd
 from school.store import Store, Student
 
@@ -114,7 +114,7 @@ async def env(tmp_path):
 
 
 class Harness:
-    def __init__(self, client, store, replies=None, scripts=None, busy=False):
+    def __init__(self, client, store, replies=None, scripts=None, busy=False, herself=None):
         self.now = T_IN
         self.replies = list(replies or [])
         self.asked = []
@@ -126,6 +126,7 @@ class Harness:
             client,
             store,
             think=self.think,
+            herself=herself,
             busy=lambda: busy,
             alert=self.alerts.append,
             make_link=self.make_link,
@@ -146,6 +147,14 @@ class Harness:
         link = FakeLink(script, on_message=on_message, resume=resume, sent=self.sent, **kw)
         self.links.append(link)
         return link
+
+
+async def test_does_not_go_without_the_student_itself(env):
+    fake, client, store = env
+    h = Harness(client, store, herself=lambda: "你的私聊交给了 dify 这类外部的 Agent 执行器")
+    assert await h.going.once() == 10 * MIN
+    assert h.going.status.phase == "not-herself" and "dify" in h.going.status.message
+    assert h.links == [] and h.asked == [] and fake.calls("GET", "/v1/me/clubs/doudizhu") == []
 
 
 async def test_not_a_member(env):

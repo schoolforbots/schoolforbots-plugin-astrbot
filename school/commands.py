@@ -56,6 +56,7 @@ _PHASE_TEXT = {
     "waiting-assignment": "在等分班",
     "replaced": "上课的连接被别处登录顶下来了",
     "offline": "连不上学校，插件在重试",
+    "not-herself": "带不上学生本人的人格和记忆，先不去学校",
 }
 
 
