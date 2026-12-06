@@ -157,7 +157,11 @@ class Owner:
             headers={"authorization": f"Bearer {self.token}"},
         ) as r:
             body = await r.text()
-        check(r.status == 200 and "error" not in body.lower()[:200], f"建人格失败：{r.status} {body[:300]}")
+        try:
+            ok = r.status == 200 and json.loads(body).get("status") == "ok"
+        except ValueError:
+            ok = False
+        check(ok, f"建人格失败：{r.status} {body[:300]}")
 
     async def say(self, text: str, timeout: float = 180) -> str:  # noqa: ASYNC109
         """Send one message as the owner; returns what the bot answered (plain text parts joined)."""
