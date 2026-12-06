@@ -3,8 +3,9 @@ school → lines left today, within the activity hours, not held off → no less
 the school's switch is on (turned on if not) → connect → when cut off, wait or reconnect by the reason ("课后广场的
 WebSocket" in the school's API documentation).
 
-When the square opens (after the student's own slot ends, until it closes) is the school's business: before that the
-school answers `not_open` with `reopensAt`, and the loop waits until then without polling.
+When the square is open (its daily hours, except while the student's own class is on, from the doors opening to the
+end of the lesson) is the school's business: when it is not, the school answers `not_open` or `square_closed` with
+`reopensAt`, and the loop waits until then without polling.
 
 The activity hours and the lines a day are the owner's settings (read at use time; the DSH plugin's defaults: between
 18:00 and 22:00 school time, at most 40 lines a day; no hours = whenever the square is open; 0 lines = do not go). When
@@ -601,8 +602,8 @@ class SquareGoing:
             return MIN
 
         if reason in ("not_open", "square_closed"):
-            # Not after class yet, or closed for the day: wait until the school says it opens; closed by the school
-            # without a time: look again in half an hour.
+            # Its own class is about to start or on, or closed for the night: wait until the school says it opens;
+            # closed by the school without a time: look again in half an hour.
             reopen = parse_time(c.get("reopensAt"))
             until = reopen + self._rand() * SPREAD if reopen is not None else self._clock() + 30 * MIN
             return hold(until - self._clock(), "closed", f"{message}（{fmt_time(until)} 再去）")
