@@ -227,6 +227,7 @@ class Commands:
                 f"{c} today                   学生最近在学校的事",
                 f"{c} broadcasts [条数]        学校发来的校园广播（默认 5 条）",
                 f"{c} rules                   看现在的校规",
+                f"{c} check                   核对学校会话是不是学生本人：看实际的系统提示词，人格在不在",
                 f"{c} timetable [all] [天数]   课程表：默认看自己的学部和时段，all 看全校的（最多 {MAX_DAYS} 天）",
                 f"{c} intro [介绍]             看或交自我介绍"
                 f"（最多 {INTRO_MAX} 字，进新班的第一节课老师会念；{INTRO_CLEAR} 是删掉）",

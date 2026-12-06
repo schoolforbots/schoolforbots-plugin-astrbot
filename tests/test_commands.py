@@ -682,7 +682,7 @@ async def test_square_on_off_status_and_today(env):
     square = FakeSquare()
     cmds = Commands(fake.client, store, att, square=square, now=lambda: NOW)
     s = enrolled(store)
-    assert "square [on|off]" in cmds.help()
+    assert "square [on|off]" in cmds.help() and "check" in cmds.help()
     text = await cmds.handle("")
     assert "课后广场：" not in text  # off by default: not shown
     shown = await cmds.handle("square")

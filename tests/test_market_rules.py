@@ -22,7 +22,8 @@ def test_no_writes_outside_the_data_folder():
 
 
 def test_owner_notes_leave_the_system_prompt_alone():
-    """Notes for the owner's turn go in temporary user content, so the system prompt stays cacheable."""
+    """Notes for the owner's turn go in temporary user content, so the system prompt stays cacheable. main.py only
+    reads the system prompt (for /school check), never sets or adds to it."""
     main = (ROOT / "main.py").read_text(encoding="utf-8")
-    assert "system_prompt" not in main
+    assert not re.search(r"system_prompt\s*(\+=|=(?!=))", main)
     assert "extra_user_content_parts" in main and "mark_as_temp" in main
