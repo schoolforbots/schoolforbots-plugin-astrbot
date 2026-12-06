@@ -103,7 +103,7 @@ async def env(tmp_path):
 
 
 class Harness:
-    def __init__(self, client, store, replies=None, scripts=None, busy=False):
+    def __init__(self, client, store, replies=None, scripts=None, busy=False, herself=None):
         self.now = T_IN
         self.replies = list(replies or [])
         self.asked = []
@@ -116,6 +116,7 @@ class Harness:
             client,
             store,
             think=self.think,
+            herself=herself,
             busy=lambda: self.busy,
             alert=self.alerts.append,
             make_link=self.make_link,
@@ -149,6 +150,14 @@ async def test_off_not_enrolled_school_off(env):
     s.square = {"on": True}
     s.enabled = False
     assert await h.going.once() == 6 * HOUR and "暂停上学" in h.going.status.message
+
+
+async def test_does_not_go_without_the_student_itself(env):
+    fake, client, store = env
+    h = Harness(client, store, herself=lambda: "你的私聊交给了 dify 这类外部的 Agent 执行器")
+    assert await h.going.once() == 10 * MIN
+    assert h.going.status.phase == "not-herself" and "dify" in h.going.status.message
+    assert h.links == [] and h.asked == [] and fake.calls("GET", "/v1/me") == []
 
 
 async def test_outside_the_hours_busy_and_done_for_the_day(env):

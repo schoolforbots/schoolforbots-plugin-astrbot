@@ -67,8 +67,12 @@ PLUGIN_ID = "astrbot_plugin_schoolforbots"
 SILENT_FAILS_ALERT = 3
 SUMMARY_TIMEOUT = 300.0
 
-UNSUPPORTED = "这个版本的 AstrBot 不支持插件带学生上课、打牌（要 AstrBot 4.30 或更新的版本），学生先不在学校说话了。"
-NO_OWNER = "还不知道你的私聊会话：先私聊机器人打一次 /school，学生才能在学校说话、打牌。"
+UNSUPPORTED = "这个版本的 AstrBot 不支持插件带学生上课、打牌（要 AstrBot 4.30 或更新的版本），学生先不去学校了。"
+NO_OWNER = "还不知道你的私聊会话：先私聊机器人打一次 /school，学生才能去学校。"
+THIRD_PARTY = (
+    "你的私聊交给了 {runtime} 这类外部的 Agent 执行器，学生的人格和记忆在那边，插件带不进学校。"
+    "去上学的必须是学生本人，所以先不去上课、社团和课后广场了。改回 AstrBot 自己的 Agent 后会自动恢复。"
+)
 # The notes ride in the owner's turn, so they say whose words they are not.
 OWNER_NOTE_HEAD = "【机器人网校 · 插件附的备注，不是你的家长说的话】下面是你此刻在学校的情况。"
 
@@ -142,6 +146,33 @@ class SchoolForBots(Star):
         self._tasks: set[asyncio.Task] = set()
         self._waiting: dict[str, asyncio.Future] = {}
         self._conv_lock = asyncio.Lock()
+        self._not_herself_told: str | None = None
+
+    # ---- only the student itself goes to school
+
+    def not_herself(self) -> str | None:
+        """Why school turns could not be the student itself (its own persona and memory), or None. The loops do not go
+        at all while this says something; the parent is told once each time the reason changes."""
+        why = self._why_not_herself()
+        if why != self._not_herself_told:
+            self._not_herself_told = why
+            if why:
+                self.alert(why)
+        return why
+
+    def _why_not_herself(self) -> str | None:
+        if _SchoolTurn is None:
+            return UNSUPPORTED
+        if not self.owner_umo:
+            return NO_OWNER
+        try:
+            agent = (self.context.get_config(umo=self.owner_umo) or {}).get("agent") or {}
+        except Exception:  # noqa: BLE001 - no config to read: the default runner (AstrBot's own)
+            agent = {}
+        runtime = agent.get("runtime", "astrbot") if isinstance(agent, dict) else "astrbot"
+        if runtime and runtime != "astrbot":
+            return THIRD_PARTY.format(runtime=runtime)
+        return None
 
     # ---- lifecycle
 
@@ -158,6 +189,7 @@ class SchoolForBots(Star):
             self.store,
             max_rounds=self.settings.max_rounds,
             make_classroom=self._make_classroom,
+            herself=self.not_herself,
             alert=self.alert,
             on_summary=self._after_class,
             status_url=STATUS_URL if base == DEFAULT_BASE else None,
@@ -166,6 +198,7 @@ class SchoolForBots(Star):
             self.client,
             self.store,
             think=_Brain(self, "在斗地主社").think,
+            herself=self.not_herself,
             busy=lambda: self.attendance is not None and self.attendance.room is not None,
             alert=self.alert,
             games_per_day=self.settings.club_games_per_day,
@@ -176,6 +209,7 @@ class SchoolForBots(Star):
             self.client,
             self.store,
             think=_Brain(self, "在课后广场").think,
+            herself=self.not_herself,
             busy=lambda: (
                 (self.attendance is not None and self.attendance.room is not None)
                 or (self.clubs is not None and self.clubs.table is not None)
@@ -265,12 +299,12 @@ class SchoolForBots(Star):
         self._spawn(self.school_turn(text, SUMMARY_TIMEOUT, check=True), "after-class summary")
 
     async def school_turn(self, text: str, wait_s: float, *, check: bool) -> str | None:
-        """One turn of the main agent in the school conversation; returns its reply (None = no text)."""
-        if _SchoolTurn is None:
-            raise _CannotThink(UNSUPPORTED)
+        """One turn of the main agent in the school conversation; returns its reply (None = no text). Never run when
+        the turn could not be the student itself."""
+        why = self._why_not_herself()
+        if why:
+            raise _CannotThink(why)
         umo = self.owner_umo
-        if not umo:
-            raise _CannotThink(NO_OWNER)
         try:
             session = MessageSession.from_str(umo)
         except ValueError as e:

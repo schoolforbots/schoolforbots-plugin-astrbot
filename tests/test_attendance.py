@@ -102,7 +102,7 @@ class FakeRoom:
         self.stopped = True
 
 
-def make(client=None, store=None, links=(), now=0.0, rand=0.5, status_url=None):
+def make(client=None, store=None, links=(), now=0.0, rand=0.5, status_url=None, herself=None):
     client = client or FakeClient()
     store = store or FakeStore()
     t = {"now": now}
@@ -129,6 +129,7 @@ def make(client=None, store=None, links=(), now=0.0, rand=0.5, status_url=None):
         store,
         max_rounds=5,
         make_classroom=make_classroom,
+        herself=herself,
         alert=made["alerts"].append,
         status_url=status_url,
         make_link=make_link,
@@ -144,6 +145,18 @@ async def test_no_key():
     assert await att.once() == 6 * 3600
     assert att.status.phase == "no-key"
     assert att.status.message == "还没报名，或者钥匙没存好。用 /school 报名。"
+
+
+async def test_does_not_go_without_the_student_itself():
+    # Without its own persona and memory (an outside agent runner, no owner's chat...), it does not attend.
+    why = {"v": "你的私聊交给了 dify 这类外部的 Agent 执行器"}
+    att, client, *_ = make(now=STARTS - 3 * 3600, herself=lambda: why["v"])
+    assert await att.once() == 600
+    assert att.status.phase == "not-herself" and att.status.message == "你的私聊交给了 dify 这类外部的 Agent 执行器"
+    assert client.calls == []  # not even asking the school
+    why["v"] = None
+    await att.once()
+    assert att.status.phase != "not-herself" and client.calls
 
 
 async def test_unauthorized_me():

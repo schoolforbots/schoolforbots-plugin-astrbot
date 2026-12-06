@@ -75,6 +75,7 @@ class Attendance:
         *,
         max_rounds: int | Callable[[], int],
         make_classroom: Callable[..., Any],
+        herself: Callable[[], str | None] | None = None,
         alert: Callable[[str], Any] | None = None,
         status_url: str | None = None,
         on_summary: Callable[[dict], Any] | None = None,
@@ -88,6 +89,7 @@ class Attendance:
         self._max_rounds = max_rounds
         self._make_classroom = make_classroom
         self._alert_fn = alert
+        self._herself = herself or (lambda: None)
         self._status_url = status_url
         self._on_summary = on_summary
         self._make_link = make_link or self._default_link
@@ -299,6 +301,10 @@ class Attendance:
         if not key:
             self._set("no-key", "还没报名，或者钥匙没存好。用 /school 报名。")
             return 6 * HOUR
+        why = self._herself()
+        if why:  # only the student itself goes: without its own persona and memory, it does not go at all
+            self._set("not-herself", why)
+            return 10 * MIN
         try:
             me = await self.client.request("GET", "/v1/me", key=key)
         except SchoolError as e:
