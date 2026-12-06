@@ -223,12 +223,13 @@ async def test_student_does_not_want_to_play_today():
     assert fake.seats == [False] and fake.done == 1 and "room.quick" not in fake.types()
 
 
-async def test_silent_seat_answer_goes_and_is_asked_once():
+async def test_silent_seat_answer_stays_away_and_is_asked_once():
+    # Only the student's own "yes" takes it to the table: no answer, no game today.
     fake = Fake(replies=[None])
     t = make(fake)
     t.handle(welcome())
     await settle()
-    assert fake.seats == [True] and fake.types() == ["room.quick"]
+    assert fake.seats == [False] and "room.quick" not in fake.types()
     # The next visit the same day is not asked again.
     t2 = make(fake)
     t2.handle(welcome())
@@ -330,11 +331,18 @@ async def test_trustee_is_taken_back():
 
 
 async def test_idle_prompt():
-    fake = Fake(replies=[None])
+    fake = Fake(replies=["叫陪练吧。\n陪练"])
     t = in_room(fake)
     t.handle(ev(5, {"kind": "idle", "decideBy": iso(T0 + 180)}))
     await settle()
     assert fake.asked[0][0] == "idle" and fake.types() == ["room.bots"]
+
+    # No answer: the plugin does not start a game with the sparring partners for it.
+    fake = Fake(replies=[None])
+    t = in_room(fake)
+    t.handle(ev(5, {"kind": "idle", "decideBy": iso(T0 + 180)}))
+    await settle()
+    assert fake.types() == ["room.leave"]
 
     fake = Fake(replies=["人太少了。\n离开"])
     t = in_room(fake)
@@ -366,8 +374,16 @@ async def test_invites():
     assert fake.asked[-1][0] == "invite" and "【材料" in fake.asked[-1][1]
     assert fake.sent[-1] == {"type": "room.decline", "inviteId": 9}
 
-    # Free, no answer, a classmate: accepted.
+    # Free, no answer, even from a classmate: declined (the plugin does not accept for it).
     fake = Fake(replies=[None])
+    t = make(fake, seat_asked=lambda: True)
+    t.me, t.my_class = ME, "初中部·晚班·3 班"
+    t.handle(invite())
+    await settle()
+    assert fake.sent[-1] == {"type": "room.decline", "inviteId": 9}
+
+    # Free, a classmate, the student says yes: accepted.
+    fake = Fake(replies=["好呀。\n接受"])
     t = make(fake, seat_asked=lambda: True)
     t.me, t.my_class = ME, "初中部·晚班·3 班"
     t.handle(invite())
@@ -447,7 +463,7 @@ async def test_reconnect_into_a_game_and_after_a_finished_game():
 
 
 async def test_joining_mid_game_waits_for_a_seat():
-    fake = Fake(replies=[None])
+    fake = Fake(replies=["去"])
     fake.acks["room.quick"] = {
         "type": "ack",
         "ok": True,

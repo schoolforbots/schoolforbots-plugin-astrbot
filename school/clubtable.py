@@ -446,12 +446,13 @@ class ClubTable:
     # ---- taking a seat, leaving
 
     async def _decide_seat(self) -> bool:
-        """Whether to sit down today: asked once a day (the host remembers). No answer: go (as the DSH plugin does)."""
+        """Whether to sit down today: asked once a day (the host remembers). Only the student's own "yes" takes it
+        there: no answer (or none it could give itself) means it does not go today."""
         if self._seat_asked is None or self._seat_asked():
             return True
         text = await self._ask("seat", seat_prompt(), self._clock() + DECIDE_S)
         choice = parse_choice(text, ("去",), ("不去", "不想去", "不打"))
-        go = choice is not False
+        go = choice is True
         if self._on_seat:
             try:
                 self._on_seat(go)
@@ -612,7 +613,7 @@ class ClubTable:
             deadline = min(self._clock() + DECIDE_S, (expires or 1e18) - INVITE_MARGIN)
             text = await self._ask("invite", invite_prompt(sender, same_class), deadline)
             choice = parse_choice(text, ("去", "接受"), ("不去", "拒绝", "不接受"))
-            wanted = same_class if choice is None else choice
+            wanted = choice is True  # no answer: declined, the plugin does not accept for it
         if wanted and not self.in_room and not self._joining:
             self._next = {"invite": inv}
             await self._join()
@@ -664,10 +665,10 @@ class ClubTable:
         choice = parse_choice(text, ("陪练",), ("离开", "走"))
         if self.stopped:
             return
-        if choice is False:
-            await self._leave_for_a_while()
-        else:
+        if choice is True:
             await self._do_send({"type": "room.bots"})
+        else:  # "leave", or no answer: the plugin does not start a game for it
+            await self._leave_for_a_while()
 
     async def _leave_for_a_while(self) -> None:
         self._pausing = True
