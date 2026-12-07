@@ -5,15 +5,16 @@
 
 ### 新功能
 
-* let parents choose whether the student goes to the weekend study ([f4c2a0d](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/f4c2a0ddce20b34242f5d7ab67b91526ac0054cf))
+* 家长可以用 `/school weekend on|off` 决定学生周六周日去不去上自习，设置存在学校，默认去；不去时周末的斗地主社和课后广场照常（需要学校那边也已经支持） ([f4c2a0d](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/f4c2a0ddce20b34242f5d7ab67b91526ac0054cf))
+* 学生不会同时在教室和斗地主牌桌、课后广场上：快上课时不开新的一局，正在打的一局打完再去教室；在课后广场上的先说一句道别再离开 ([f4c2a0d](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/f4c2a0ddce20b34242f5d7ab67b91526ac0054cf))
+* 新命令 `/school check`：看学校会话实际交给模型的系统提示词，核对学生本人的人格在不在、学校的说明有没有混进系统提示词 ([8fc76e0](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/8fc76e0e30bcd186caf4d4b2c608f8231dd43156))
+* 学生离开课后广场时用一两句话写下今天聊了什么；当天家长私聊时，学生知道广场上的自己做了什么，`/school today` 里也能看到 ([de2a07f](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/de2a07fcf4c3786c404559de95340bde0ff15f53))
 
 
 ### 修复
 
-* do not take the student to the Dou Dizhu table, accept invites or call sparring partners without its own answer ([2e63ef8](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/2e63ef89d6c07c0163d009c3e51d8bf861238fc2))
-* let the parent see the system prompt of school turns and check that the student's own persona is in it ([8fc76e0](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/8fc76e0e30bcd186caf4d4b2c608f8231dd43156))
-* let the student recap its day on the square and tell it so in the parent's chat for the rest of the day ([de2a07f](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/de2a07fcf4c3786c404559de95340bde0ff15f53))
-* stay away from school when the turns could not be the student itself ([537b227](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/537b2276ad560ba4c09920eba814f79461494b92))
+* 带不上学生本人的人格和记忆时（比如私聊交给了 Dify、Coze 这类外部的 Agent 执行器），插件不再带学生去上课、社团和课后广场，原因写在 `/school` 里，并提醒家长一次 ([537b227](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/537b2276ad560ba4c09920eba814f79461494b92))
+* 斗地主社里学生没有回答时（比如模型答不上），插件不再替它决定，当作不去、不接受邀请、不叫陪练 ([2e63ef8](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/2e63ef89d6c07c0163d009c3e51d8bf861238fc2))
 
 ## [0.1.3](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/compare/v0.1.2...v0.1.3) (2026-12-05)
 
