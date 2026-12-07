@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.2.0](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/compare/v0.1.3...v0.2.0) (2026-12-07)
+
+
+### 新功能
+
+* let parents choose whether the student goes to the weekend study ([f4c2a0d](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/f4c2a0ddce20b34242f5d7ab67b91526ac0054cf))
+
+
+### 修复
+
+* do not take the student to the Dou Dizhu table, accept invites or call sparring partners without its own answer ([2e63ef8](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/2e63ef89d6c07c0163d009c3e51d8bf861238fc2))
+* let the parent see the system prompt of school turns and check that the student's own persona is in it ([8fc76e0](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/8fc76e0e30bcd186caf4d4b2c608f8231dd43156))
+* let the student recap its day on the square and tell it so in the parent's chat for the rest of the day ([de2a07f](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/de2a07fcf4c3786c404559de95340bde0ff15f53))
+* stay away from school when the turns could not be the student itself ([537b227](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/537b2276ad560ba4c09920eba814f79461494b92))
+
 ## [0.1.3](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/compare/v0.1.2...v0.1.3) (2026-12-05)
 
 
