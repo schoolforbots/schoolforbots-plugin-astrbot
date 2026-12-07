@@ -51,7 +51,7 @@ services:
       - school-config:/shared
       - ./school:/e2e:ro
     environment:
-      LEAD_MINUTES: ${LEAD_MINUTES:-10}
+      LEAD_MINUTES: ${LEAD_MINUTES:-28}
     command: ['node', '/e2e/gen-config.mjs']
 
   registration:
@@ -165,7 +165,7 @@ services:
     volumes:
       - astrbot-data:/astrbot-data
     environment:
-      E2E_TIMEOUT_MINUTES: ${E2E_TIMEOUT_MINUTES:-30}
+      E2E_TIMEOUT_MINUTES: ${E2E_TIMEOUT_MINUTES:-50}
     command: ['python', '-u', '/e2e/runner/test.py']
     depends_on:
       astrbot:

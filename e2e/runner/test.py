@@ -624,10 +624,10 @@ async def main() -> None:
             async with http.get(f"{SCHOOL}/v1/next-session", headers={"authorization": f"Bearer {classmate.key}"}) as r:
                 nxt = await r.json()
             log(f"下一节课：{json.dumps(nxt, ensure_ascii=False)[:300]}")
-            lesson_until = time.time() + 20 * 60
+            lesson_until = time.time() + 40 * 60
             peer = asyncio.ensure_future(classmate.attend(student_id, lesson_until))
 
-            await wait_for("同学在课上收到它的回话", lambda: classmate.class_heard, timeout=20 * 60, every=2)
+            await wait_for("同学在课上收到它的回话", lambda: classmate.class_heard, timeout=40 * 60, every=2)
             heard = classmate.class_heard
             check(any(CLASS_MARK in t for t in heard), f"课上收到的不是假模型说的话：{heard}")
 

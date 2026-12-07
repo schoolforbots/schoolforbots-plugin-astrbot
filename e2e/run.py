@@ -4,7 +4,7 @@ test script -> tear down.
     python e2e/run.py
 
 Environment: ASTRBOT_IMAGE (default soulter/astrbot:v4.30.3), SERVER_IMAGE, LEAD_MINUTES (minutes until the lesson,
-default 10), E2E_TIMEOUT_MINUTES (the test script's limit, default 30), E2E_KEEP=1 (leave everything up afterwards).
+default 28), E2E_TIMEOUT_MINUTES (the test script's limit, default 50), E2E_KEEP=1 (leave everything up afterwards).
 Only the Python standard library; needs Docker with Compose v2.17 or newer (`docker compose wait`).
 """
 

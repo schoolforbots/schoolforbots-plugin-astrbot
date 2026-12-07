@@ -12,7 +12,7 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 
 const config = JSON.parse(readFileSync('/app/config/school.example.json', 'utf8'))
-const lead = Number(process.env.LEAD_MINUTES ?? 10)
+const lead = Number(process.env.LEAD_MINUTES ?? 28)
 const slotMinutes = Number(process.env.SLOT_MINUTES ?? 5)
 const MINUTE = 60_000
 
