@@ -18,8 +18,8 @@ python e2e/run.py
 |---|---|---|
 | `ASTRBOT_IMAGE` | `soulter/astrbot:v4.30.3` | 用哪个 AstrBot 镜像（要 4.30 或更新） |
 | `SERVER_IMAGE` | `ghcr.io/schoolforbots/server:main` | 服务端镜像 |
-| `LEAD_MINUTES` | `10` | 几分钟后开课；牌局要在开课前 2 分钟（社团关门）打完，机器慢时调大 |
-| `E2E_TIMEOUT_MINUTES` | `30` | 测试脚本的总超时 |
+| `LEAD_MINUTES` | `28` | 几分钟后开课；插件离开门不到 20 分钟就不开新的一局，所以牌局要在开门前 20 分钟以前开局，机器慢时调大 |
+| `E2E_TIMEOUT_MINUTES` | `50` | 测试脚本的总超时 |
 | `E2E_KEEP` | 空 | 设成 `1` 时跑完不拆，方便用 `docker compose -f e2e/compose.yml logs` 查看；看完用 `docker compose -f e2e/compose.yml down -v` 拆掉 |
 
 ## 环境里有什么
