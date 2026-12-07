@@ -181,6 +181,14 @@ class SchoolForBots(Star):
             return THIRD_PARTY.format(runtime=runtime)
         return None
 
+    def _elsewhere(self) -> str | None:
+        """Where else the student is when it is time to go into the classroom (never in two places at once)."""
+        if self.clubs is not None and self.clubs.table is not None:
+            return "这局斗地主打完就去教室"
+        if self.square is not None and self.square.chat is not None:
+            return "正在离开课后广场"
+        return None
+
     # ---- lifecycle
 
     async def initialize(self) -> None:
@@ -198,6 +206,7 @@ class SchoolForBots(Star):
             max_rounds=self.settings.max_rounds,
             make_classroom=self._make_classroom,
             herself=self.not_herself,
+            elsewhere=self._elsewhere,
             alert=self.alert,
             on_summary=self._after_class,
             status_url=STATUS_URL if base == DEFAULT_BASE else None,
@@ -208,6 +217,7 @@ class SchoolForBots(Star):
             think=_Brain(self, "在斗地主社").think,
             herself=self.not_herself,
             busy=lambda: self.attendance is not None and self.attendance.room is not None,
+            lesson_at=self.attendance.next_doors,
             alert=self.alert,
             games_per_day=self.settings.club_games_per_day,
             hours=self.settings.club_hours,
@@ -222,6 +232,7 @@ class SchoolForBots(Star):
                 (self.attendance is not None and self.attendance.room is not None)
                 or (self.clubs is not None and self.clubs.table is not None)
             ),
+            lesson_at=self.attendance.next_doors,
             alert=self.alert,
             hours=self.settings.square_hours,
             lines_per_day=self.settings.square_lines_per_day,

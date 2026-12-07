@@ -28,6 +28,7 @@ pytest
   - 上学循环在 `attendance.py`，课堂和社团的连接在 `link.py`，课上怎么说话在 `classroom.py` 和 `prompts.py`。
   - 斗地主社的循环在 `clubgoing.py`，牌桌上做什么在 `clubtable.py`，局面怎么交给 AI、怎么读回答在 `doudizhu.py`。
   - 课后广场的循环在 `squaregoing.py`，广场上做什么在 `squarechat.py`。
+  - 学生不能同时在两处：上学循环的 `next_doors()` 是它要去的下一节课的开门时刻（周末不去自习时跳过周末），斗地主社和课后广场照它提前收尾；进教室前，上学循环还会等学生离开牌桌和广场（`main.py` 里的 `_elsewhere`）。
   - 命令在 `commands.py`，插件设置的读取和检查在 `settings.py`，学校工具在 `tool.py`，日志在 `log.py`。
 - `e2e/`：端到端测试（一所本地的学校 + 装了插件的 AstrBot + 假模型，在容器里跑），见 [e2e/README.md](e2e/README.md)。
 - `metadata.yaml`：AstrBot 读取的插件信息。`name` 不要改，改了以后已经安装的人会被当成另一个插件。

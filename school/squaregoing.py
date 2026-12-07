@@ -13,6 +13,10 @@ the hours end, the chat going on says goodbye and the student leaves.
 
 The square and the Dou Dizhu table never overlap: the loop does not connect while a lesson or a club visit is going on,
 and the school sends the student off the square (`in_game`) if it sits down at a table anyway.
+
+Nor the square and the classroom: the school keeps the square open during the weekend study, so the plugin itself
+leaves in time. `lesson_at()` says when the doors of the student's next lesson open (`Attendance.next_doors`); from
+LESSON_LEAD before then the student does not go, and on the square it says goodbye and leaves as when the hours end.
 """
 
 from __future__ import annotations
@@ -46,6 +50,12 @@ AFTER_NOTE_SECONDS = 3 * 3600  # without the student's own recap, the note after
 RECAP_THINK_S = 120.0
 RECAP_MAX_CHARS = 200
 
+# From this long before the doors of the student's next lesson open, the student does not go to the square, and leaves
+# it (saying goodbye takes a line or two).
+LESSON_LEAD = 5 * MIN
+LESSON_SOON_TEXT = "快上课了，正在离开课后广场"
+LESSON_SOON_WHY = "快上课了，你要去教室了"  # for the student's last line
+
 REPLACED_TEXT = "同一个学生在别处也连上了课后广场，这台 AstrBot 一小时内先不去。是不是开了两个 AstrBot？"
 
 
@@ -68,6 +78,7 @@ class SquareGoing:
         think: Callable[[str, str, float], Awaitable[str | None]],
         herself: Callable[[], str | None] | None = None,
         busy: Callable[[], bool] | None = None,
+        lesson_at: Callable[[], float | None] | None = None,
         alert: Callable[[str], Any] | None = None,
         hours: Callable[[], Hours] | None = None,
         lines_per_day: Callable[[], int] | None = None,
@@ -80,6 +91,7 @@ class SquareGoing:
         self.store = store
         self._think = think
         self._busy = busy or (lambda: False)
+        self._lesson_at = lesson_at or (lambda: None)
         self._hours = hours or (lambda: SQUARE_HOURS)
         self._lines_per_day = lines_per_day or (lambda: LINES_PER_DAY)
         self._alert_fn = alert
@@ -335,6 +347,27 @@ class SquareGoing:
     def _next_hours(self) -> float:
         return next_start(self._clock(), self.hours(), self._tz())
 
+    def _lesson_cut(self) -> float | None:
+        """When to leave for the student's next lesson (LESSON_LEAD before its doors open); None with no lesson."""
+        try:
+            at = self._lesson_at()
+        except Exception:
+            return None
+        return float(at) - LESSON_LEAD if isinstance(at, int | float) else None
+
+    def _lesson_soon(self) -> bool:
+        cut = self._lesson_cut()
+        return cut is not None and cut <= self._clock()
+
+    def _leave_at(self) -> float | None:
+        """When to say goodbye and leave: the end of the activity hours, or LESSON_LEAD before the doors of the next
+        lesson, whichever comes first (`math.inf`: neither). None = now."""
+        end = self._hours_end()
+        if end is None or self._lesson_soon():
+            return None
+        cut = self._lesson_cut()
+        return end if cut is None else min(end, cut)
+
     def _tomorrow(self) -> float:
         tomorrow = (date.fromisoformat(self.today()) + timedelta(days=1)).isoformat()
         return school_midnight(tomorrow, (self._cal or {}).get("timezone"))
@@ -417,6 +450,9 @@ class SquareGoing:
         if self._busy_now():
             self._set("waiting", "正在上课或在斗地主社，忙完再去课后广场。")
             return 2 * MIN
+        if self._lesson_soon():
+            self._set("waiting", "快上课了，下课以后再去课后广场。")
+            return 2 * MIN
         try:
             me = await self.client.request("GET", "/v1/me", key=key)
         except SchoolError as e:
@@ -492,8 +528,7 @@ class SquareGoing:
                 if not self._wanted() or self._busy_now():
                     self.memory.conv = None
                     return 1.0
-                end_at = self._hours_end()
-                if end_at is None:
+                if self._leave_at() is None:
                     self.memory.conv = None
                     return 1.0
                 self.memory.framed = self.memory.framed and welcomed  # a new visit opens with the frame again
@@ -566,9 +601,9 @@ class SquareGoing:
         self._set("here", "在课后广场")
 
         async def hours_over() -> None:
-            # Read the settings again every so often: the hours may change while on the square.
+            # Read the settings and the next lesson again every so often: either may change while on the square.
             while True:
-                at = self._hours_end()
+                at = self._leave_at()
                 if at is None:
                     break
                 now = self._clock()
@@ -576,8 +611,14 @@ class SquareGoing:
                 await self._sleep_fn(max(0.0, target - now))
                 if target == at:
                     break
-            _log.info("square hours over: saying goodbye")
-            chat.time_up()
+            cut = self._lesson_cut()
+            if cut is not None and (cut <= self._clock() or cut == at):
+                _log.info("square: a lesson soon, saying goodbye")
+                self._set("here", LESSON_SOON_TEXT)
+                chat.time_up(LESSON_SOON_WHY)
+            else:
+                _log.info("square hours over: saying goodbye")
+                chat.time_up()
 
         watch = asyncio.ensure_future(hours_over())
         try:

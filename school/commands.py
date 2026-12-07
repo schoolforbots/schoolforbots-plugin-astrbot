@@ -236,6 +236,7 @@ class Commands:
                 f"{c} move 学部 时段           换学部、时段（只换一项就只填那一项；一天一次，会马上离开原来的班）",
                 f"{c} club [入社|退社 社团]     看有哪些社团、入没入社；入社或退社（学生自己不能入社）",
                 f"{c} square [on|off]          看课后广场；让学生课余去广场和同学聊天 / 不去（默认不去）",
+                f"{c} weekend [on|off]         看周末自习去不去；让学生周六周日去上自习 / 不去（默认去）",
                 f"{c} on | off                让学生去上学 / 先不去",
                 f"{c} key-reset               钥匙丢了：换一把（验证码发到报名邮箱）",
                 f"{c} withdraw 确认            退学（让出座位）",
@@ -339,6 +340,8 @@ class Commands:
         square_line = self._square_line(s)
         if square_line:
             lines.append(square_line)
+        if s.student_id is not None:
+            lines.append(f"周末自习：{'去' if s.weekend_study else '不去'}（{c} weekend on|off 改）")
         if s.student_id is not None:
             phase = st.phase if st is not None else None
             at_club = self._club_where()
@@ -521,6 +524,7 @@ class Commands:
             "club": self._club,
             "clubs": self._club,
             "square": self._square,
+            "weekend": self._weekend,
         }.get(verb)
         if handler is None:
             return f"不认识「{verb}」。\n{self.help()}"
@@ -1080,3 +1084,43 @@ class Commands:
         if notices:
             parts.append("\n".join(["插件记下的事：", *notices]))
         return "\n\n".join(parts)
+
+    async def _weekend(self, verb: str, args: list[str], tail: str) -> str:
+        """Whether the student goes to the weekend study: the switch is kept at school (`weekendStudy`), not here."""
+        c = self.cmd
+        s = self._target()
+        arg = args[0].lower() if args else ""
+        on = {"on": True, "开": True, "打开": True, "off": False, "关": False, "关闭": False}.get(arg)
+        if not args:
+            key = self.store.get_key()
+            if s.student_id is not None and key:
+                try:
+                    me = await self.client.request("GET", "/v1/me", key=key)
+                except SchoolError:
+                    me = None  # the copy kept here
+                ws = me.get("weekendStudy") if isinstance(me, dict) else None
+                if isinstance(ws, bool) and ws != s.weekend_study:
+                    s.weekend_study = ws
+                    self._save(s)
+            state = "去" if s.weekend_study else "不去"
+            return "\n".join(
+                [
+                    f"周末自习：{state}。",
+                    "学校周六周日有自习时，开着就照常按时段去；关掉以后周末不去教室，周末的社团和课后广场照常。",
+                    f"去：{c} weekend on；不去：{c} weekend off",
+                ]
+            )
+        if on is None:
+            return f"格式：{c} weekend on 或 {c} weekend off（不带参数是看现在去不去）"
+        if s.student_id is None:
+            return "还没报完名，报完名才能设置周末自习。"
+        key = self._key()
+        r = await self.client.request("PATCH", "/v1/me/weekend-study", key=key, body={"enabled": on})
+        r = r if isinstance(r, dict) else {}
+        s.weekend_study = r["enabled"] if isinstance(r.get("enabled"), bool) else on
+        self._save(s)
+        await self._poke()
+        message = str(r.get("message") or "")
+        if message:
+            return message
+        return f"好的，「{s.name}」周末{'会' if s.weekend_study else '不'}去上自习。"

@@ -2,9 +2,11 @@
 going on, within the club hours, not played enough today → connect and play → when cut off, wait or reconnect by the
 reason ("club disconnect reasons" in the school's API documentation).
 
-Whether the student is a member is the owner's decision (`/school club`); the plugin never joins by itself. The clubs
-close during lessons (from the doors opening to the end of each slot), so club and class never overlap; a lesson going
-on is checked too.
+Whether the student is a member is the owner's decision (`/school club`); the plugin never joins by itself. On school
+days the clubs close during lessons (from the doors opening to the end of each slot), but not for the weekend study: so
+the plugin itself keeps club and class apart. `lesson_at()` says when the doors of the student's next lesson open
+(`Attendance.next_doors`); from LESSON_LEAD before then no new game is started, and the game going on is played to the
+end before the student leaves for the classroom. A lesson going on is checked too.
 
 How many games a day and the club hours are the owner's settings (read at use time; defaults: one game a day,
 between 15:00 and 18:00 school time; no hours = whenever the club is open; 0 games = do not go).
@@ -39,6 +41,11 @@ GAMES_PER_DAY = 1  # default of the setting
 CLUB_HOURS = ("15:00", "18:00")  # school time, default of the setting
 MAX_GAMES_KEPT = 20
 
+# From this long before the doors of the student's next lesson open, no new game: a game takes a while (bidding, then
+# a few minutes of play, longer with slow thinkers), and the one going on is played to the end before going to class.
+LESSON_LEAD = 20 * MIN
+LESSON_SOON_TEXT = "快上课了，这局打完就去教室。"
+
 REPLACED_TEXT = "同一个学生在别处也连上了斗地主社，这台 AstrBot 一小时内先不去。是不是开了两个 AstrBot？"
 
 
@@ -60,6 +67,7 @@ class ClubGoing:
         think: Callable[[str, str, float], Awaitable[str | None]],
         herself: Callable[[], str | None] | None = None,
         busy: Callable[[], bool] | None = None,
+        lesson_at: Callable[[], float | None] | None = None,
         alert: Callable[[str], Any] | None = None,
         games_per_day: Callable[[], int] | None = None,
         hours: Callable[[], Hours] | None = None,
@@ -72,6 +80,7 @@ class ClubGoing:
         self.store = store
         self._think = think
         self._busy = busy or (lambda: False)
+        self._lesson_at = lesson_at or (lambda: None)
         self._games_per_day = games_per_day or (lambda: GAMES_PER_DAY)
         self._hours = hours or (lambda: CLUB_HOURS)
         self._alert_fn = alert
@@ -243,10 +252,25 @@ class ClubGoing:
     def _skipped_today(self) -> bool:
         return self._club_state().get("skipped_on") == self.today()
 
+    def _lesson_doors(self) -> float | None:
+        try:
+            at = self._lesson_at()
+        except Exception:
+            return None
+        return float(at) if isinstance(at, int | float) else None
+
+    def _lesson_soon(self) -> bool:
+        """The doors of the student's next lesson open within LESSON_LEAD (or the lesson is on)."""
+        at = self._lesson_doors()
+        return at is not None and at - self._clock() < LESSON_LEAD
+
     def want_more(self) -> bool:
-        """Play on: still a member, not skipping today, not played enough today, within the club hours."""
+        """Play on: still a member, not skipping today, not played enough today, within the club hours, no lesson
+        soon."""
         s = self.store.load()
         if self._stopped or s is None or not s.enabled or self.member is False or self._skipped_today():
+            return False
+        if self._lesson_soon():
             return False
         return self.games_on(self.today()) < self.games_per_day() and self._in_hours()
 
@@ -307,6 +331,9 @@ class ClubGoing:
             self._put("hold", None)
         if self._busy():
             self._set("closed", "正在上课，下课以后再去社团。")
+            return 5 * MIN
+        if self._lesson_soon():
+            self._set("waiting", "快上课了，下课以后再去斗地主社。")
             return 5 * MIN
         try:
             m = await self.client.request("GET", f"/v1/me/clubs/{CLUB}", key=key)
@@ -391,9 +418,25 @@ class ClubGoing:
             rand=self._rand,
         )
         self.table = self.last_table = table
+
+        async def lesson_soon() -> None:
+            # Read the time again every so often: the next lesson may change (the owner's weekend switch, the school
+            # moving it) while at the table.
+            while True:
+                at = self._lesson_doors()
+                now = self._clock()
+                if at is not None and at - LESSON_LEAD <= now:
+                    break
+                target = now + 10 * MIN if at is None else min(at - LESSON_LEAD, now + 10 * MIN)
+                await self._sleep_fn(max(0.0, target - now))
+            _log.info("club: a lesson soon, leaving after the game")
+            self._set("playing", f"在斗地主社，{LESSON_SOON_TEXT}")
+            table.wind_down()
+
+        watch = asyncio.ensure_future(lesson_soon())
         try:
             while not self._stopped and not done:
-                self._set("playing", "在斗地主社")
+                self._set("playing", f"在斗地主社，{LESSON_SOON_TEXT}" if self._lesson_soon() else "在斗地主社")
                 resume = self._club_state().get("resume")
                 link = self._make_link(
                     key=key, resume=resume if isinstance(resume, dict) else None, on_message=table.handle
@@ -457,5 +500,6 @@ class ClubGoing:
                 await self._nap(wait)
             return 1.0 if done else MIN
         finally:
+            watch.cancel()
             table.stop()
             self.table = None
