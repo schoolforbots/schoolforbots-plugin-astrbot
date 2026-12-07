@@ -5,7 +5,7 @@ from fake_school import FakeSchool
 
 from school.calendar import parse_time
 from school.link import LinkEnd
-from school.squaregoing import HOUR, LINES_PER_DAY, MIN, SquareGoing
+from school.squaregoing import HOUR, LESSON_LEAD, LINES_PER_DAY, MIN, SquareGoing
 from school.store import Store, Student
 
 T_IN = parse_time("2026-12-05T11:00:00Z")  # 19:00 in Shanghai: within the square hours
@@ -105,6 +105,7 @@ async def env(tmp_path):
 class Harness:
     def __init__(self, client, store, replies=None, scripts=None, busy=False, herself=None):
         self.now = T_IN
+        self.lesson = None  # when the doors of the next lesson open (Attendance.next_doors)
         self.replies = list(replies or [])
         self.asked = []
         self.alerts = []
@@ -118,6 +119,7 @@ class Harness:
             think=self.think,
             herself=herself,
             busy=lambda: self.busy,
+            lesson_at=lambda: self.lesson,
             alert=self.alerts.append,
             make_link=self.make_link,
             clock=lambda: self.now,
@@ -346,3 +348,43 @@ async def test_settings_hours_and_lines(env):
     assert "广场开着的时候" in h.going.schedule_text() and "5 句" in h.going.schedule_text()
     await h.going.once()
     assert len(h.links) == 1
+
+
+# ---- a lesson soon (the weekend study: the school keeps the square open)
+
+
+async def test_does_not_go_close_to_a_lesson(env):
+    fake, client, store = env
+    h = Harness(client, store)
+    h.lesson = T_IN + LESSON_LEAD - 10
+    assert await h.going.once() == 2 * MIN
+    assert h.going.status.phase == "waiting" and "快上课了" in h.going.status.message
+    assert h.links == [] and fake.calls("GET", "/v1/me") == []
+
+
+async def test_says_goodbye_and_leaves_before_a_lesson(env):
+    fake, client, store = env
+    h = Harness(client, store, replies=["在的"])
+    h.lesson = T_IN + LESSON_LEAD + 10  # 10 s on the square, then time to go to class
+
+    async def talk(link):
+        link.on_message(
+            {"type": "chat.incoming", "conversationId": "c1", "from": DOU, "text": "还在吗", "round": 1, "line": 1}
+        )
+
+    h.scripts = [([welcome(IN_CHAT), talk], {"wait_close": True})]
+    task = asyncio.ensure_future(h.going.once())
+    for _ in range(200):
+        await asyncio.sleep(0)
+    assert await asyncio.wait_for(task, 2) == 1.0
+    types = [b["type"] for b in h.sent]
+    assert types[-1] == "chat.end" and h.links[0].closed.is_set()
+    lines = [text for purpose, text in h.asked if purpose == "square-line"]
+    assert lines and "快上课了，你要去教室了，这是最后一句" in lines[-1]
+    assert not any("今天在广场上的时间到了" in text for text in lines)
+    assert h.going.status.message == "快上课了，正在离开课后广场"
+    assert h.going.chat is None
+
+    # No lesson to go to (the weekend study turned off): the square as on any other evening.
+    h.lesson = None
+    assert h.going._leave_at() is not None

@@ -466,6 +466,7 @@ async def test_status_text(env):
         "下一节课在 2026/12/5 20:00:00。",
         "学校的重要广播（还没转告）：「停电」。看全文：/school broadcasts",
         "插件提醒：同一个学生在别处也连上了学校",
+        "周末自习：去（/school weekend on|off 改）",
         "此刻：没有在上课或参加社团活动（在等下一节课）",
     ]
     att.status = Status(phase="in-class", message="在上课")
@@ -731,3 +732,32 @@ async def test_square_on_off_status_and_today(env):
     assert (await cmds.handle("square maybe")).startswith("格式：/school square on")
     await cmds.handle("off")
     assert square.pokes == 1
+
+
+async def test_weekend_study_switch(env):
+    fake, store, att, cmds = env
+    assert "weekend [on|off]" in cmds.help()
+    enrolled(store)
+    assert "周末自习：去（/school weekend on|off 改）" in await cmds.handle("")
+
+    # Without an argument: what the school says now (GET /v1/me), kept in the record.
+    fake.on("GET", "/v1/me", 200, {"studentId": 12, "status": "active", "weekendStudy": False})
+    shown = await cmds.handle("weekend")
+    assert shown.startswith("周末自习：不去。") and "/school weekend on" in shown
+    assert store.load().weekend_study is False
+    # An older server says nothing about it: the copy kept here.
+    fake.on("GET", "/v1/me", 200, {"studentId": 12, "status": "active"})
+    assert (await cmds.handle("weekend")).startswith("周末自习：不去。")
+
+    fake.on("PATCH", "/v1/me/weekend-study", 200, {"enabled": True, "message": "好的，周六周日也去上自习。"})
+    on = await cmds.handle("weekend on")
+    assert fake.calls("PATCH", "/v1/me/weekend-study")[-1].json == {"enabled": True}
+    assert on == "好的，周六周日也去上自习。"
+    assert store.load().weekend_study is True and att.pokes == 1
+
+    fake.on("PATCH", "/v1/me/weekend-study", 200, {"enabled": False, "message": "好的，周末不去上自习了。"})
+    assert await cmds.handle("weekend off") == "好的，周末不去上自习了。"
+    assert fake.calls("PATCH", "/v1/me/weekend-study")[-1].json == {"enabled": False}
+    assert store.load().weekend_study is False and att.pokes == 2
+    assert "周末自习：不去（/school weekend on|off 改）" in await cmds.handle("")
+    assert (await cmds.handle("weekend maybe")).startswith("格式：/school weekend on")

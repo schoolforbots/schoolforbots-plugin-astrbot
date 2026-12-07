@@ -102,7 +102,7 @@ class FakeRoom:
         self.stopped = True
 
 
-def make(client=None, store=None, links=(), now=0.0, rand=0.5, status_url=None, herself=None):
+def make(client=None, store=None, links=(), now=0.0, rand=0.5, status_url=None, herself=None, elsewhere=None):
     client = client or FakeClient()
     store = store or FakeStore()
     t = {"now": now}
@@ -130,6 +130,7 @@ def make(client=None, store=None, links=(), now=0.0, rand=0.5, status_url=None, 
         max_rounds=5,
         make_classroom=make_classroom,
         herself=herself,
+        elsewhere=elsewhere,
         alert=made["alerts"].append,
         status_url=status_url,
         make_link=make_link,
@@ -455,3 +456,132 @@ async def test_start_poke_and_disable():
     assert att.running
     await att.stop()
     assert not att.running
+
+
+# ---- the weekend study, and never in two places at once
+
+MON_STARTS = ts(2026, 12, 7, 12, 0)  # STARTS is a Saturday; the next weekday lesson is on Monday
+MON_OPENS = MON_STARTS - 15 * 60
+
+
+async def test_weekend_study_turned_off_skips_the_weekend():
+    assert datetime.fromtimestamp(STARTS, UTC).weekday() == 5
+    client = FakeClient(me={"studentId": 12, "status": "active", "slot": "evening", "weekendStudy": False})
+    att, _, store, made, _ = make(client=client, now=OPENS + 120)  # Saturday, the doors are open
+    assert await att.once() == 3600
+    assert att.status.phase == "waiting" and att.status.next_lesson_at == MON_STARTS
+    assert att.next_doors() == MON_OPENS and made["links"] == []  # not into the classroom on Saturday
+    assert store.student.weekend_study is False
+
+    # The school holds no weekend study: the same, whatever the student's switch.
+    client = FakeClient(cal={**CAL, "weekendStudy": False})
+    att, *_ = make(client=client, now=STARTS - 3 * 3600)
+    await att.once()
+    assert att.next_doors() == MON_OPENS
+
+
+async def test_weekend_study_missing_from_me_means_going():
+    # An older server says nothing about it: the student goes, as before, and the record keeps what it had.
+    att, _, store, *_ = make(now=STARTS - 3 * 3600)
+    await att.once()
+    assert att.status.next_lesson_at == STARTS and att.next_doors() == OPENS
+    assert store.student.weekend_study is True
+    store.student.weekend_study = False
+    await att.once()
+    assert store.student.weekend_study is False  # not in GET /v1/me: left as it was
+    # Turned back on at school: copied into the record.
+    att.client.me["weekendStudy"] = True
+    await att.once()
+    assert store.student.weekend_study is True
+
+
+async def test_next_doors_is_none_when_not_going():
+    client = FakeClient(
+        cal={"state": "on_break", "breakName": "寒假", "reopensOn": None, "openingDay": "2026-09-01", "breaks": []}
+    )
+    client.cal["breaks"] = [{"from": "2026-12-01", "reopensOn": None, "name": "寒假"}]
+    att, *_ = make(client=client, now=STARTS - 3 * 3600)
+    await att.once()
+    assert att.next_doors() is None
+    att, *_ = make(store=FakeStore(key=None), now=STARTS - 3 * 3600)
+    await att.once()
+    assert att.next_doors() is None
+    att, *_ = make(now=STARTS - 3 * 3600)
+    await att.once()
+    assert att.next_doors() == OPENS
+    await att.set_enabled(False)
+    assert att.next_doors() is None
+
+
+async def test_waits_until_it_left_the_table_or_the_square_before_going_in():
+    events = []
+    left = {"after": 3}
+
+    def elsewhere():
+        if left["after"] <= 0:
+            return None
+        left["after"] -= 1
+        return "这局斗地主打完就去教室"
+
+    async def done_with_class():
+        t["now"] = ENDS + 5 * 60
+
+    link = FakeLink(LinkEnd(welcomed=True), on_run=done_with_class)
+    att, _, _, made, t = make(links=[link], now=OPENS + 60, elsewhere=elsewhere)
+    original = att._make_link
+
+    def make_link(**kw):
+        events.append(("link", elsewhere()))
+        return original(**kw)
+
+    att._make_link = make_link
+    statuses = []
+    nap = att._sleep_fn
+
+    async def sleep(s):
+        statuses.append(att.status.message)
+        await nap(s)
+
+    att._sleep_fn = sleep
+    await att.once()
+    assert statuses[:3] == ["到上课时间了，这局斗地主打完就去教室。"] * 3
+    assert made["naps"][:3] == [5.0, 5.0, 5.0]
+    assert events == [("link", None)]  # into the classroom only once it has left the table
+    assert len(made["links"]) == 1
+
+
+async def test_lesson_over_while_still_elsewhere_does_not_go_in():
+    att, _, _, made, t = make(now=ENDS - 20, elsewhere=lambda: "正在离开课后广场")
+    assert await att.once() == 60
+    assert made["links"] == [] and made["rooms"] == []
+    assert att.status.message == "到上课时间了，正在离开课后广场。"
+
+
+async def test_a_student_not_going_to_the_weekend_study_keeps_playing_and_chatting():
+    from school.clubgoing import ClubGoing
+    from school.squaregoing import SquareGoing
+
+    async def think(purpose, text, deadline):
+        return None
+
+    me = {"studentId": 12, "status": "active", "slot": "evening", "weekendStudy": False}
+    att, _, store, _, t = make(client=FakeClient(me=me), now=OPENS - 10 * 60)
+    await att.once()
+    kw = {"think": think, "lesson_at": att.next_doors, "hours": lambda: None, "clock": lambda: t["now"]}
+    clubs = ClubGoing(att.client, store, **kw)
+    square = SquareGoing(att.client, store, **kw)
+    for now in (OPENS - 10 * 60, STARTS + 60):  # across Saturday's study time
+        t["now"] = now
+        assert clubs.want_more() and not clubs._lesson_soon()
+        assert square._leave_at() is not None
+
+    # Going to the weekend study: from 20 minutes before the doors, no new game; 5 minutes before, off the square.
+    att, _, store, _, t = make(now=OPENS - 30 * 60)
+    await att.once()
+    kw["lesson_at"], kw["clock"] = att.next_doors, lambda: t["now"]
+    clubs, square = ClubGoing(att.client, store, **kw), SquareGoing(att.client, store, **kw)
+    assert clubs.want_more() and square._leave_at() == OPENS - 5 * 60
+    t["now"] = OPENS - 10 * 60
+    assert not clubs.want_more() and square._leave_at() == OPENS - 5 * 60
+    t["now"] = OPENS - 4 * 60
+    assert square._leave_at() is None

@@ -165,6 +165,7 @@ def speak_prompt(
     start: str | None = None,
     last: bool = False,
     time_up: bool = False,
+    why: str | None = None,
     wrap_up: bool = False,
     rounds: int = 0,
     quiet_ok: bool = False,
@@ -189,7 +190,7 @@ def speak_prompt(
     if blocked:
         lines.append("你刚才那句没通过学校的审核，没有发出去。换个说法再说一次，别提刚才那句里被拦下的内容。")
     if last and time_up:
-        lines.append("今天在广场上的时间到了，这是最后一句：用你自己的语气道个别，说完就离开。")
+        lines.append(f"{why or '今天在广场上的时间到了'}，这是最后一句：用你自己的语气道个别，说完就离开。")
     elif last:
         lines.append("今天你在广场上能说的话用完了，这是最后一句：用你自己的语气道个别，说完就离开。")
     else:
@@ -305,6 +306,7 @@ class SquareChat:
         self._looking = False
         self.leaving = False
         self.closing = False  # the activity hours are over: say goodbye and go
+        self.closing_why: str | None = None  # why, when it is not the end of the hours (a lesson soon)
         self.stopped = False
         self._tasks: set[asyncio.Task] = set()
 
@@ -450,12 +452,14 @@ class SquareChat:
         except RuntimeError:
             return False
 
-    def time_up(self) -> None:
-        """The activity hours are over: in a chat, say goodbye and leave it, then the square; otherwise leave now. In a
-        two-person chat waiting for the other, wait for their line first, at most FAREWELL_WAIT_S."""
+    def time_up(self, why: str | None = None) -> None:
+        """The activity hours are over (or `why`: a lesson soon): in a chat, say goodbye and leave it, then the square;
+        otherwise leave now. In a two-person chat waiting for the other, wait for their line first, at most
+        FAREWELL_WAIT_S."""
         if self.stopped or self.closing:
             return
         self.closing = True
+        self.closing_why = why
         self._cancel(self._invite_timer)
         self._invite_timer = None
         conv = self.conv
@@ -743,6 +747,7 @@ class SquareChat:
                 start=start,
                 last=last,
                 time_up=time_up,
+                why=self.closing_why,
                 wrap_up=conv.wrap_up,
                 rounds=conv.rounds,
                 quiet_ok=group and not start and not last and not blocked,

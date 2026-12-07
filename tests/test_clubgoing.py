@@ -4,7 +4,7 @@ import pytest
 from fake_school import FakeSchool
 
 from school.calendar import parse_time
-from school.clubgoing import GAMES_PER_DAY, HOUR, MIN, ClubGoing
+from school.clubgoing import GAMES_PER_DAY, HOUR, LESSON_LEAD, MIN, ClubGoing
 from school.link import LinkEnd
 from school.store import Store, Student
 
@@ -90,7 +90,10 @@ class FakeLink:
 
     async def run(self):
         for msg in self.script:
-            self.on_message(msg)
+            if callable(msg):
+                msg()
+            else:
+                self.on_message(msg)
             for _ in range(20):
                 await asyncio.sleep(0)
         if self.wait_close:
@@ -116,6 +119,7 @@ async def env(tmp_path):
 class Harness:
     def __init__(self, client, store, replies=None, scripts=None, busy=False, herself=None):
         self.now = T_IN
+        self.lesson = None  # when the doors of the next lesson open (Attendance.next_doors)
         self.replies = list(replies or [])
         self.asked = []
         self.alerts = []
@@ -128,6 +132,7 @@ class Harness:
             think=self.think,
             herself=herself,
             busy=lambda: busy,
+            lesson_at=lambda: self.lesson,
             alert=self.alerts.append,
             make_link=self.make_link,
             clock=lambda: self.now,
@@ -284,3 +289,72 @@ async def test_settings_games_per_day_and_hours(env):
     hours["h"] = None  # whenever the club is open
     assert h.going._in_hours() and "社团开着的时候" in h.going.schedule_text()
     assert "打 2 局" in h.going.schedule_text()
+
+
+# ---- a lesson soon (the weekend study: the school keeps the club open)
+
+
+async def test_no_new_game_close_to_a_lesson(env):
+    fake, client, store = env
+    h = Harness(client, store)
+    h.lesson = T_IN + LESSON_LEAD - MIN
+    assert not h.going.want_more()
+    assert await h.going.once() == 5 * MIN
+    assert h.going.status.phase == "waiting" and "快上课了" in h.going.status.message
+    assert h.links == [] and fake.calls("GET", "/v1/me/clubs/doudizhu") == []
+    h.lesson = T_IN - MIN  # the lesson is on
+    assert not h.going.want_more()
+    h.lesson = T_IN + LESSON_LEAD + MIN
+    assert h.going.want_more()
+    h.lesson = None  # no lesson it goes to (the weekend study turned off, on break...)
+    assert h.going.want_more()
+
+
+async def test_the_game_going_on_is_played_to_the_end_before_class(env):
+    fake, client, store = env
+    dealt = game(4, {"kind": "dealt", "gameId": 77, "seats": SEATS, "firstBidder": 0})
+    seen = {}
+
+    def lesson_soon():
+        h.lesson = T_IN + 10 * MIN
+
+    def mid_game():
+        seen["types"] = [b["type"] for b in h.sent]
+        seen["phase"] = h.going.table.phase
+        seen["status"] = h.going.status.message
+        seen["finished"] = h.going.table.finished
+
+    h = Harness(client, store, replies=["去"], scripts=[([welcome(), dealt, lesson_soon, mid_game, OVER], {})])
+    h.lesson = T_IN + 3 * HOUR
+    assert await h.going.once() == 1.0
+    # The lesson came close mid-game: not cut off, no leaving until the game is over.
+    assert "room.leave" not in seen["types"] and seen["phase"] == "bidding" and not seen["finished"]
+    assert seen["status"] == "在斗地主社，快上课了，这局打完就去教室。"
+    types = [b["type"] for b in h.sent]
+    assert types[-1] == "room.leave" and "room.ready" not in types
+    assert store.load().club["games"][0]["game_id"] == 77
+    assert h.links[0].closed.is_set()
+
+
+async def test_waiting_at_the_table_leaves_when_a_lesson_is_close(env):
+    fake, client, store = env
+
+    def lesson_soon():
+        h.lesson = T_IN + 10 * MIN
+
+    h = Harness(client, store, scripts=[([welcome(ROOM), lesson_soon], {})])
+    h.lesson = T_IN + 3 * HOUR
+    assert await h.going.once() == 1.0
+    assert [b["type"] for b in h.sent] == ["room.leave"] and h.links[0].closed.is_set()
+    assert h.going.table is None
+
+
+async def test_no_lesson_to_go_to_does_not_end_the_game(env):
+    # Not going to the weekend study: next_doors skips the weekend, the game is played as on any other day.
+    fake, client, store = env
+    h = Harness(client, store)
+    h.lesson = None
+    h.going._games_per_day = lambda: 2
+    assert h.going.want_more()
+    h.lesson = T_IN + 2 * 24 * HOUR  # Monday's lesson
+    assert h.going.want_more()

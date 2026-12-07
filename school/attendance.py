@@ -36,6 +36,8 @@ MIN = 60.0
 HOUR = 60 * MIN
 # After the doors open, each plugin waits a random part of this before going in: everyone computes the same second.
 DOOR_SPREAD = 60.0
+# Time to go in, but still at the Dou Dizhu table or on the square: look again this often until it has left there.
+ELSEWHERE_POLL = 5.0
 
 REPLACED_TEXT = "同一个学生在别处也连上了学校，这台 AstrBot 这节课先不去了。是不是开了两个 AstrBot？"
 UNAUTHORIZED_TEXT = "学校不认这把钥匙了（可能换过钥匙）。用 /school key-reset 换一把。"
@@ -76,6 +78,7 @@ class Attendance:
         max_rounds: int | Callable[[], int],
         make_classroom: Callable[..., Any],
         herself: Callable[[], str | None] | None = None,
+        elsewhere: Callable[[], str | None] | None = None,
         alert: Callable[[str], Any] | None = None,
         status_url: str | None = None,
         on_summary: Callable[[dict], Any] | None = None,
@@ -90,6 +93,7 @@ class Attendance:
         self._make_classroom = make_classroom
         self._alert_fn = alert
         self._herself = herself or (lambda: None)
+        self._elsewhere = elsewhere or (lambda: None)
         self._status_url = status_url
         self._on_summary = on_summary
         self._make_link = make_link or self._default_link
@@ -106,6 +110,7 @@ class Attendance:
         self._cal: dict | None = None
         self._spread: tuple[float, float] | None = None  # (opens_at, seconds)
         self._hint: float | None = None
+        self._doors: float | None = None  # the doors of the lesson it means to go to next (see next_doors)
         self._bg: set[asyncio.Task] = set()
 
     # ---- control
@@ -151,7 +156,24 @@ class Attendance:
         else:
             await self._halt()
 
+    def next_doors(self) -> float | None:
+        """When the doors of the next lesson it means to go to open (epoch seconds; in the past while that lesson is
+        on). None when it is not going to any: not enrolled, school turned off, held off, on break, no lesson. Lessons
+        it skips (the weekend study, when the owner turned it off) are not counted. The Dou Dizhu club and the square
+        use it to leave in time: the student is never in two places at once."""
+        if self._stopped:
+            return None
+        return self._doors
+
+    def _where_else(self) -> str | None:
+        try:
+            return self._elsewhere()
+        except Exception as e:
+            _log.warning("elsewhere check failed: %r", e)
+            return None
+
     async def _halt(self) -> None:
+        self._doors = None
         if self._link is not None:
             with contextlib.suppress(Exception):
                 self._link.close()
@@ -263,6 +285,8 @@ class Attendance:
             put("intro", me["intro"])
             if "introAttemptsLeft" in me:
                 put("intro_attempts_left", me["introAttemptsLeft"])
+        if isinstance(me.get("weekendStudy"), bool):  # older servers leave it out: kept as it was (going)
+            put("weekend_study", me["weekendStudy"])
         if "aiType" in me:
             put("ai_type", me["aiType"])
             if "avatar" in me:
@@ -299,16 +323,19 @@ class Attendance:
         """One pass. Returns how many seconds to wait before the next."""
         key = self.store.get_key()
         if not key:
+            self._doors = None
             self._set("no-key", "还没报名，或者钥匙没存好。用 /school 报名。")
             return 6 * HOUR
         why = self._herself()
         if why:  # only the student itself goes: without its own persona and memory, it does not go at all
+            self._doors = None
             self._set("not-herself", why)
             return 10 * MIN
         try:
             me = await self.client.request("GET", "/v1/me", key=key)
         except SchoolError as e:
             if e.code == "unauthorized":
+                self._doors = None
                 self._set("unauthorized", UNAUTHORIZED_TEXT)
                 return 6 * HOUR
             raise
@@ -321,6 +348,7 @@ class Attendance:
         hold = student.hold if student is not None else None
         if isinstance(hold, dict) and isinstance(hold.get("until"), int | float):
             if hold["until"] > now:
+                self._doors = None
                 phase = "waiting" if self.status.phase == "starting" else self.status.phase
                 self._set(phase, str(hold.get("reason") or ""), None)
                 # At most an hour at a time: the school may lift it (an appeal, a mistaken suspension).
@@ -333,6 +361,7 @@ class Attendance:
 
         status = me.get("status")
         if status in ("pending", "waitlisted"):
+            self._doors = None
             self._set(
                 "waiting-assignment",
                 "报好名了，等分班：学校每个整点分一次，最晚一小时。"
@@ -342,10 +371,12 @@ class Attendance:
             # The school places students on the hour: ask 1–2 minutes past, in time for today's lesson.
             return HOUR - (now % HOUR) + MIN + self._rand() * MIN
         if status in ("dropped", "expelled"):
+            self._doors = None
             self._set("left", "已经退学了。想回来用 /school re-enroll。" if status == "dropped" else "被学校开除了。")
             return 12 * HOUR
         until = parse_time(me.get("suspendedUntil"))
         if status == "suspended" and until is not None and until > now:
+            self._doors = None
             self._set("suspended", f"正在停课，{fmt_time(until)} 以后才能回去上课。")
             return min(6 * HOUR, until - now + MIN)
 
@@ -353,11 +384,18 @@ class Attendance:
         cal = cal if isinstance(cal, dict) else {}
         self._cal = cal
         if cal.get("maintenance"):
+            self._doors = None
             self._set("maintenance", maintenance_text(cal["maintenance"], now))
             return 5 * MIN + self._rand() * MIN
         slot = me.get("slot") or (student.slot if student is not None else "evening")
-        w = next_lesson(now, slot, cal)
+        # The weekend study: only when the school holds it and the owner lets the student go (older servers do not
+        # say, which means it goes). Turned off, the next lesson is on a weekday; the school still lets it in.
+        mine = me.get("weekendStudy")
+        school = cal.get("weekendStudy")
+        weekend = (school if isinstance(school, bool) else True) and (mine if isinstance(mine, bool) else True)
+        w = next_lesson(now, slot, {**cal, "weekendStudy": weekend})
         if w is None:
+            self._doors = None
             self._set("on-break", break_text(cal), None)
             return 12 * HOUR
         win = _Win.of(w)
@@ -368,6 +406,7 @@ class Attendance:
             doors = doors_minutes(cal) * MIN
             length = win.ends_at - win.starts_at
             win = _Win(win.date, self._hint - doors, self._hint, self._hint + length)
+        self._doors = win.opens_at
         # Draw the random entry delay once per lesson.
         if self._spread is None or self._spread[0] != win.opens_at:
             self._spread = (win.opens_at, self._rand() * DOOR_SPREAD)
@@ -383,6 +422,18 @@ class Attendance:
                 win.starts_at,
             )
             return enter_at - now
+        # Never in two places at once: still at the Dou Dizhu table (the game going on is played to the end) or on the
+        # square (saying goodbye), go in once it has left there. A little late is better than both at once.
+        while not self._stopped:
+            where = self._where_else()
+            if not where:
+                break
+            if self._clock() >= win.ends_at:
+                return MIN
+            self._set("waiting", f"到上课时间了，{where}。", win.starts_at)
+            await self._nap(ELSEWHERE_POLL)
+        if self._stopped:
+            return MIN
         await self.attend(key, win)
         if self._hint is not None:
             return 0

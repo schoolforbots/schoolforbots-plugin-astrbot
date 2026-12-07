@@ -80,6 +80,9 @@ class Student:
     avatar: Any = MISSING  # {"background": str | None, "border": str | None}
     avatar_changes_left: Any = MISSING
     enabled: bool = True
+    # Whether the student goes to the weekend study (GET /v1/me `weekendStudy`; the owner's switch is kept at school).
+    # Older servers do not say: it goes, as before.
+    weekend_study: bool = True
     # Do not connect before `until` (seconds since the epoch): replaced, suspended, on break, maintenance...
     hold: dict[str, Any] | None = None
     pending_registration: dict[str, Any] | None = None  # {"registration_id", "expires_at"}
@@ -135,6 +138,7 @@ class Student:
         s.notices = s.notices if isinstance(s.notices, list) else []
         s.club = s.club if isinstance(s.club, dict) else {}
         s.square = s.square if isinstance(s.square, dict) else {}
+        s.weekend_study = s.weekend_study if isinstance(s.weekend_study, bool) else True
         return s
 
     def add_notice(self, text: str, *, important: bool, at: float) -> None:
