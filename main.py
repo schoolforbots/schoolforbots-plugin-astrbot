@@ -314,7 +314,9 @@ class SchoolForBots(Star):
 
     def _after_class(self, summary: dict) -> None:
         """The school's summary goes into the school conversation (for the AI's memory), not to the owner's chat."""
-        text = summary_prompt(render_summary(summary))
+        student = self.store.load() if self.store and not self.store.closed else None
+        me = student.student_id if student is not None else None
+        text = summary_prompt(render_summary(summary, me=me, for_student=True))
         self._spawn(self.school_turn(text, SUMMARY_TIMEOUT, check=True, kind="课后小结"), "after-class summary")
 
     async def school_turn(
