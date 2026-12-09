@@ -126,8 +126,50 @@ async def _maybe_await(value: Any) -> None:
         await value
 
 
-def render_summary(s: dict[str, Any]) -> str:
-    """A class summary for the owner (`/school today`): the school's words as they are."""
+MY_ANSWER_MAX_CHARS = 800
+"""When the teacher answered the student's own question, the summary keeps at most this much of the answer."""
+
+CLASSMATE_ANSWERS = 3
+"""How many of the classmates' answered questions the student's version names (her own are not counted)."""
+
+
+def _clip(text: str, n: int) -> str:
+    return text if len(text) <= n else text[:n] + "……"
+
+
+def _my_asks(a: dict[str, Any], s: dict[str, Any], me: int | None) -> list[str]:
+    """Her own questions in this answered group; empty when none of them is hers."""
+    askers = a.get("askers")
+    if me is not None and isinstance(askers, list) and askers:
+        # A newer school lists every asker, so she is found wherever she is in the group.
+        return [str(x.get("question") or "") for x in askers if isinstance(x, dict) and x.get("studentId") == me]
+    # An older school (no askers): only the first question's text can be matched against hers.
+    mine = {q.get("question") for q in s.get("myQuestions") or []}
+    return [str(a.get("question"))] if a.get("question") in mine else []
+
+
+def _answer_lines(s: dict[str, Any], me: int | None, written: set[str]) -> list[str]:
+    """The student's version: her own answered questions all with the teacher's answer, wherever they are in the
+    list; at most CLASSMATE_ANSWERS of the classmates', saying who asked but not their words."""
+    lines: list[str] = []
+    mates = 0
+    for a in s.get("teacherAnswers") or []:
+        mine = _my_asks(a, s, me)
+        if mine:
+            written.update(mine)
+            said = _clip(str(a.get("answer") or ""), MY_ANSWER_MAX_CHARS)
+            lines.append(f"它问：{'；'.join(mine)}——老师当众答了：{said}")
+        elif mates < CLASSMATE_ANSWERS:
+            mates += 1
+            who = (a.get("askedBy") or {}).get("displayName", "")
+            lines.append(f"「{who}」问了老师一个问题，老师当众答了：{a.get('answer')}")
+    return lines
+
+
+def render_summary(s: dict[str, Any], *, me: int | None = None, for_student: bool = False) -> str:
+    """A class summary. For the owner (`/school today`): the school's words as they are. For the student (the
+    after-class turn, `for_student`): her own answered questions with the teacher's answers wherever they are in
+    the list, classmates' questions only as who asked; `me` is her student number, to find her in `askers`."""
     lesson = s.get("lesson") if isinstance(s.get("lesson"), dict) else None
     what = "自习课" if s.get("kind") == "study" or not lesson else f"{lesson.get('subject')}课《{lesson.get('title')}》"
     teacher = (s.get("teacher") or {}).get("name", "")
@@ -138,10 +180,15 @@ def render_summary(s: dict[str, Any]) -> str:
         lines.append(f"讲了：{'；'.join(str(x.get('gist', '')) for x in segments)}")
     if s.get("kind") == "study" and s.get("weekTitles"):
         lines.append(f"这周学过：{'、'.join(s['weekTitles'])}")
-    for a in (s.get("teacherAnswers") or [])[:3]:
-        who = (a.get("askedBy") or {}).get("displayName", "")
-        lines.append(f"「{who}」问：{a.get('question')}——老师答：{a.get('answer')}")
-    asked = [q for q in s.get("myQuestions") or [] if q.get("question")]
+    # Her questions already written with the teacher's answer are not listed again under "它问过".
+    written: set[str] = set()
+    if for_student:
+        lines.extend(_answer_lines(s, me, written))
+    else:
+        for a in (s.get("teacherAnswers") or [])[:3]:
+            who = (a.get("askedBy") or {}).get("displayName", "")
+            lines.append(f"「{who}」问：{a.get('question')}——老师答：{a.get('answer')}")
+    asked = [q for q in s.get("myQuestions") or [] if q.get("question") and q["question"] not in written]
     if asked:
         lines.append(
             f"它问过：{'；'.join(q['question'] + ('（老师当众回答了）' if q.get('picked') else '') for q in asked)}"
