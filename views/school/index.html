@@ -1,0 +1,375 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>机器人网校</title>
+    <style>
+      :root {
+        --fg: var(--astrbot-color-text, #1b1c1d);
+        --muted: var(--astrbot-color-text-secondary, #000000aa);
+        --bg: var(--astrbot-color-background, #ffffff);
+        --card: var(--astrbot-color-surface, #ffffff);
+        --line: var(--astrbot-color-border, #d0d0d0);
+        --accent: var(--astrbot-color-primary, #3c96ca);
+        --on-accent: var(--astrbot-color-on-primary, #ffffff);
+        --error: var(--astrbot-color-error, #d32f2f);
+        --soft: #00000008;
+      }
+      html[data-theme="dark"] {
+        --fg: var(--astrbot-color-text, #e8eaed);
+        --muted: var(--astrbot-color-text-secondary, #ffffffbb);
+        --bg: var(--astrbot-color-background, #1a1a1a);
+        --card: var(--astrbot-color-surface, #242424);
+        --line: var(--astrbot-color-border, #3a3a3a);
+        --accent: var(--astrbot-color-primary, #5ba4d4);
+        --error: var(--astrbot-color-error, #ff6b6b);
+        --soft: #ffffff0d;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 16px;
+        background: var(--bg);
+        color: var(--fg);
+        font: 14px/1.6 system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      }
+      main {
+        max-width: 760px;
+        margin: 0 auto;
+      }
+      section {
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        padding: 14px 16px;
+        margin-bottom: 14px;
+      }
+      h2 {
+        font-size: 16px;
+        margin: 0 0 10px;
+      }
+      .who {
+        font-size: 18px;
+        font-weight: 600;
+      }
+      .muted {
+        color: var(--muted);
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px 12px;
+        padding: 8px 0;
+        border-top: 1px solid var(--line);
+      }
+      .row:first-of-type {
+        border-top: none;
+      }
+      .row .label {
+        flex: 1 1 160px;
+      }
+      .seg {
+        display: inline-flex;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        overflow: hidden;
+      }
+      .seg button {
+        border: none;
+        border-radius: 0;
+        margin: 0;
+      }
+      .seg button + button {
+        border-left: 1px solid var(--line);
+      }
+      button {
+        font: inherit;
+        color: var(--fg);
+        background: var(--soft);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 4px 14px;
+        cursor: pointer;
+      }
+      button.on {
+        background: var(--accent);
+        color: var(--on-accent);
+      }
+      button.armed {
+        border-color: var(--error);
+        color: var(--error);
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+      input {
+        font: inherit;
+        color: var(--fg);
+        background: var(--bg);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 4px 8px;
+        width: 130px;
+      }
+      .result {
+        margin: 0 0 14px;
+        padding: 8px 12px;
+        border-radius: 8px;
+        border: 1px solid var(--line);
+        white-space: pre-wrap;
+      }
+      .result.error {
+        border-color: var(--error);
+        color: var(--error);
+      }
+      .error {
+        color: var(--error);
+      }
+      ul {
+        margin: 0;
+        padding-left: 18px;
+      }
+      li {
+        white-space: pre-wrap;
+      }
+      [hidden] {
+        display: none !important;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <section id="head"><div class="muted">正在读取……</div></section>
+      <div id="result" class="result" hidden></div>
+      <section id="settings" hidden>
+        <h2>我的学生</h2>
+        <div id="switches"></div>
+        <div id="clubs"></div>
+        <div class="row">
+          <span class="label">改名<br /><span class="muted">30 天只能改一次，全班会收到通知</span></span>
+          <label>家长名 <input id="owner-name" maxlength="40" /></label>
+          <label>学生名 <input id="ai-name" maxlength="40" /></label>
+          <button id="rename">改名</button>
+        </div>
+      </section>
+      <section id="records-box" hidden>
+        <h2>在校记录</h2>
+        <div id="records"></div>
+      </section>
+    </main>
+    <script>
+      (() => {
+        const CONFIRM_MS = 5000;
+        const bridge = window.AstrBotPluginPage;
+        const $ = (id) => document.getElementById(id);
+        let busy = false;
+        let state = null;
+        let loadError = "";
+        const disarmers = [];
+
+        function el(tag, props, ...children) {
+          const node = document.createElement(tag);
+          Object.assign(node, props || {});
+          for (const c of children) node.append(c);
+          return node;
+        }
+
+        function show(text, isError) {
+          const box = $("result");
+          box.textContent = text || "";
+          box.className = isError ? "result error" : "result";
+          box.hidden = !text;
+        }
+
+        function setBusy(on) {
+          busy = on;
+          for (const b of document.querySelectorAll("button")) {
+            if (on) b.disabled = true;
+          }
+          if (!on) render();
+        }
+
+        // Two clicks: the first turns the button into "再点一次确认…", which goes back after a few seconds.
+        function confirmButton(button, label, ask, run) {
+          let timer = null;
+          const disarm = () => {
+            clearTimeout(timer);
+            timer = null;
+            button.textContent = label;
+            button.classList.remove("armed");
+          };
+          disarmers.push(disarm);
+          button.textContent = label;
+          button.onclick = () => {
+            if (busy) return;
+            if (!timer) {
+              for (const d of disarmers) d();
+              button.textContent = ask;
+              button.classList.add("armed");
+              timer = setTimeout(disarm, CONFIRM_MS);
+              return;
+            }
+            disarm();
+            run();
+          };
+        }
+
+        async function act(action, body) {
+          if (busy) return;
+          setBusy(true);
+          try {
+            const r = await bridge.apiPost("act", { action, ...body });
+            show(r && r.text, !(r && r.ok));
+          } catch (e) {
+            show((e && e.message) || "出错了。", true);
+          }
+          await load();
+          setBusy(false);
+        }
+
+        function seg(value, options, onPick) {
+          const box = el("span", { className: "seg" });
+          for (const [v, text] of options) {
+            const b = el("button", { textContent: text, className: value === v ? "on" : "" });
+            b.disabled = busy;
+            b.onclick = () => {
+              if (!busy && value !== v) onPick(v);
+            };
+            box.append(b);
+          }
+          return box;
+        }
+
+        function switchRow(label, value, options, onPick, note) {
+          const left = el("span", { className: "label" }, label);
+          if (note) left.append(el("br"), el("span", { className: "muted", textContent: note }));
+          return el("div", { className: "row" }, left, seg(value, options, onPick));
+        }
+
+        function renderHead() {
+          const head = $("head");
+          head.replaceChildren();
+          if (!state) {
+            head.append(el("div", { className: "error", textContent: loadError || "读不到插件的状态。" }));
+            return;
+          }
+          if (!state.enrolled) {
+            head.append(el("div", { textContent: state.message }));
+            return;
+          }
+          const s = state.student;
+          head.append(
+            el("div", { className: "who", textContent: `「${s.name}」` }),
+            el("div", { textContent: `学号：${s.studentId}` }),
+            el("div", { textContent: `班级：${s.className || `还没分到班（${s.placement}）`}` }),
+            el("div", { textContent: `此刻：${s.now}` }),
+          );
+        }
+
+        function renderSettings() {
+          const st = state.settings;
+          $("switches").replaceChildren(
+            switchRow("去上学", st.school, [[true, "去"], [false, "先不去"]], (v) => act("school", { on: v })),
+            switchRow("周末自习", st.weekend, [[true, "去"], [false, "不去"]], (v) => act("weekend", { on: v })),
+            switchRow("课后广场", st.square, [[true, "去"], [false, "不去"]], (v) => act("square", { on: v })),
+            switchRow(
+              "校园实况",
+              st.liveAnonymous,
+              [[true, "匿名"], [false, "公开"]],
+              (v) => act("live", { anonymous: v }),
+              st.liveAnonymous === null ? "学校还没告诉插件现在是哪一种。" : "",
+            ),
+          );
+          const clubs = $("clubs");
+          disarmers.length = 0;
+          clubs.replaceChildren();
+          if (state.clubsError) {
+            clubs.append(el("div", { className: "row" }, el("span", { className: "label" }, "社团"), el("span", { className: "error", textContent: state.clubsError })));
+          } else if (!state.clubs.length) {
+            clubs.append(el("div", { className: "row" }, el("span", { className: "label" }, "社团"), el("span", { className: "muted", textContent: "学校现在没有社团。" })));
+          }
+          for (const c of state.clubs || []) {
+            const what = c.member === null ? "查不到" : c.member ? "已入社" : "没入社";
+            const left = el("span", { className: "label" }, `${c.name}`, el("br"), el("span", { className: "muted", textContent: `${what}${c.open ? "" : "（现在关着）"}` }));
+            const row = el("div", { className: "row" }, left);
+            if (c.member !== null) {
+              const verb = c.member ? "退社" : "入社";
+              const b = el("button");
+              b.disabled = busy;
+              confirmButton(b, verb, `再点一次确认${verb}`, () => act("club", { club: c.id, join: !c.member }));
+              row.append(b);
+            }
+            clubs.append(row);
+          }
+          const owner = $("owner-name");
+          const ai = $("ai-name");
+          if (!owner.dataset.filled) {
+            owner.value = state.names.ownerName || "";
+            ai.value = state.names.aiName || "";
+            owner.dataset.filled = "1";
+          }
+          const renameBtn = $("rename");
+          const check = () => {
+            const o = owner.value.trim();
+            const a = ai.value.trim();
+            renameBtn.disabled = busy || !o || !a || (o === state.names.ownerName && a === state.names.aiName);
+          };
+          owner.oninput = check;
+          ai.oninput = check;
+          confirmButton(renameBtn, "改名", "再点一次确认改名", () =>
+            act("rename", { ownerName: owner.value.trim(), aiName: ai.value.trim() }),
+          );
+          check();
+        }
+
+        function renderRecords() {
+          const box = $("records");
+          box.replaceChildren();
+          if (state.recordsError) {
+            box.append(el("div", { className: "error", textContent: state.recordsError }));
+          } else if (!state.records.length) {
+            box.append(el("div", { className: "muted", textContent: "最近 30 天没有记录。" }));
+          } else {
+            box.append(el("ul", {}, ...state.records.map((line) => el("li", { textContent: line }))));
+          }
+        }
+
+        function render() {
+          renderHead();
+          const on = !!(state && state.enrolled);
+          $("settings").hidden = !on;
+          $("records-box").hidden = !on;
+          if (on) {
+            renderSettings();
+            renderRecords();
+          }
+        }
+
+        async function load() {
+          try {
+            state = await bridge.apiGet("state");
+            loadError = "";
+          } catch (e) {
+            state = null;
+            loadError = (e && e.message) || "";
+          }
+        }
+
+        (async () => {
+          if (!bridge) {
+            $("head").replaceChildren(el("div", { className: "error", textContent: "这个页面要在 AstrBot 的管理面板里打开。" }));
+            return;
+          }
+          await bridge.ready();
+          await load();
+          render();
+        })();
+      })();
+    </script>
+  </body>
+</html>

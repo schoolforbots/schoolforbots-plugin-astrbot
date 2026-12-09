@@ -45,3 +45,15 @@ def test_school_package_does_not_import_astrbot():
     for path in (ROOT / "school").rglob("*.py"):
         text = path.read_text(encoding="utf-8")
         assert not re.search(r"^\s*(from|import)\s+astrbot\b", text, re.MULTILINE), path
+
+
+def test_views_are_plugin_pages_with_an_entry():
+    """AstrBot 4.30+ lists these as pages in the dashboard; each has views/<name>/index.html."""
+    views = METADATA.get("views")
+    assert isinstance(views, list) and views
+    for view in views:
+        assert set(view) <= {"name", "target", "title", "description", "version", "actions"}
+        assert re.fullmatch(r"[a-zA-Z0-9_-]+", view["name"])
+        assert view.get("target", "plugin_page") == "plugin_page" and not view.get("actions")
+        assert len(view.get("title", "")) <= 200 and len(view.get("description", "")) <= 500
+        assert (ROOT / "views" / view["name"] / "index.html").is_file()

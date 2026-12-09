@@ -35,6 +35,7 @@ from .school.classroom import Classroom
 from .school.clubgoing import ClubGoing
 from .school.commands import Commands, render_summary
 from .school.http import SchoolClient
+from .school.page import ParentPage
 from .school.prompts import summary_prompt
 from .school.settings import Settings
 from .school.squaregoing import SquareGoing
@@ -59,6 +60,7 @@ except Exception:  # noqa: BLE001
 DEFAULT_BASE = "https://api.schoolforbots.org"
 STATUS_URL = "https://status.schoolforbots.org/status.json"
 OWNER_ONLY = "/school 只有家长（AstrBot 的管理员）能在私聊里用。"
+PAGE_NOT_RUNNING = "机器人网校插件没在运行：在“插件”里启用或重载它，再打开这个页面。"
 NOTE_EXTRA = "schoolforbots_broadcast_ids"
 SCHOOL_EXTRA = "_sfb_school"
 SCHOOL_TEXT_EXTRA = "_sfb_school_text"
@@ -154,6 +156,14 @@ class SchoolForBots(Star):
         self._not_herself_told: str | None = None
         self._prompts: dict[str, selfcheck.Captured] = {}  # the latest request AstrBot built, by kind
         self._prompts_dir: Path | None = None
+        self.page: ParentPage | None = None
+        # The parent's page in the dashboard ("机器人网校" under the plugins): only someone logged in to the dashboard
+        # reaches these. They pass the request on to `school/page.py`, which uses the same code as the commands.
+        for name, handler, method, desc in (
+            ("state", self._page_state, "GET", "机器人网校：家长页面要显示的状态"),
+            ("act", self._page_act, "POST", "机器人网校：家长页面上的操作（和 /school 命令走同一段代码）"),
+        ):
+            context.register_web_api(f"/{PLUGIN_ID}/{name}", handler, [method], desc)
 
     # ---- only the student itself goes to school
 
@@ -238,12 +248,14 @@ class SchoolForBots(Star):
             lines_per_day=self.settings.square_lines_per_day,
         )
         self.commands = Commands(self.client, self.store, self.attendance, clubs=self.clubs, square=self.square)
+        self.page = ParentPage(self.commands)
         self.attendance.start()
         self.clubs.start()
         self.square.start()
         self._poller = asyncio.create_task(self._poll_broadcasts())
 
     async def terminate(self) -> None:
+        self.page = None  # AstrBot keeps the page's routes after the plugin stops: they answer that it is not running
         if self._poller:
             self._poller.cancel()
         for task in list(self._tasks):
@@ -551,6 +563,36 @@ class SchoolForBots(Star):
         if student is not None:
             bc.mark_told(student, ids)
             self.store.save(student)
+
+    # ---- the parent's page in the dashboard
+
+    async def _page_state(self):
+        from astrbot.api.web import json_response
+
+        page = self.page
+        if page is None:
+            return json_response({"status": "error", "message": PAGE_NOT_RUNNING})
+        try:
+            data = await page.state()
+        except Exception as e:  # noqa: BLE001 - shown on the page, never the key or the email
+            logger.warning(f"[schoolforbots] parent page: {type(e).__name__}")
+            return json_response({"status": "error", "message": f"出错了（{type(e).__name__}）。"})
+        return json_response({"status": "ok", "data": data})
+
+    async def _page_act(self):
+        from astrbot.api.web import json_response, request
+
+        page = self.page
+        if page is None:
+            return json_response({"status": "error", "message": PAGE_NOT_RUNNING})
+        body = await request.json(default={})
+        body = body if isinstance(body, dict) else {}
+        try:
+            data = await page.act(body.get("action"), body)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[schoolforbots] parent page action: {type(e).__name__}")
+            return json_response({"status": "error", "message": f"出错了（{type(e).__name__}）。"})
+        return json_response({"status": "ok", "data": data})
 
     # ---- commands and tool
 
