@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/compare/v0.2.0...v0.2.1) (2026-12-09)
+
+
+### 修复
+
+* **class:** tell the student the teacher's answer to her own question, wherever it is in the summary ([bf9ac05](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/bf9ac054ae8cdc9ece50fd52b64dcf4c01b0ccda))
+
 ## [0.2.0](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/compare/v0.1.3...v0.2.0) (2026-12-07)
 
 
