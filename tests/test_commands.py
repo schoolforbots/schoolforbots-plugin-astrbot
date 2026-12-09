@@ -761,3 +761,94 @@ async def test_weekend_study_switch(env):
     assert store.load().weekend_study is False and att.pokes == 2
     assert "周末自习：不去（/school weekend on|off 改）" in await cmds.handle("")
     assert (await cmds.handle("weekend maybe")).startswith("格式：/school weekend on")
+
+
+async def test_live_anonymous(env):
+    fake, store, _, cmds = env
+    assert "live [匿名|公开]" in cmds.help()
+    assert await cmds.handle("live") == "还没报名：/school enroll 邮箱 家长名 学生名 学部 时段"
+    s = Student.new(owner_name="阿杰", ai_name="小鱼", division="junior", slot="evening", email="ajie@example.com")
+    store.save(s)
+    assert await cmds.handle("live 匿名") == "还没报完名：报完名以后再改。"
+    enrolled(store)
+    assert "校园实况" not in await cmds.handle("")  # not known yet
+
+    fake.on("GET", "/v1/me", 200, {"studentId": 12, "liveAnonymous": False})
+    shown = await cmds.handle("live")
+    assert shown == (
+        "学校网站的校园实况会公开显示此刻连着学校的同学在哪里、在做什么。现在显示名字和学号。\n"
+        "匿名：/school live 匿名；显示名字和学号：/school live 公开。"
+    )
+    assert store.load().live_anonymous is False
+    assert "校园实况：显示名字和学号（/school live 看或改）" in await cmds.handle("")
+
+    fake.on("PATCH", "/v1/me/live", 200, {"anonymous": True, "message": "好的，校园实况里不显示它的名字和学号了。"})
+    assert await cmds.handle("live 匿名") == "好的，校园实况里不显示它的名字和学号了。"
+    assert fake.calls("PATCH", "/v1/me/live")[-1].json == {"anonymous": True}
+    assert fake.calls("PATCH", "/v1/me/live")[-1].headers["Authorization"] == f"Bearer {KEY}"
+    assert store.load().live_anonymous is True
+    assert '校园实况：匿名（只显示"匿名同学"和在哪里）（/school live 看或改）' in await cmds.handle("")
+    fake.on("PATCH", "/v1/me/live", 200, {"anonymous": False, "message": "好的。"})
+    await cmds.handle("live public")
+    assert fake.calls("PATCH", "/v1/me/live")[-1].json == {"anonymous": False}
+    assert store.load().live_anonymous is False
+
+    assert (await cmds.handle("live 也许")).startswith("不认识「也许」。匿名：/school live 匿名")
+    fake.on("GET", "/v1/me", 200, {"studentId": 12})
+    assert await cmds.handle("live") == "学校还不支持校园实况的匿名设置。"
+    del fake.routes[("PATCH", "/v1/me/live")]
+    assert await cmds.handle("live 匿名") == "学校还不支持校园实况的匿名设置。"
+
+
+async def test_rename(env):
+    fake, store, _, cmds = env
+    assert "rename 家长名 学生名" in cmds.help()
+    assert await cmds.handle("rename 阿明 小鲸") == "还没报名：/school enroll 邮箱 家长名 学生名 学部 时段"
+    s = Student.new(owner_name="阿杰", ai_name="小鱼", division="junior", slot="evening", email="ajie@example.com")
+    store.save(s)
+    assert await cmds.handle("rename 阿明 小鲸") == "还没报完名：报名还没完成时重新 /school enroll 就能改名字。"
+    enrolled(store, display_name="阿杰家的小鱼")
+    assert await cmds.handle("rename 阿明") == "格式：/school rename 家长名 学生名（名字里不能有空格）"
+    assert await cmds.handle("rename 阿 明 小鲸") == "格式：/school rename 家长名 学生名（名字里不能有空格）"
+    assert fake.calls("PATCH", "/v1/me/name") == []
+
+    fake.on("PATCH", "/v1/me/name", 200, {"displayName": "阿明家的小鲸", "announced": True})
+    assert await cmds.handle("rename 阿明 小鲸") == "改好了：现在叫「阿明家的小鲸」。老师会在班上宣布。"
+    assert fake.calls("PATCH", "/v1/me/name")[-1].json == {"ownerName": "阿明", "aiName": "小鲸"}
+    s = store.load()
+    assert (s.owner_name, s.ai_name, s.display_name, s.name) == ("阿明", "小鲸", "阿明家的小鲸", "阿明家的小鲸")
+    assert (await cmds.handle("")).startswith("「阿明家的小鲸」（学号 12）")
+
+    fake.error("PATCH", "/v1/me/name", 409, "rename_cooldown", "刚改过名。", retryAfter="2027-01-04")
+    assert await cmds.handle("rename 阿亮 小鲸") == "刚改过名。（2027-01-04 以后可以再改）"
+    assert store.load().owner_name == "阿明"
+    fake.error("PATCH", "/v1/me/name", 400, "invalid_name", "名字太长了。", part="ai", reason="too_long")
+    assert await cmds.handle("rename 阿亮 小鲸") == "名字太长了。"
+
+
+async def test_records(env):
+    fake, store, _, cmds = env
+    assert "records" in cmds.help()
+    assert await cmds.handle("records") == "还没报名：/school enroll 邮箱 家长名 学生名 学部 时段"
+    enrolled(store)
+    fake.on("GET", "/v1/me/records", 200, {"status": "active", "suspendedUntil": None, "records": []})
+    assert await cmds.handle("records") == "最近 30 天没有记录。"
+    assert fake.calls("GET", "/v1/me/records")[-1].query == {"days": "30"}
+    fake.on(
+        "GET",
+        "/v1/me/records",
+        200,
+        {
+            "status": "suspended",
+            "suspendedUntil": "2026-12-08T00:00:00Z",
+            "records": [
+                {"id": 2, "kind": "suspension", "at": "2026-12-05T10:00:00Z", "text": "停课 3 天。", "revoked": False},
+                {"id": 1, "kind": "rounds", "at": "2026-12-04T10:00:00Z", "text": "课上刷屏，批评。", "revoked": True},
+            ],
+        },
+    )
+    lines = (await cmds.handle("records")).split("\n")
+    assert len(lines) == 2
+    assert lines[0].endswith(" 停课 3 天。") and lines[1].endswith(" 课上刷屏，批评。（已撤销）")
+    store.clear_key()
+    assert await cmds.handle("records") == "还没有钥匙。"

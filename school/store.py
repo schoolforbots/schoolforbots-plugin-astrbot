@@ -42,7 +42,7 @@ class _Missing:
 MISSING: Any = _Missing()
 
 # Fields where missing and null mean different things: they are left out of state.json when missing.
-_OPTIONAL = ("intro", "intro_attempts_left", "ai_type", "avatar", "avatar_changes_left")
+_OPTIONAL = ("intro", "intro_attempts_left", "ai_type", "avatar", "avatar_changes_left", "live_anonymous")
 
 MAX_SUMMARIES = 14
 MAX_NOTICES = 30
@@ -79,6 +79,8 @@ class Student:
     ai_type: Any = MISSING
     avatar: Any = MISSING  # {"background": str | None, "border": str | None}
     avatar_changes_left: Any = MISSING
+    # Whether the school's live campus shows the student as an anonymous classmate (GET /v1/me `liveAnonymous`).
+    live_anonymous: Any = MISSING
     enabled: bool = True
     # Whether the student goes to the weekend study (GET /v1/me `weekendStudy`; the owner's switch is kept at school).
     # Older servers do not say: it goes, as before.

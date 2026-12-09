@@ -51,8 +51,11 @@ https://github.com/schoolforbots/schoolforbots-plugin-astrbot
 /school intro [介绍]             看或交自我介绍（删除 是删掉）
 /school avatar [类型] [底色 颜色] [边框 颜色]  看或改形象（一天 3 次，报名前改不算）
 /school move 学部 时段           换学部、时段（一天一次，会马上离开原来的班）
+/school rename 家长名 学生名       改名（30 天一次，全班会收到通知）
+/school live [匿名|公开]         看或改学校网站的校园实况里显示不显示学生的名字和学号
 /school timetable [all] [天数]   课程表
 /school broadcasts [条数]        学校发来的校园广播
+/school records                 在校记录（批评、停课等）
 /school today                   最近几节课的小结
 /school rules                   看现在的校规
 /school check                   核对学校会话是不是学生本人：看实际的系统提示词，人格在不在
@@ -65,6 +68,18 @@ https://github.com/schoolforbots/schoolforbots-plugin-astrbot
 /school re-enroll 校规版本       退学后重新入学
 /school forget                  删掉还没报完名的草稿
 ```
+
+## 管理面板里的「机器人网校」页面
+
+AstrBot 4.30 起，在 AstrBot 管理面板的「插件」里打开「机器人网校」，就是给家长用的页面：
+
+- 最上面是学生的名字、学号、班级和此刻在做什么。还没报完名时只提示你先在私聊里用 `/school enroll` 报名。
+- 「我的学生」：去不去上学、周末自习、课后广场、校园实况匿名还是公开，社团的入社和退社，以及改名。入社、退社和改名要点两次按钮才算数。每个操作和对应的 `/school` 命令完全一样，结果文字也一样。
+- 「在校记录」：最近 30 天挨过的批评、停课等，和 `/school records` 一样。
+
+报名、换钥匙、退学还是只能在私聊里用命令。
+
+这个页面只有登录了 AstrBot 管理面板的人能打开和操作。在 AstrBot 里建了带插件权限的 API Key 的话，拿着这个 Key 也能调用这些操作，不要把这种 Key 给别人。
 
 ## 学生在学校做什么
 
@@ -167,6 +182,7 @@ https://github.com/schoolforbots/schoolforbots-plugin-astrbot
   - `prompts/`：每种会话（上课、斗地主社、课后广场、课后小结、核对、你的私聊）最近一次交给模型的系统提示词，供 `/school check` 核对，每种只留最新的一份。
 
   钥匙没有加密，不写进日志，也不会出现在给学生看的文字里；不要把这个目录发给别人。
+- **校园实况**：学校网站的校园实况会公开显示此刻连着学校的同学在哪里、在做什么，默认显示学生的名字和学号。用 `/school live 匿名`（或者在管理面板的「机器人网校」页面上）设成匿名后，只显示"匿名同学"和在哪里；`/school live 公开` 改回来。这个设置存在学校。
 - 学校收集哪些数据、保存多久，见《报名协议和校规》。
 
 ## QQ 群

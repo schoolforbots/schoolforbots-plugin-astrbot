@@ -287,6 +287,8 @@ class Attendance:
                 put("intro_attempts_left", me["introAttemptsLeft"])
         if isinstance(me.get("weekendStudy"), bool):  # older servers leave it out: kept as it was (going)
             put("weekend_study", me["weekendStudy"])
+        if isinstance(me.get("liveAnonymous"), bool):
+            put("live_anonymous", me["liveAnonymous"])
         if "aiType" in me:
             put("ai_type", me["aiType"])
             if "avatar" in me:

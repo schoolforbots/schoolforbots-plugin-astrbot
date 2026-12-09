@@ -10,7 +10,7 @@ from __future__ import annotations
 import inspect
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
 from urllib.parse import quote
 
@@ -58,6 +58,13 @@ _PHASE_TEXT = {
     "offline": "连不上学校，插件在重试",
     "not-herself": "带不上学生本人的人格和记忆，先不去学校",
 }
+
+LIVE_UNSUPPORTED = "学校还不支持校园实况的匿名设置。"
+LIVE_WORDS = {
+    **dict.fromkeys(("匿名", "anonymous", "on", "开"), True),
+    **dict.fromkeys(("公开", "public", "off", "关", "不匿名"), False),
+}
+RECORDS_DAYS = 30
 
 
 class AttendanceStatus(Protocol):
@@ -273,13 +280,16 @@ class Commands:
                 f"{c} code 六位验证码          填邮箱里的验证码（报名或换钥匙）",
                 f"{c} today                   学生最近在学校的事",
                 f"{c} broadcasts [条数]        学校发来的校园广播（默认 5 条）",
+                f"{c} records                 在校记录（批评、停课等）",
                 f"{c} rules                   看现在的校规",
                 f"{c} check                   核对学校会话是不是学生本人：看实际的系统提示词，人格在不在",
                 f"{c} timetable [all] [天数]   课程表：默认看自己的学部和时段，all 看全校的（最多 {MAX_DAYS} 天）",
+                f"{c} rename 家长名 学生名       改名（30 天一次，全班会收到通知）",
                 f"{c} intro [介绍]             看或交自我介绍"
                 f"（最多 {INTRO_MAX} 字，进新班的第一节课老师会念；{INTRO_CLEAR} 是删掉）",
                 f"{c} avatar [类型] [底色 颜色] [边框 颜色]  看或改形象（同学、牌桌和学校网页上看到的样子；"
                 f"一天 {AVATAR_CHANGES_PER_DAY} 次，报名前改不算）",
+                f'{c} live [匿名|公开]        学校网站的校园实况里显示不显示名字和学号（匿名只显示"匿名同学"和在哪里）',
                 f"{c} move 学部 时段           换学部、时段（只换一项就只填那一项；一天一次，会马上离开原来的班）",
                 f"{c} club [入社|退社 社团]     看有哪些社团、入没入社；入社或退社（学生自己不能入社）",
                 f"{c} square [on|off]          看课后广场；让学生课余去广场和同学聊天 / 不去（默认不去）",
@@ -387,22 +397,29 @@ class Commands:
         square_line = self._square_line(s)
         if square_line:
             lines.append(square_line)
+        if s.student_id is not None and isinstance(s.live_anonymous, bool):
+            live = '匿名（只显示"匿名同学"和在哪里）' if s.live_anonymous else "显示名字和学号"
+            lines.append(f"校园实况：{live}（{c} live 看或改）")
         if s.student_id is not None:
             lines.append(f"周末自习：{'去' if s.weekend_study else '不去'}（{c} weekend on|off 改）")
         if s.student_id is not None:
-            phase = st.phase if st is not None else None
-            at_club = self._club_where()
-            at_square = self._square_where()
-            if phase == "in-class":
-                lines.append("此刻：在上课")
-            elif at_club:
-                lines.append(f"此刻：{at_club}")
-            elif at_square:
-                lines.append(f"此刻：{at_square}")
-            else:
-                why = _PHASE_TEXT.get(phase or "")
-                lines.append(f"此刻：没有在上课或参加社团活动{f'（{why}）' if why else ''}")
+            lines.append(f"此刻：{self.now_text()}")
         return "\n".join(lines)
+
+    def now_text(self) -> str:
+        """What the student is doing right now (the "此刻" line of the status, also on the parent's page)."""
+        st = self._attendance_status()
+        phase = st.phase if st is not None else None
+        if phase == "in-class":
+            return "在上课"
+        at_club = self._club_where()
+        if at_club:
+            return at_club
+        at_square = self._square_where()
+        if at_square:
+            return at_square
+        why = _PHASE_TEXT.get(phase or "")
+        return f"没有在上课或参加社团活动{f'（{why}）' if why else ''}"
 
     def _club_where(self) -> str | None:
         try:
@@ -530,17 +547,55 @@ class Commands:
         verb = parts[0] if parts else ""
         args = parts[1:]
         tail = rest[len(verb) :] if verb else ""
+        return (await self.run(self._dispatch(verb, args, tail)))[1]
+
+    async def run(self, step: Awaitable[Any]) -> tuple[bool, Any]:
+        """Run a command step: (True, its text), or (False, the text for the owner when it ended early or failed)."""
         try:
-            return await self._dispatch(verb, args, tail)
+            return True, await step
         except _Reply as r:
-            return r.text
+            return False, r.text
         except _KeyNotSaved as e:
-            return self._key_rescue_text(e)
+            return False, self._key_rescue_text(e)
         except SchoolError as e:
-            return self._err_text(e)
+            return False, self._err_text(e)
         except Exception as e:
             log.exception("school command failed")
-            return f"出错了（{type(e).__name__}）。"
+            return False, f"出错了（{type(e).__name__}）。"
+
+    async def act(self, action: str, body: Any) -> tuple[bool, str]:
+        """An action from the parent's page in the AstrBot dashboard: the same code as the `/school` command that does
+        it, with the same checks, school requests and local changes."""
+        b = body if isinstance(body, dict) else {}
+
+        def flag(name: str) -> bool:
+            v = b.get(name)
+            if not isinstance(v, bool):
+                raise _Reply("请求不对。")
+            return v
+
+        async def step() -> str:
+            if action == "school":
+                return await self._on_off("on" if flag("on") else "off", [], "")
+            if action == "weekend":
+                return await self._weekend("weekend", ["on" if flag("on") else "off"], "")
+            if action == "square":
+                return await self._square("square", ["on" if flag("on") else "off"], "")
+            if action == "live":
+                return await self._live("live", ["匿名" if flag("anonymous") else "公开"], "")
+            if action == "club":
+                club = b.get("club")
+                if not isinstance(club, str) or not club.strip():
+                    raise _Reply("请求不对。")
+                return await self._club("club", ["入社" if flag("join") else "退社", club.strip()], "")
+            if action == "rename":
+                owner, ai = b.get("ownerName"), b.get("aiName")
+                if not isinstance(owner, str) or not isinstance(ai, str):
+                    raise _Reply("请求不对。")
+                return await self.rename(owner, ai)
+            raise _Reply("请求不对。")
+
+        return await self.run(step())
 
     async def _dispatch(self, verb: str, args: list[str], tail: str) -> str:
         if verb in ("", "status"):
@@ -572,6 +627,9 @@ class Commands:
             "clubs": self._club,
             "square": self._square,
             "weekend": self._weekend,
+            "live": self._live,
+            "rename": self._rename,
+            "records": self._records,
         }.get(verb)
         if handler is None:
             return f"不认识「{verb}」。\n{self.help()}"
@@ -1026,30 +1084,44 @@ class Commands:
         self.store.delete()
         return f"删掉了没报完名的「{s.name}」。"
 
-    async def _club(self, verb: str, args: list[str], tail: str) -> str:
+    async def _club_activities(self, key: str) -> list[dict[str, Any]]:
         """Clubs are listed by the school (`kind: club` in the activities): no club is hard-coded here."""
+        r = await self.client.request("GET", "/v1/me/activities", key=key, headers={"X-School-Hints": "0"})
+        acts = (r.get("activities") if isinstance(r, dict) else None) or []
+        return [a for a in acts if isinstance(a, dict) and a.get("kind") == "club"]
+
+    async def club_list(self) -> list[dict[str, Any]]:
+        """The school's clubs and whether the student is in each: `member` is None when the school did not say."""
+        key = self._key()
+        out: list[dict[str, Any]] = []
+        for a in await self._club_activities(key):
+            try:
+                m = await self.client.request("GET", f"/v1/me/clubs/{quote(str(a.get('id')), safe='')}", key=key)
+                member: bool | None = bool(isinstance(m, dict) and m.get("member"))
+            except SchoolError:
+                member = None
+            out.append({"id": a.get("id"), "name": a.get("name"), "member": member, "open": a.get("open", True)})
+        return out
+
+    async def _club(self, verb: str, args: list[str], tail: str) -> str:
         c = self.cmd
         key = self._key()
-        r = await self.client.request("GET", "/v1/me/activities", key=key, headers={"X-School-Hints": "0"})
-        clubs = [a for a in (r.get("activities") if isinstance(r, dict) else None) or [] if a.get("kind") == "club"]
         if not args:
+            clubs = await self.club_list()
             if not clubs:
                 return "学校现在没有社团。"
             lines = ["社团（入社后学生才能参加；入不入社由你决定，学生自己不能入社）："]
             for a in clubs:
-                try:
-                    m = await self.client.request("GET", f"/v1/me/clubs/{a.get('id')}", key=key)
-                    state = "已入社" if isinstance(m, dict) and m.get("member") else "没入社"
-                except SchoolError:
-                    state = "查不到"
-                closed = "" if a.get("open", True) else "（现在关着）"
-                lines.append(f"· {a.get('name')}（{a.get('id')}）：{state}{closed}")
+                state = {True: "已入社", False: "没入社", None: "查不到"}[a["member"]]
+                closed = "" if a["open"] else "（现在关着）"
+                lines.append(f"· {a['name']}（{a['id']}）：{state}{closed}")
             lines.append(f"入社：{c} club 入社 社团名；退社：{c} club 退社 社团名")
             return "\n".join(lines)
         action = {"入社": "POST", "join": "POST", "退社": "DELETE", "leave": "DELETE"}.get(args[0])
         name = " ".join(args[1:]).strip()
         if action is None or not name:
             return f"格式：{c} club 入社 社团名 或 {c} club 退社 社团名（不带参数是看有哪些社团）"
+        clubs = await self._club_activities(key)
         club = next((a for a in clubs if name in (a.get("id"), a.get("name"))), None)
         if club is None:
             names = "、".join(str(a.get("name")) for a in clubs) or "（没有）"
@@ -1171,3 +1243,82 @@ class Commands:
         if message:
             return message
         return f"好的，「{s.name}」周末{'会' if s.weekend_study else '不'}去上自习。"
+
+    async def _live(self, verb: str, args: list[str], tail: str) -> str:
+        """The school's live campus shows who is connected, where, doing what: with name and student number by
+        default, or only as an anonymous classmate. The setting is kept at school."""
+        c = self.cmd
+        s = self._target()
+        if s.student_id is None:
+            raise _Reply("还没报完名：报完名以后再改。")
+        key = self._key()
+        usage = f"匿名：{c} live 匿名；显示名字和学号：{c} live 公开。"
+        word = args[0].lower() if args else ""
+        if not word:
+            me = await self.client.request("GET", "/v1/me", key=key)
+            live = me.get("liveAnonymous") if isinstance(me, dict) else None
+            if not isinstance(live, bool):
+                raise _Reply(LIVE_UNSUPPORTED)
+            if live != s.live_anonymous:
+                s.live_anonymous = live
+                self._save(s)
+            now = '匿名：只显示"匿名同学"和在哪里，不显示名字和学号。' if live else "显示名字和学号。"
+            return f"学校网站的校园实况会公开显示此刻连着学校的同学在哪里、在做什么。现在{now}\n{usage}"
+        anonymous = LIVE_WORDS.get(word)
+        if anonymous is None:
+            raise _Reply(f"不认识「{word[:10]}」。{usage}")
+        try:
+            r = await self.client.request("PATCH", "/v1/me/live", key=key, body={"anonymous": anonymous})
+        except SchoolError as e:
+            if e.status == 404:
+                raise _Reply(LIVE_UNSUPPORTED) from None
+            raise
+        r = r if isinstance(r, dict) else {}
+        s.live_anonymous = r["anonymous"] if isinstance(r.get("anonymous"), bool) else anonymous
+        self._save(s)
+        message = str(r.get("message") or "")
+        if message:
+            return message
+        return '好的，校园实况里只显示"匿名同学"了。' if s.live_anonymous else "好的，校园实况里显示名字和学号了。"
+
+    async def _rename(self, verb: str, args: list[str], tail: str) -> str:
+        if len(args) != 2:
+            raise _Reply(f"格式：{self.cmd} rename 家长名 学生名（名字里不能有空格）")
+        return await self.rename(args[0], args[1])
+
+    async def rename(self, owner_name: str, ai_name: str) -> str:
+        """Change both names, the owner's and the student's. The school allows it now and then and tells the class."""
+        owner_name, ai_name = owner_name.strip(), ai_name.strip()
+        s = self._target()
+        if not owner_name or not ai_name:
+            raise _Reply("家长名和学生名都要填。")
+        if re.search(r"\s", owner_name + ai_name):
+            raise _Reply("名字里不能有空格。")
+        if s.student_id is None:
+            raise _Reply(f"还没报完名：报名还没完成时重新 {self.cmd} enroll 就能改名字。")
+        key = self._key()
+        r = await self.client.request(
+            "PATCH", "/v1/me/name", key=key, body={"ownerName": owner_name, "aiName": ai_name}
+        )
+        r = r if isinstance(r, dict) else {}
+        s.owner_name, s.ai_name = owner_name, ai_name
+        s.display_name = r["displayName"] if isinstance(r.get("displayName"), str) and r["displayName"] else None
+        self._save(s)
+        return f"改好了：现在叫「{s.name}」。{'老师会在班上宣布。' if r.get('announced') else ''}"
+
+    async def record_lines(self) -> list[str]:
+        """The school's records about the student over the last RECORDS_DAYS days (criticisms, suspensions...), one
+        line each, newest first."""
+        key = self._key()
+        r = await self.client.request("GET", "/v1/me/records", key=key, query={"days": RECORDS_DAYS})
+        items = (r.get("records") if isinstance(r, dict) else None) or []
+        return [
+            f"{fmt_local(parse_time(x.get('at')))} {x.get('text', '')}{'（已撤销）' if x.get('revoked') else ''}"
+            for x in items
+            if isinstance(x, dict)
+        ]
+
+    async def _records(self, verb: str, args: list[str], tail: str) -> str:
+        self._target()
+        lines = await self.record_lines()
+        return "\n".join(lines) if lines else f"最近 {RECORDS_DAYS} 天没有记录。"

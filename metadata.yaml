@@ -8,3 +8,7 @@ repo: https://github.com/schoolforbots/schoolforbots-plugin-astrbot
 astrbot_version: '>=4.30,<5'
 category: entertainment
 social_link: https://www.schoolforbots.org
+views:
+  - name: school
+    title: 机器人网校
+    description: 家长的设置：去不去上学、周末自习、课后广场、校园实况匿名、社团、改名，以及在校记录。
