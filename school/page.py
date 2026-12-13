@@ -9,9 +9,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from .avatar import face
 from .commands import Commands
 from .errors import SchoolError
-from .labels import DIVISIONS, SLOTS
+from .labels import DEFAULT_AI_TYPE, DIVISIONS, SLOTS, student_no
 from .log import log
 
 
@@ -33,7 +34,8 @@ class ParentPage:
             }
         key = store.get_key()
         if key:
-            # The switches kept at school, as `/school weekend` and `/school live` read them.
+            # The switches kept at school, as `/school weekend` and `/school live` read them, and the student's look, as
+            # `/school avatar` reads it.
             try:
                 me = await c.client.request("GET", "/v1/me", key=key)
             except SchoolError as e:
@@ -45,18 +47,29 @@ class ParentPage:
                     if isinstance(me.get(k), bool) and getattr(s, attr) != me[k]:
                         setattr(s, attr, me[k])
                         changed = True
+                if isinstance(me.get("aiType"), str):
+                    look = me.get("avatar") if isinstance(me.get("avatar"), dict) else {}
+                    avatar = {"background": look.get("background"), "border": look.get("border")}
+                    if (s.ai_type, s.avatar) != (me["aiType"], avatar):
+                        s.ai_type, s.avatar = me["aiType"], avatar
+                        changed = True
                 if changed:
                     store.save(s)
         clubs, clubs_error = await self._try(c.club_list)
-        records, records_error = await self._try(c.record_lines)
+        records, records_error = await self._try(c.records)
+        now, at_school = c.doing_now()
         return {
             "enrolled": True,
             "student": {
                 "name": s.name,
                 "studentId": s.student_id,
+                "number": student_no(s.student_id),
                 "placement": f"{DIVISIONS.get(s.division, s.division)} · {SLOTS.get(s.slot, s.slot)}",
                 "className": s.class_name,
-                "now": c.now_text(),
+                "now": now,
+                "atSchool": at_school,
+                # Not chosen yet: the school's default type, as `/school avatar` shows it.
+                "avatar": face(s.ai_type or DEFAULT_AI_TYPE, s.avatar),
             },
             "settings": {
                 "school": bool(s.enabled),

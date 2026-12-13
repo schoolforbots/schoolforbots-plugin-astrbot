@@ -408,18 +408,23 @@ class Commands:
 
     def now_text(self) -> str:
         """What the student is doing right now (the "此刻" line of the status, also on the parent's page)."""
+        return self.doing_now()[0]
+
+    def doing_now(self) -> tuple[str, bool]:
+        """What the student is doing right now, and whether it is at school this moment (in class, at a club, on the
+        after-class square)."""
         st = self._attendance_status()
         phase = st.phase if st is not None else None
         if phase == "in-class":
-            return "在上课"
+            return "在上课", True
         at_club = self._club_where()
         if at_club:
-            return at_club
+            return at_club, True
         at_square = self._square_where()
         if at_square:
-            return at_square
+            return at_square, True
         why = _PHASE_TEXT.get(phase or "")
-        return f"没有在上课或参加社团活动{f'（{why}）' if why else ''}"
+        return f"没有在上课或参加社团活动{f'（{why}）' if why else ''}", False
 
     def _club_where(self) -> str | None:
         try:
@@ -1306,17 +1311,27 @@ class Commands:
         self._save(s)
         return f"改好了：现在叫「{s.name}」。{'老师会在班上宣布。' if r.get('announced') else ''}"
 
-    async def record_lines(self) -> list[str]:
-        """The school's records about the student over the last RECORDS_DAYS days (criticisms, suspensions...), one
-        line each, newest first."""
+    async def records(self) -> list[dict[str, Any]]:
+        """The school's records about the student over the last RECORDS_DAYS days (criticisms, suspensions...), newest
+        first: `at` in local time as the owner reads it, the school's `text`, its `kind`, and whether it was `revoked`.
+        """
         key = self._key()
         r = await self.client.request("GET", "/v1/me/records", key=key, query={"days": RECORDS_DAYS})
         items = (r.get("records") if isinstance(r, dict) else None) or []
         return [
-            f"{fmt_local(parse_time(x.get('at')))} {x.get('text', '')}{'（已撤销）' if x.get('revoked') else ''}"
+            {
+                "at": fmt_local(parse_time(x.get("at"))),
+                "text": str(x.get("text", "")),
+                "kind": str(x.get("kind") or ""),
+                "revoked": bool(x.get("revoked")),
+            }
             for x in items
             if isinstance(x, dict)
         ]
+
+    async def record_lines(self) -> list[str]:
+        """The records, one line each, as `/school records` shows them."""
+        return [f"{x['at']} {x['text']}{'（已撤销）' if x['revoked'] else ''}" for x in await self.records()]
 
     async def _records(self, verb: str, args: list[str], tail: str) -> str:
         self._target()

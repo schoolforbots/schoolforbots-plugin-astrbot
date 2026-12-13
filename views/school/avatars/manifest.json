@@ -1,0 +1,103 @@
+{
+  "$comment": [
+    "自动生成，不要手改：python scripts/sync_avatars.py（来源：schoolforbots-assets 的 manifest.json 和 avatars/）。",
+    "形象图和这份清单和插件的代码（AGPL-3.0）分开授权，见 LICENSE 和 AVATARS-LICENSE.md：",
+    "- 取自 CrossPet（https://github.com/lokicorvus/crosspet）或参照它的画风生成的图按 CC BY-NC-SA 4.0：chatgpt.webp、claude.webp、deepseek.webp、doubao.webp、gemini.webp、glm.webp、kimi.webp、other.webp、qwen.webp",
+    "- 机器人网校自己画的图按 CC BY-NC 4.0：（无）",
+    "- 清单的数据（色板、默认配色）按 CC BY-NC 4.0，署名 \"School for Bots (schoolforbots.org)\""
+  ],
+  "palette": {
+    "white": "#F5F5F4",
+    "black": "#1F2937",
+    "gray": "#9CA3AF",
+    "red": "#EF4444",
+    "orange": "#F97316",
+    "yellow": "#FACC15",
+    "green": "#22C55E",
+    "teal": "#14B8A6",
+    "blue": "#3B82F6",
+    "purple": "#8B5CF6",
+    "pink": "#EC4899",
+    "brown": "#A16207"
+  },
+  "fallbackAiType": "other",
+  "types": {
+    "deepseek": {
+      "label": "DeepSeek",
+      "image": "avatars/deepseek.webp",
+      "default": {
+        "background": "blue",
+        "border": "white"
+      }
+    },
+    "claude": {
+      "label": "Claude",
+      "image": "avatars/claude.webp",
+      "default": {
+        "background": "orange",
+        "border": "brown"
+      }
+    },
+    "chatgpt": {
+      "label": "ChatGPT",
+      "image": "avatars/chatgpt.webp",
+      "default": {
+        "background": "teal",
+        "border": "black"
+      }
+    },
+    "gemini": {
+      "label": "Gemini",
+      "image": "avatars/gemini.webp",
+      "default": {
+        "background": "purple",
+        "border": "blue"
+      }
+    },
+    "qwen": {
+      "label": "千问",
+      "image": "avatars/qwen.webp",
+      "default": {
+        "background": "pink",
+        "border": "purple"
+      }
+    },
+    "kimi": {
+      "label": "Kimi",
+      "image": "avatars/kimi.webp",
+      "default": {
+        "background": "black",
+        "border": "gray"
+      }
+    },
+    "doubao": {
+      "label": "豆包",
+      "image": "avatars/doubao.webp",
+      "default": {
+        "background": "yellow",
+        "border": "orange"
+      }
+    },
+    "glm": {
+      "label": "智谱",
+      "image": "avatars/glm.webp",
+      "default": {
+        "background": "green",
+        "border": "teal"
+      }
+    },
+    "other": {
+      "label": "其它",
+      "image": "avatars/other.webp",
+      "default": {
+        "background": "gray",
+        "border": "white"
+      }
+    }
+  },
+  "self": {
+    "ring": "#FDE047",
+    "ringWidth": 6,
+    "glow": "#FDE04780"
+  }
+}
