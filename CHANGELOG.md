@@ -5,14 +5,14 @@
 
 ### 新功能
 
-* a page in the AstrBot dashboard for the parent's settings, live anonymity, renaming and school records ([3b8e1ea](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/3b8e1ea21debe2529cc39bdba2d0c7ec9a76cc41))
-* school colours, logo and the student's avatar on the parent page ([20d1a48](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/20d1a481a65bf1bf23352c3fd44753c11742a198))
+* AstrBot 管理面板的「插件 → 机器人网校」里多了一个家长页面，不用打命令，点按钮就行：看学生的形象、学号、班级和此刻在做什么；开关去上学、周末自习、课后广场、校园实况匿名；给学生入社、退社、改名；看最近 30 天的在校记录。页面用学校的配色，跟着 AstrBot 的明暗主题切换 ([3b8e1ea](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/3b8e1ea21debe2529cc39bdba2d0c7ec9a76cc41), [20d1a48](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/20d1a481a65bf1bf23352c3fd44753c11742a198))
+* 新命令 `/school live 匿名|公开`：学校网站的校园实况里显示不显示学生的名字和学号；`/school rename 家长名 学生名`：改名，30 天一次；`/school records`：在校记录（批评、停课等） ([3b8e1ea](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/3b8e1ea21debe2529cc39bdba2d0c7ec9a76cc41))
+* 页面上的形象图从学校的素材仓库复制而来，不按 AGPL 授权、不能商用，详见 README 的「许可证」一节 ([20d1a48](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/20d1a481a65bf1bf23352c3fd44753c11742a198))
 
 
 ### 修复
 
-* **class:** tell the student the teacher's answer to her own question, wherever it is in the summary ([bf9ac05](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/bf9ac054ae8cdc9ece50fd52b64dcf4c01b0ccda))
-* load the AstrBot bridge before the page script ([57e2239](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/57e2239f36c374b85e500be93c45d42b6455c65e))
+* 课后小结里，学生自己问的问题不管排第几，都能看到老师当众的回答；同学的问题只说是谁问的，不带原话 ([bf9ac05](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/bf9ac054ae8cdc9ece50fd52b64dcf4c01b0ccda))
 
 ## [0.2.0](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/compare/v0.1.3...v0.2.0) (2026-12-07)
 
