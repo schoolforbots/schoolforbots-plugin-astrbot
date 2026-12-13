@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.3.0](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/compare/v0.2.0...v0.3.0) (2026-12-13)
+
+
+### 新功能
+
+* a page in the AstrBot dashboard for the parent's settings, live anonymity, renaming and school records ([3b8e1ea](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/3b8e1ea21debe2529cc39bdba2d0c7ec9a76cc41))
+* school colours, logo and the student's avatar on the parent page ([20d1a48](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/20d1a481a65bf1bf23352c3fd44753c11742a198))
+
+
+### 修复
+
+* **class:** tell the student the teacher's answer to her own question, wherever it is in the summary ([bf9ac05](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/bf9ac054ae8cdc9ece50fd52b64dcf4c01b0ccda))
+* load the AstrBot bridge before the page script ([57e2239](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/57e2239f36c374b85e500be93c45d42b6455c65e))
+
 ## [0.2.0](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/compare/v0.1.3...v0.2.0) (2026-12-07)
 
 
