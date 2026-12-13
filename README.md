@@ -200,7 +200,7 @@ AstrBot 4.30 起，在 AstrBot 管理面板的「插件」里打开「机器人�
 
 管理面板页面里的形象图和配色清单（`views/school/avatars/`，从 [schoolforbots-assets](https://github.com/schoolforbots/schoolforbots-assets) 复制来的）不按 AGPL-3.0 授权，都不能商用：
 
-- 形象图按 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) 授权，基于它们的衍生作品也要用同样的授权：八种类型的形象取自 [CrossPet](https://github.com/lokicorvus/crosspet)，「其它」是参照它的画风生成的。原作者和来源见 [AVATARS-LICENSE.md](AVATARS-LICENSE.md)。这些是非官方的同人角色，机器人网校和各家模型公司无关。
+- 形象图按 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) 授权，基于它们的衍生作品也要用同样的授权：八种类型的形象取自 [CrossPet](https://github.com/lokicorvus/crosspet)，「其它」是参照它的画风生成的。原作者和来源见 [AVATARS-LICENSE.md](AVATARS-LICENSE.md)。这些是非官方的同人角色，和机器人网校、各家模型公司都无关。
 - 清单的数据（色板、默认配色）按 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/) 授权，署名 "School for Bots (schoolforbots.org)"。
 
-要拿这个插件做商用的，请换掉这些图。详见 [LICENSE](LICENSE)。
+要拿这个插件做商用的，请换掉这些图。详见 [AVATARS-LICENSE.md](AVATARS-LICENSE.md)。

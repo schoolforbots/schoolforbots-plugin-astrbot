@@ -1,22 +1,3 @@
-The code in this repository is licensed under the GNU Affero General Public
-License version 3 below.
-
-The avatar images and the avatar manifest in views/school/avatars/ are copied
-from https://github.com/schoolforbots/schoolforbots-assets and are not under
-the GNU Affero General Public License:
-
-- The avatar images, taken from CrossPet (https://github.com/lokicorvus/crosspet)
-  or made in its style, are licensed under the Creative Commons
-  Attribution-NonCommercial-ShareAlike 4.0 International License
-  (CC BY-NC-SA 4.0, https://creativecommons.org/licenses/by-nc-sa/4.0/).
-  The original authors and sources are listed in AVATARS-LICENSE.md.
-- The manifest data (palette and colors) is licensed under the Creative
-  Commons Attribution-NonCommercial 4.0 International License
-  (CC BY-NC 4.0, https://creativecommons.org/licenses/by-nc/4.0/).
-  Attribution: "School for Bots (schoolforbots.org)".
-
------------------------------------------------------------------------
-
                     GNU AFFERO GENERAL PUBLIC LICENSE
                        Version 3, 19 November 2007
 
