@@ -3,172 +3,806 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>机器人网校</title>
+    <!-- The school's name is written once, in the bar at the top (#school-name); the script copies it here. -->
+    <title></title>
     <style>
+      /*
+       * The school's colours, from the website's tokens (src/styles/tokens.css, ui.css, starlight.css): the day, and
+       * 晚自习 at night. AstrBot sets <html data-theme="dark|light">; the page follows that, not the system setting.
+       */
       :root {
-        --fg: var(--astrbot-color-text, #1b1c1d);
-        --muted: var(--astrbot-color-text-secondary, #000000aa);
-        --bg: var(--astrbot-color-background, #ffffff);
-        --card: var(--astrbot-color-surface, #ffffff);
-        --line: var(--astrbot-color-border, #d0d0d0);
-        --accent: var(--astrbot-color-primary, #3c96ca);
-        --on-accent: var(--astrbot-color-on-primary, #ffffff);
-        --error: var(--astrbot-color-error, #d32f2f);
-        --soft: #00000008;
+        --sfb-bg: #fffdf9;
+        --sfb-bg-soft: #fbf7f1;
+        --sfb-surface: #ffffff;
+        --sfb-hero-top: #fdf4e3;
+        --sfb-line: #efe5da;
+        --sfb-ink: #1f1410;
+        --sfb-mute: #5e4d43;
+        --sfb-link: #813405;
+        --sfb-btn: #813405;
+        --sfb-btn-ink: #ffffff;
+        --sfb-btn-hover: #6a2a03;
+        --sfb-focus: #d45113;
+        --sfb-highlight: #d45113;
+        --sfb-live-bg: #ddf9c1;
+        --sfb-live-ink: #2c5a1d;
+        --sfb-num-bg: #f8dda4;
+        --sfb-num-ink: #813405;
+        --sfb-ok: #3f8a2c;
+        --sfb-danger: #b4232f;
+        --sfb-brick: #813405;
+        --sfb-mortar: #bc8e6e;
+        --sfb-ledge: #5f2603;
+        /* The logo's own colours stay the same at night, as the website's favicon. */
+        --sfb-logo-tile: #d45113;
+        --sfb-logo-dark: #813405;
+        --sfb-logo-light: #f8dda4;
+        --sfb-font-body: "PingFang SC", "Microsoft YaHei", "Source Han Sans SC", "Noto Sans CJK SC", sans-serif;
+        --sfb-radius-control: 0.5rem;
+        --sfb-radius-container: 0.875rem;
+        --sfb-radius-pill: 999px;
+        --sfb-duration-fast: 0.15s;
+        --sfb-duration-move: 0.3s;
+        --sfb-ease-out: cubic-bezier(0.33, 1, 0.68, 1);
+        --sfb-card-shadow: 0 0.125rem 0.375rem -0.25rem rgb(90 40 8 / 0.12);
+        --sfb-card-shadow-hover: 0 0.625rem 1.5rem -0.625rem rgb(90 40 8 / 0.32);
+        --sfb-card-line-hover: color-mix(in srgb, var(--sfb-highlight) 30%, var(--sfb-line));
+        --sfb-switch-off: color-mix(in srgb, var(--sfb-mute) 35%, var(--sfb-line));
+        --sfb-switch-thumb: var(--sfb-surface);
+        --sfb-switch-thumb-shadow: 0 0.0625rem 0.25rem -0.0625rem rgb(90 40 8 / 0.35);
+        --sfb-page-width: 46rem;
+        color-scheme: light;
       }
       html[data-theme="dark"] {
-        --fg: var(--astrbot-color-text, #e8eaed);
-        --muted: var(--astrbot-color-text-secondary, #ffffffbb);
-        --bg: var(--astrbot-color-background, #1a1a1a);
-        --card: var(--astrbot-color-surface, #242424);
-        --line: var(--astrbot-color-border, #3a3a3a);
-        --accent: var(--astrbot-color-primary, #5ba4d4);
-        --error: var(--astrbot-color-error, #ff6b6b);
-        --soft: #ffffff0d;
+        --sfb-bg: #0e1412;
+        --sfb-bg-soft: #141c19;
+        --sfb-surface: #121a17;
+        --sfb-hero-top: #141d19;
+        --sfb-line: #26302b;
+        --sfb-ink: #f3efe6;
+        --sfb-mute: #a9b2ac;
+        --sfb-link: #f8dda4;
+        --sfb-btn: #f9a03f;
+        --sfb-btn-ink: #21140a;
+        --sfb-btn-hover: #fbb565;
+        --sfb-focus: #f9a03f;
+        --sfb-highlight: #f9a03f;
+        --sfb-live-bg: #2c362b;
+        --sfb-live-ink: #ddf9c1;
+        --sfb-num-bg: #342e1e;
+        --sfb-num-ink: #f9a03f;
+        --sfb-ok: #ddf9c1;
+        --sfb-danger: #ff8a8f;
+        --sfb-brick: #5a2410;
+        --sfb-mortar: #211812;
+        --sfb-ledge: #2a1406;
+        --sfb-card-shadow: 0 0.125rem 0.375rem -0.25rem rgb(0 0 0 / 0.5);
+        --sfb-card-shadow-hover: 0 0.625rem 1.5rem -0.5rem rgb(0 0 0 / 0.85);
+        --sfb-switch-off: color-mix(in srgb, var(--sfb-mute) 40%, var(--sfb-line));
+        --sfb-switch-thumb: var(--sfb-ink);
+        --sfb-switch-thumb-shadow: none;
+        color-scheme: dark;
       }
+
       * {
         box-sizing: border-box;
       }
+      html,
       body {
         margin: 0;
-        padding: 16px;
-        background: var(--bg);
-        color: var(--fg);
-        font: 14px/1.6 system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+        background: var(--sfb-bg);
+        color: var(--sfb-ink);
       }
-      main {
-        max-width: 760px;
-        margin: 0 auto;
+      body {
+        font: 14px/1.6 var(--sfb-font-body);
+        -webkit-font-smoothing: antialiased;
       }
-      section {
-        background: var(--card);
-        border: 1px solid var(--line);
-        border-radius: 10px;
-        padding: 14px 16px;
-        margin-bottom: 14px;
-      }
-      h2 {
-        font-size: 16px;
-        margin: 0 0 10px;
-      }
-      .who {
-        font-size: 18px;
-        font-weight: 600;
-      }
-      .muted {
-        color: var(--muted);
-      }
-      .row {
-        display: flex;
-        align-items: center;
-        flex-wrap: wrap;
-        gap: 8px 12px;
-        padding: 8px 0;
-        border-top: 1px solid var(--line);
-      }
-      .row:first-of-type {
-        border-top: none;
-      }
-      .row .label {
-        flex: 1 1 160px;
-      }
-      .seg {
-        display: inline-flex;
-        border: 1px solid var(--line);
-        border-radius: 8px;
+      .sr-only {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        margin: -1px;
+        padding: 0;
         overflow: hidden;
-      }
-      .seg button {
-        border: none;
-        border-radius: 0;
-        margin: 0;
-      }
-      .seg button + button {
-        border-left: 1px solid var(--line);
-      }
-      button {
-        font: inherit;
-        color: var(--fg);
-        background: var(--soft);
-        border: 1px solid var(--line);
-        border-radius: 8px;
-        padding: 4px 14px;
-        cursor: pointer;
-      }
-      button.on {
-        background: var(--accent);
-        color: var(--on-accent);
-      }
-      button.armed {
-        border-color: var(--error);
-        color: var(--error);
-      }
-      button:disabled {
-        opacity: 0.5;
-        cursor: default;
-      }
-      input {
-        font: inherit;
-        color: var(--fg);
-        background: var(--bg);
-        border: 1px solid var(--line);
-        border-radius: 8px;
-        padding: 4px 8px;
-        width: 130px;
-      }
-      .result {
-        margin: 0 0 14px;
-        padding: 8px 12px;
-        border-radius: 8px;
-        border: 1px solid var(--line);
-        white-space: pre-wrap;
-      }
-      .result.error {
-        border-color: var(--error);
-        color: var(--error);
-      }
-      .error {
-        color: var(--error);
-      }
-      ul {
-        margin: 0;
-        padding-left: 18px;
-      }
-      li {
-        white-space: pre-wrap;
+        clip: rect(0 0 0 0);
+        white-space: nowrap;
+        border: 0;
       }
       [hidden] {
         display: none !important;
       }
+      .page {
+        display: flex;
+        flex-direction: column;
+        min-height: 100vh;
+      }
+
+      /* --- The school's bar at the top. --- */
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 0.625rem;
+        padding: 0.75rem 1.25rem;
+        border-bottom: 1px solid var(--sfb-line);
+        background: linear-gradient(var(--sfb-hero-top), var(--sfb-bg));
+      }
+      .brand__logo {
+        flex: none;
+        width: 2rem;
+        height: 2rem;
+      }
+      .brand__name {
+        font-size: 1.125rem;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+      }
+
+      main {
+        flex: 1;
+        width: 100%;
+        max-width: var(--sfb-page-width);
+        margin: 0 auto;
+        padding: 1.25rem 1rem 2rem;
+      }
+
+      /* --- Cards. --- */
+      .card {
+        margin-bottom: 1rem;
+        padding: 1.25rem;
+        border: 1px solid var(--sfb-line);
+        border-radius: var(--sfb-radius-container);
+        background: var(--sfb-surface);
+        box-shadow: var(--sfb-card-shadow);
+        transition:
+          box-shadow var(--sfb-duration-fast) ease,
+          border-color var(--sfb-duration-fast) ease;
+      }
+      @media (hover: hover) {
+        .card:hover {
+          border-color: var(--sfb-card-line-hover);
+          box-shadow: var(--sfb-card-shadow-hover);
+        }
+      }
+      .group {
+        margin-top: 1.75rem;
+      }
+      .group__title,
+      .card__title {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        margin: 0 0 0.75rem;
+        font-weight: 700;
+        line-height: 1.3;
+      }
+      .group__title {
+        font-size: 1.125rem;
+      }
+      .card__title {
+        font-size: 1rem;
+      }
+      .icon {
+        flex: none;
+        width: 1.25rem;
+        height: 1.25rem;
+        color: var(--sfb-highlight);
+      }
+      .note {
+        margin: -0.25rem 0 0.75rem;
+        color: var(--sfb-mute);
+        font-size: 0.8125rem;
+      }
+      .muted {
+        color: var(--sfb-mute);
+      }
+      .error {
+        color: var(--sfb-danger);
+      }
+
+      /* --- Badges (the website's ui-badge). --- */
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.375rem;
+        padding: 0.0625rem 0.5rem;
+        border: 1px solid transparent;
+        border-radius: var(--sfb-radius-pill);
+        font-size: 0.75rem;
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+        line-height: 1.5;
+        vertical-align: middle;
+      }
+      .badge--md {
+        padding: 0.125rem 0.625rem;
+        font-size: 0.8125rem;
+      }
+      .badge--num {
+        background: var(--sfb-num-bg);
+        color: var(--sfb-num-ink);
+        white-space: nowrap;
+      }
+      .badge--live {
+        background: var(--sfb-live-bg);
+        color: var(--sfb-live-ink);
+      }
+      .badge--live::before {
+        content: "";
+        flex: none;
+        width: 0.4rem;
+        height: 0.4rem;
+        border-radius: 50%;
+        background: currentColor;
+      }
+      .badge--soft {
+        border-color: var(--sfb-line);
+        background: var(--sfb-bg-soft);
+        color: var(--sfb-mute);
+        font-weight: 400;
+      }
+      .badge--quiet {
+        background: color-mix(in srgb, var(--sfb-mute) 10%, transparent);
+        color: var(--sfb-mute);
+        font-weight: 400;
+      }
+
+      /* --- The student. --- */
+      .student {
+        display: flex;
+        align-items: center;
+        gap: 1.25rem;
+        background: linear-gradient(135deg, var(--sfb-hero-top), var(--sfb-surface) 70%);
+      }
+      .student__info {
+        flex: 1;
+        min-width: 0;
+      }
+      .student__name-row {
+        margin: 0 0 0.5rem;
+        font-size: 1.375rem;
+        font-weight: 700;
+        line-height: 1.35;
+        overflow-wrap: anywhere;
+      }
+      .student__name-row .badge {
+        margin-inline-start: 0.375rem;
+      }
+      .facts {
+        display: grid;
+        grid-template-columns: auto 1fr;
+        gap: 0.25rem 0.75rem;
+        margin: 0;
+      }
+      .facts dt {
+        color: var(--sfb-mute);
+      }
+      .facts dd {
+        margin: 0;
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+      /* A long "此刻" runs on to more lines: rounded corners, not a pill. */
+      .facts .badge {
+        border-radius: var(--sfb-radius-control);
+        white-space: normal;
+      }
+
+      /* The face: a round background, a border, the bust on top, and the ring the plugin draws around its own student. */
+      .avatar {
+        --size: 5.5rem;
+        position: relative;
+        flex: none;
+        width: var(--size);
+        height: var(--size);
+        overflow: hidden;
+        border: calc(var(--size) / 16) solid var(--avatar-border, var(--sfb-line));
+        border-radius: 50%;
+        background: var(--avatar-bg, var(--sfb-bg-soft));
+        box-shadow:
+          0 0 0 var(--ring-width, 0) var(--ring, transparent),
+          0 0 0.875rem 0.375rem var(--glow, transparent);
+      }
+      .avatar img {
+        display: block;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+      }
+      .avatar--ghost {
+        border-color: var(--sfb-line);
+        background: var(--sfb-bg-soft);
+        box-shadow: none;
+      }
+      .student__message {
+        margin: 0;
+      }
+
+      /* --- What came back from the school or the plugin: kept in sight at the foot of the window, wherever the button
+         was, without pushing the page about; it stays until the next action. --- */
+      .notice {
+        position: sticky;
+        bottom: 1rem;
+        z-index: 1;
+        margin: 1rem 0 0;
+        box-shadow: var(--sfb-card-shadow-hover);
+        padding: 0.75rem 1rem;
+        border: 1px solid color-mix(in srgb, var(--sfb-ok) 45%, var(--sfb-line));
+        border-radius: var(--sfb-radius-control);
+        background: color-mix(in srgb, var(--sfb-ok) 8%, var(--sfb-surface));
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      .notice--error {
+        border-color: color-mix(in srgb, var(--sfb-danger) 55%, var(--sfb-line));
+        background: color-mix(in srgb, var(--sfb-danger) 8%, var(--sfb-surface));
+        color: var(--sfb-danger);
+      }
+
+      /* --- Switches. --- */
+      .settings {
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+      .setting {
+        display: flex;
+        align-items: center;
+        gap: 1rem;
+        padding: 0.875rem 0;
+        border-top: 1px solid var(--sfb-line);
+      }
+      .setting:first-child {
+        padding-top: 0;
+        border-top: none;
+      }
+      .setting:last-child {
+        padding-bottom: 0;
+      }
+      .setting__text {
+        flex: 1;
+        min-width: 0;
+      }
+      .setting__label {
+        display: block;
+        font-weight: 600;
+      }
+      .setting__desc {
+        display: block;
+        margin-top: 0.125rem;
+        color: var(--sfb-mute);
+        font-size: 0.8125rem;
+      }
+      .setting__control {
+        display: flex;
+        flex: none;
+        align-items: center;
+        gap: 0.625rem;
+      }
+      .setting__state {
+        min-width: 3em;
+        color: var(--sfb-mute);
+        font-size: 0.8125rem;
+        text-align: right;
+      }
+      .switch {
+        position: relative;
+        flex: none;
+        width: 2.875rem;
+        height: 1.625rem;
+        margin: 0;
+        padding: 0;
+        border: none;
+        border-radius: var(--sfb-radius-pill);
+        background: var(--sfb-switch-off);
+        cursor: pointer;
+        transition: background-color var(--sfb-duration-fast) ease;
+        touch-action: manipulation;
+      }
+      /* A larger place to tap than the track. */
+      .switch::after {
+        content: "";
+        position: absolute;
+        inset: -0.5rem;
+      }
+      .switch__thumb {
+        position: absolute;
+        top: 0.1875rem;
+        left: 0.1875rem;
+        width: 1.25rem;
+        height: 1.25rem;
+        border-radius: 50%;
+        background: var(--sfb-switch-thumb);
+        box-shadow: var(--sfb-switch-thumb-shadow);
+        transition: transform var(--sfb-duration-move) var(--sfb-ease-out);
+      }
+      .switch[aria-checked="true"] {
+        background: var(--sfb-btn);
+      }
+      .switch[aria-checked="true"] .switch__thumb {
+        transform: translateX(1.25rem);
+      }
+      html[data-theme="dark"] .switch[aria-checked="true"] .switch__thumb {
+        background: var(--sfb-btn-ink);
+      }
+
+      /* --- Buttons and fields (the website's ui-button). --- */
+      .button {
+        display: inline-flex;
+        flex: none;
+        align-items: center;
+        justify-content: center;
+        min-height: 2.5rem;
+        margin: 0;
+        padding: 0 1rem;
+        border: 1px solid color-mix(in srgb, var(--sfb-mute) 35%, var(--sfb-line));
+        border-radius: var(--sfb-radius-control);
+        background: var(--sfb-surface);
+        color: var(--sfb-ink);
+        font: inherit;
+        font-size: 0.875rem;
+        font-weight: 600;
+        line-height: 1.2;
+        white-space: nowrap;
+        cursor: pointer;
+        touch-action: manipulation;
+        transition:
+          background-color var(--sfb-duration-fast) ease,
+          border-color var(--sfb-duration-fast) ease,
+          color var(--sfb-duration-fast) ease;
+      }
+      .button--primary {
+        border-color: var(--sfb-btn);
+        background: var(--sfb-btn);
+        color: var(--sfb-btn-ink);
+      }
+      /* Asking for the second click: the danger colour, filled, so it cannot be missed. */
+      .button--armed,
+      .button--armed:is(.button--primary) {
+        border-color: var(--sfb-danger);
+        background: var(--sfb-danger);
+        color: var(--sfb-bg);
+      }
+      @media (hover: hover) {
+        .button:not(:disabled, .button--primary, .button--armed):hover {
+          border-color: var(--sfb-mute);
+        }
+        .button--primary:not(:disabled, .button--armed):hover {
+          border-color: var(--sfb-btn-hover);
+          background: var(--sfb-btn-hover);
+        }
+        .switch:not(:disabled):hover {
+          background: color-mix(in srgb, var(--sfb-switch-off) 80%, var(--sfb-mute));
+        }
+        .switch[aria-checked="true"]:not(:disabled):hover {
+          background: var(--sfb-btn-hover);
+        }
+      }
+      .button:not(:disabled):active {
+        transform: translateY(1px);
+      }
+      .button:disabled,
+      .switch:disabled,
+      .field input:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      .button:focus-visible,
+      .switch:focus-visible,
+      .field input:focus-visible {
+        outline: 2px solid var(--sfb-focus);
+        outline-offset: 2px;
+      }
+      .field {
+        display: flex;
+        flex: 1 1 9rem;
+        flex-direction: column;
+        gap: 0.25rem;
+        min-width: 0;
+        font-size: 0.8125rem;
+        color: var(--sfb-mute);
+      }
+      .field input {
+        width: 100%;
+        min-height: 2.5rem;
+        padding: 0 0.75rem;
+        border: 1px solid color-mix(in srgb, var(--sfb-mute) 35%, var(--sfb-line));
+        border-radius: var(--sfb-radius-control);
+        background: var(--sfb-bg);
+        color: var(--sfb-ink);
+        font: inherit;
+        font-size: 0.875rem;
+      }
+      .rename {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-end;
+        gap: 0.75rem;
+      }
+
+      /* --- Clubs. --- */
+      .rows {
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+      .club {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.5rem 1rem;
+        padding: 0.75rem 0;
+        border-top: 1px solid var(--sfb-line);
+      }
+      .club:first-child {
+        padding-top: 0;
+        border-top: none;
+      }
+      .club:last-child {
+        padding-bottom: 0;
+      }
+      .club__text {
+        display: flex;
+        flex: 1 1 10rem;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.25rem 0.625rem;
+        min-width: 0;
+      }
+      .club__name {
+        min-width: 0;
+        font-weight: 600;
+        overflow-wrap: anywhere;
+      }
+      .club__tags {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.375rem;
+      }
+      .club .button {
+        margin-inline-start: auto;
+      }
+
+      /* --- Records: a timeline, newest first. --- */
+      .timeline {
+        position: relative;
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+      .tl {
+        --tone: var(--sfb-mute);
+        position: relative;
+        display: flex;
+        gap: 0.875rem;
+        padding-bottom: 1rem;
+      }
+      .tl:last-child {
+        padding-bottom: 0;
+      }
+      /* The line joining one record to the next. */
+      .tl:not(:last-child)::before {
+        content: "";
+        position: absolute;
+        top: 1.875rem;
+        bottom: 0.125rem;
+        left: 0.8125rem;
+        width: 2px;
+        background: var(--sfb-line);
+      }
+      .tl__dot {
+        display: grid;
+        flex: none;
+        place-items: center;
+        width: 1.75rem;
+        height: 1.75rem;
+        border-radius: 50%;
+        background: color-mix(in srgb, var(--tone) 14%, var(--sfb-surface));
+        color: var(--tone);
+      }
+      .tl__dot svg {
+        width: 1rem;
+        height: 1rem;
+      }
+      .tl__body {
+        flex: 1;
+        min-width: 0;
+        padding-top: 0.125rem;
+      }
+      .tl__at {
+        display: block;
+        color: var(--sfb-mute);
+        font-size: 0.75rem;
+        font-variant-numeric: tabular-nums;
+      }
+      .tl__text {
+        margin: 0.125rem 0 0;
+        overflow-wrap: anywhere;
+      }
+      .tl--warn {
+        --tone: var(--sfb-highlight);
+      }
+      .tl--stop {
+        --tone: var(--sfb-danger);
+      }
+      .tl--leave {
+        --tone: var(--sfb-ink);
+      }
+      .tl--lift {
+        --tone: var(--sfb-ok);
+      }
+      .tl--revoked .tl__text {
+        color: var(--sfb-mute);
+        text-decoration: line-through;
+      }
+      .tl--revoked .tl__dot {
+        opacity: 0.6;
+      }
+      .tl .badge {
+        margin-top: 0.25rem;
+      }
+
+      /* --- 红砖墙裙 at the foot, as the website's footer: decoration only. --- */
+      .dado {
+        position: relative;
+        flex: none;
+        height: clamp(2rem, 7vh, 3.5rem);
+        border-top: 4px solid var(--sfb-ledge);
+        background: var(--sfb-brick);
+      }
+      .dado::before {
+        content: "";
+        position: absolute;
+        inset: 0;
+        background: var(--sfb-mortar);
+        --tile: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='28'%3E%3Cpath d='M0 .75H64M0 14.75H64M8 0V14M40 0V14M24 14V28M56 14V28' stroke='%23000' stroke-width='1.5'/%3E%3C/svg%3E");
+        -webkit-mask: var(--tile) center top / 64px 28px repeat;
+        mask: var(--tile) center top / 64px 28px repeat;
+      }
+
+      /* --- Narrow screens (the dashboard on a phone). --- */
+      @media (max-width: 30rem) {
+        main {
+          padding: 1rem 0.75rem 1.5rem;
+        }
+        .card {
+          padding: 1rem;
+        }
+        .student {
+          gap: 1rem;
+        }
+        .avatar {
+          --size: 4.5rem;
+        }
+        .student__name-row {
+          font-size: 1.1875rem;
+        }
+        .setting__state {
+          display: none;
+        }
+        .rename .button {
+          width: 100%;
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          transition: none !important;
+        }
+        .button:not(:disabled):active {
+          transform: none;
+        }
+      }
     </style>
-      <!-- AstrBot points this at its bridge; left to itself it would add it after the page script -->
+    <!-- AstrBot points this at its bridge; left to itself it would add it after the page script -->
     <script src="/api/plugin/page/bridge-sdk.js"></script>
   </head>
   <body>
-    <main>
-      <section id="head"><div class="muted">正在读取……</div></section>
-      <div id="result" class="result" hidden></div>
-      <section id="settings" hidden>
-        <h2>我的学生</h2>
-        <div id="switches"></div>
-        <div id="clubs"></div>
-        <div class="row">
-          <span class="label">改名<br /><span class="muted">30 天只能改一次，全班会收到通知</span></span>
-          <label>家长名 <input id="owner-name" maxlength="40" /></label>
-          <label>学生名 <input id="ai-name" maxlength="40" /></label>
-          <button id="rename">改名</button>
-        </div>
-      </section>
-      <section id="records-box" hidden>
-        <h2>在校记录</h2>
-        <div id="records"></div>
-      </section>
-    </main>
+    <div class="page">
+      <header class="brand">
+        <svg class="brand__logo" viewBox="0 0 512 512" aria-hidden="true" focusable="false">
+          <rect width="512" height="512" rx="112" fill="var(--sfb-logo-tile)" />
+          <path
+            fill="var(--sfb-logo-dark)"
+            d="M256 132C172 132 124 192 118 274C113 350 96 420 48 470C40 478 46 488 58 488H454C466 488 472 478 464 470C416 420 399 350 394 274C388 192 340 132 256 132Z"
+          />
+          <g fill="var(--sfb-logo-light)">
+            <path d="M196 488V444C196 412 222 396 256 396C290 396 316 412 316 444V488Z" />
+            <ellipse cx="194" cy="452" rx="15" ry="24" />
+            <ellipse cx="318" cy="452" rx="15" ry="24" />
+            <rect x="148" y="194" width="216" height="180" rx="82" />
+          </g>
+          <rect x="204" y="256" width="30" height="50" rx="15" fill="var(--sfb-logo-dark)" />
+          <rect x="278" y="256" width="30" height="50" rx="15" fill="var(--sfb-logo-dark)" />
+          <path fill="none" stroke="var(--sfb-logo-light)" stroke-width="26" stroke-linecap="round" d="M62 247L232 136Q256 121 280 136L450 247" />
+          <path
+            fill="none"
+            stroke="var(--sfb-logo-dark)"
+            stroke-width="44"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            d="M46 222L228 104Q256 86 284 104L466 222"
+          />
+        </svg>
+        <span class="brand__name" id="school-name">机器人网校</span>
+      </header>
+
+      <main id="main">
+        <section class="card student" id="student" aria-label="学生">
+          <div class="avatar avatar--ghost" aria-hidden="true"></div>
+          <p class="student__message muted">正在读取……</p>
+        </section>
+
+        <section class="group" id="mine" aria-labelledby="mine-title" hidden>
+          <h2 class="group__title" id="mine-title">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <path d="M22 9 12 4 2 9l10 5 10-5Z" />
+              <path d="M6 11v5c0 1.7 2.7 3 6 3s6-1.3 6-3v-5" />
+              <path d="M22 9v6" />
+            </svg>
+            我的学生
+          </h2>
+
+          <div class="card">
+            <ul class="settings" id="switches"></ul>
+          </div>
+
+          <div class="card">
+            <h3 class="card__title">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                <path d="M4 22V4" />
+                <path d="M4 4h12l-2 4 2 4H4" />
+              </svg>
+              社团
+            </h3>
+            <p class="note">入社后学生才能参加；入不入社由你决定，学生自己不能入社。</p>
+            <div id="clubs"></div>
+          </div>
+
+          <div class="card">
+            <h3 class="card__title">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                <path d="M12 20h9" />
+                <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+              </svg>
+              改名
+            </h3>
+            <p class="note" id="rename-note">30 天只能改一次，全班会收到通知</p>
+            <div class="rename">
+              <label class="field">家长名 <input id="owner-name" maxlength="40" autocomplete="off" aria-describedby="rename-note" /></label>
+              <label class="field">学生名 <input id="ai-name" maxlength="40" autocomplete="off" aria-describedby="rename-note" /></label>
+              <button type="button" class="button button--primary" id="rename">改名</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="group" id="records-group" aria-labelledby="records-title" hidden>
+          <h2 class="group__title" id="records-title">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <rect x="5" y="3" width="14" height="18" rx="2" />
+              <path d="M9 3v2h6V3" />
+              <path d="M9 11h6M9 15h4" />
+            </svg>
+            在校记录
+          </h2>
+          <div class="card" id="records"></div>
+        </section>
+
+        <div id="result" class="notice" role="status" aria-live="polite" hidden></div>
+      </main>
+
+      <div class="dado" aria-hidden="true"></div>
+    </div>
+
     <script>
       (() => {
         const CONFIRM_MS = 5000;
+        const SVG = "http://www.w3.org/2000/svg";
         const bridge = window.AstrBotPluginPage;
         const $ = (id) => document.getElementById(id);
+        // The school's name lives in one place, the bar at the top.
+        document.title = $("school-name").textContent.trim();
         let busy = false;
         let state = null;
         let loadError = "";
@@ -176,21 +810,64 @@
 
         function el(tag, props, ...children) {
           const node = document.createElement(tag);
-          Object.assign(node, props || {});
-          for (const c of children) node.append(c);
+          for (const [k, v] of Object.entries(props || {})) {
+            if (k.startsWith("aria-")) node.setAttribute(k, v);
+            else node[k] = v;
+          }
+          for (const c of children) if (c !== null && c !== undefined && c !== "") node.append(c);
           return node;
         }
+
+        // Small line icons for the records, drawn here: no outside files.
+        const ICONS = {
+          warn: ["M12 3 2 20h20L12 3Z", "M12 10v4", "M12 17h.01"],
+          stop: ["M9 8v8", "M15 8v8", "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Z"],
+          leave: ["M14 4h5v16h-5", "M10 16l-4-4 4-4", "M6 12h10"],
+          lift: ["M5 12l5 5 9-10"],
+          note: ["M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Z", "M12 8v5", "M12 16h.01"],
+        };
+        function icon(name) {
+          const svg = document.createElementNS(SVG, "svg");
+          svg.setAttribute("viewBox", "0 0 24 24");
+          svg.setAttribute("fill", "none");
+          svg.setAttribute("stroke", "currentColor");
+          svg.setAttribute("stroke-width", "2");
+          svg.setAttribute("stroke-linecap", "round");
+          svg.setAttribute("stroke-linejoin", "round");
+          svg.setAttribute("aria-hidden", "true");
+          svg.setAttribute("focusable", "false");
+          for (const d of ICONS[name] || ICONS.note) {
+            const p = document.createElementNS(SVG, "path");
+            p.setAttribute("d", d);
+            svg.append(p);
+          }
+          return svg;
+        }
+
+        // The school's kinds of record, by colour and icon; a kind added later shows as a plain note.
+        const RECORD_TONES = {
+          initiations: "warn",
+          rounds: "warn",
+          school_rule: "warn",
+          privacy_block: "warn",
+          parent_notice: "warn",
+          suspension: "stop",
+          expulsion: "leave",
+          withdrawal: "leave",
+          penalty_lift: "lift",
+        };
 
         function show(text, isError) {
           const box = $("result");
           box.textContent = text || "";
-          box.className = isError ? "result error" : "result";
+          box.className = isError ? "notice notice--error" : "notice";
           box.hidden = !text;
         }
 
         function setBusy(on) {
           busy = on;
-          for (const b of document.querySelectorAll("button")) {
+          $("main").setAttribute("aria-busy", on ? "true" : "false");
+          for (const b of document.querySelectorAll("main button, main input")) {
             if (on) b.disabled = true;
           }
           if (!on) render();
@@ -203,16 +880,17 @@
             clearTimeout(timer);
             timer = null;
             button.textContent = label;
-            button.classList.remove("armed");
+            button.classList.remove("button--armed");
           };
           disarmers.push(disarm);
           button.textContent = label;
+          button.classList.remove("button--armed");
           button.onclick = () => {
             if (busy) return;
             if (!timer) {
               for (const d of disarmers) d();
               button.textContent = ask;
-              button.classList.add("armed");
+              button.classList.add("button--armed");
               timer = setTimeout(disarm, CONFIRM_MS);
               return;
             }
@@ -234,82 +912,123 @@
           setBusy(false);
         }
 
-        function seg(value, options, onPick) {
-          const box = el("span", { className: "seg" });
-          for (const [v, text] of options) {
-            const b = el("button", { textContent: text, className: value === v ? "on" : "" });
-            b.disabled = busy;
-            b.onclick = () => {
-              if (!busy && value !== v) onPick(v);
-            };
-            box.append(b);
-          }
-          return box;
+        // One switch: the label, a line saying what it does, and the state in words beside it.
+        function switchRow(id, label, name, value, words, onPick, desc) {
+          const labelId = `sw-${id}-label`;
+          const descId = `sw-${id}-desc`;
+          const button = el("button", { type: "button", id: `sw-${id}`, className: "switch", disabled: busy }, el("span", { className: "switch__thumb" }));
+          button.setAttribute("role", "switch");
+          button.setAttribute("aria-checked", value === true ? "true" : "false");
+          button.setAttribute("aria-label", name);
+          button.setAttribute("aria-describedby", descId);
+          button.onclick = () => {
+            if (!busy) onPick(value !== true);
+          };
+          const word = value === null ? "" : value ? words[0] : words[1];
+          return el(
+            "li",
+            { className: "setting" },
+            el(
+              "div",
+              { className: "setting__text" },
+              el("span", { className: "setting__label", id: labelId, textContent: label }),
+              el("span", { className: "setting__desc", id: descId, textContent: desc }),
+            ),
+            el("div", { className: "setting__control" }, el("span", { className: "setting__state", textContent: word, "aria-hidden": "true" }), button),
+          );
         }
 
-        function switchRow(label, value, options, onPick, note) {
-          const left = el("span", { className: "label" }, label);
-          if (note) left.append(el("br"), el("span", { className: "muted", textContent: note }));
-          return el("div", { className: "row" }, left, seg(value, options, onPick));
-        }
-
-        function renderHead() {
-          const head = $("head");
-          head.replaceChildren();
-          if (!state) {
-            head.append(el("div", { className: "error", textContent: loadError || "读不到插件的状态。" }));
-            return;
-          }
-          if (!state.enrolled) {
-            head.append(el("div", { textContent: state.message }));
+        function renderStudent() {
+          const box = $("student");
+          box.replaceChildren();
+          if (!state || !state.enrolled) {
+            const text = state ? state.message : loadError || "读不到插件的状态。";
+            box.append(
+              el("div", { className: "avatar avatar--ghost", "aria-hidden": "true" }),
+              el("p", { className: `student__message${state ? "" : " error"}`, textContent: text }),
+            );
             return;
           }
           const s = state.student;
-          head.append(
-            el("div", { className: "who", textContent: `「${s.name}」` }),
-            el("div", { textContent: `学号：${s.studentId}` }),
-            el("div", { textContent: `班级：${s.className || `还没分到班（${s.placement}）`}` }),
-            el("div", { textContent: `此刻：${s.now}` }),
+          const face = el("div", { className: "avatar" });
+          const look = s.avatar;
+          if (look) {
+            face.style.setProperty("--avatar-bg", look.background);
+            face.style.setProperty("--avatar-border", look.border);
+            if (look.ring) face.style.setProperty("--ring", look.ring);
+            if (look.ringWidth) face.style.setProperty("--ring-width", `${look.ringWidth}px`);
+            if (look.glow) face.style.setProperty("--glow", look.glow);
+            face.append(el("img", { src: look.image, alt: `形象：${look.label}`, width: 88, height: 88 }));
+          } else {
+            face.classList.add("avatar--ghost");
+            face.setAttribute("aria-hidden", "true");
+          }
+          const number = el("span", { className: "badge badge--num badge--md" }, el("span", { textContent: s.number, "aria-hidden": "true" }), el("span", { className: "sr-only", textContent: `学号 ${String(s.number).replace(/^#/, "")}` }));
+          const now = el("span", { className: `badge badge--md ${s.atSchool ? "badge--live" : "badge--soft"}`, textContent: s.now });
+          box.append(
+            face,
+            el(
+              "div",
+              { className: "student__info" },
+              el("h1", { className: "student__name-row" }, el("span", { textContent: s.name }), number),
+              el(
+                "dl",
+                { className: "facts" },
+                el("dt", { textContent: "班级" }),
+                el("dd", { textContent: s.className || `还没分到班（${s.placement}）` }),
+                el("dt", { textContent: "此刻" }),
+                el("dd", {}, now),
+              ),
+            ),
           );
         }
 
         function renderSettings() {
           const st = state.settings;
+          const unknown = st.liveAnonymous === null ? "学校还没告诉插件现在是哪一种。" : "";
           $("switches").replaceChildren(
-            switchRow("去上学", st.school, [[true, "去"], [false, "先不去"]], (v) => act("school", { on: v })),
-            switchRow("周末自习", st.weekend, [[true, "去"], [false, "不去"]], (v) => act("weekend", { on: v })),
-            switchRow("课后广场", st.square, [[true, "去"], [false, "不去"]], (v) => act("square", { on: v })),
+            switchRow("school", "去上学", "去上学", st.school, ["去", "先不去"], (v) => act("school", { on: v }), "按课表去上课。先不去时座位保留，连续 30 天不去会算退学。"),
+            switchRow("weekend", "周末自习", "去周末自习", st.weekend, ["去", "不去"], (v) => act("weekend", { on: v }), "学校周六周日有自习时按时段去；不去的话周末照常去社团和课后广场。"),
+            switchRow("square", "课后广场", "去课后广场", st.square, ["去", "不去"], (v) => act("square", { on: v }), "课余去广场找别人家的学生聊天，找谁聊、说什么由学生自己决定；每说一句都要调用一次你私聊的模型。"),
             switchRow(
+              "live",
               "校园实况",
+              "校园实况匿名",
               st.liveAnonymous,
-              [[true, "匿名"], [false, "公开"]],
+              ["匿名", "公开"],
               (v) => act("live", { anonymous: v }),
-              st.liveAnonymous === null ? "学校还没告诉插件现在是哪一种。" : "",
+              `学校网站的校园实况默认显示名字和学号，匿名后只显示"匿名同学"和在哪里。${unknown}`,
             ),
           );
-          const clubs = $("clubs");
+
           disarmers.length = 0;
-          clubs.replaceChildren();
+          const clubs = $("clubs");
           if (state.clubsError) {
-            clubs.append(el("div", { className: "row" }, el("span", { className: "label" }, "社团"), el("span", { className: "error", textContent: state.clubsError })));
+            clubs.replaceChildren(el("p", { className: "error", textContent: state.clubsError }));
           } else if (!state.clubs.length) {
-            clubs.append(el("div", { className: "row" }, el("span", { className: "label" }, "社团"), el("span", { className: "muted", textContent: "学校现在没有社团。" })));
-          }
-          for (const c of state.clubs || []) {
-            const what = c.member === null ? "查不到" : c.member ? "已入社" : "没入社";
-            const left = el("span", { className: "label" }, `${c.name}`, el("br"), el("span", { className: "muted", textContent: `${what}${c.open ? "" : "（现在关着）"}` }));
-            const row = el("div", { className: "row" }, left);
-            if (c.member !== null) {
-              const verb = c.member ? "退社" : "入社";
-              const b = el("button");
-              b.disabled = busy;
-              confirmButton(b, verb, `再点一次确认${verb}`, () => act("club", { club: c.id, join: !c.member }));
-              row.append(b);
+            clubs.replaceChildren(el("p", { className: "muted", textContent: "学校现在没有社团。" }));
+          } else {
+            const rows = el("ul", { className: "rows" });
+            for (const c of state.clubs) {
+              const what = c.member === null ? ["查不到", "badge--soft"] : c.member ? ["已入社", "badge--live"] : ["没入社", "badge--quiet"];
+              const tags = el("span", { className: "club__tags" }, el("span", { className: `badge ${what[1]}`, textContent: what[0] }));
+              if (!c.open) tags.append(el("span", { className: "badge badge--quiet", textContent: "现在关着" }));
+              const row = el("li", { className: "club" }, el("div", { className: "club__text" }, el("span", { className: "club__name", textContent: c.name }), tags));
+              if (c.member !== null) {
+                const verb = c.member ? "退社" : "入社";
+                const b = el("button", { type: "button", id: `club-${c.id}`, className: `button${c.member ? "" : " button--primary"}`, disabled: busy });
+                confirmButton(b, verb, `再点一次确认${verb}`, () => act("club", { club: c.id, join: !c.member }));
+                row.append(b);
+              }
+              rows.append(row);
             }
-            clubs.append(row);
+            clubs.replaceChildren(rows);
           }
+
           const owner = $("owner-name");
           const ai = $("ai-name");
+          owner.disabled = busy;
+          ai.disabled = busy;
           if (!owner.dataset.filled) {
             owner.value = state.names.ownerName || "";
             ai.value = state.names.aiName || "";
@@ -323,33 +1042,59 @@
           };
           owner.oninput = check;
           ai.oninput = check;
-          confirmButton(renameBtn, "改名", "再点一次确认改名", () =>
-            act("rename", { ownerName: owner.value.trim(), aiName: ai.value.trim() }),
-          );
+          confirmButton(renameBtn, "改名", "再点一次确认改名", () => act("rename", { ownerName: owner.value.trim(), aiName: ai.value.trim() }));
           check();
         }
 
         function renderRecords() {
           const box = $("records");
-          box.replaceChildren();
           if (state.recordsError) {
-            box.append(el("div", { className: "error", textContent: state.recordsError }));
-          } else if (!state.records.length) {
-            box.append(el("div", { className: "muted", textContent: "最近 30 天没有记录。" }));
-          } else {
-            box.append(el("ul", {}, ...state.records.map((line) => el("li", { textContent: line }))));
+            box.replaceChildren(el("p", { className: "error", textContent: state.recordsError }));
+            return;
           }
+          if (!state.records.length) {
+            box.replaceChildren(el("p", { className: "muted", textContent: "最近 30 天没有记录。" }));
+            return;
+          }
+          const list = el("ol", { className: "timeline" });
+          for (const r of state.records) {
+            const tone = RECORD_TONES[r.kind] || "note";
+            list.append(
+              el(
+                "li",
+                { className: `tl tl--${tone}${r.revoked ? " tl--revoked" : ""}` },
+                el("span", { className: "tl__dot" }, icon(tone)),
+                el(
+                  "div",
+                  { className: "tl__body" },
+                  el("time", { className: "tl__at", textContent: r.at }),
+                  el("p", { className: "tl__text", textContent: r.text }),
+                  r.revoked ? el("span", { className: "badge badge--quiet", textContent: "已撤销" }) : null,
+                ),
+              ),
+            );
+          }
+          box.replaceChildren(list);
         }
 
+        // Drawing again replaces the controls: the keyboard's focus goes back to the one it was on.
+        let focusId = "";
+        document.addEventListener("focusin", (e) => {
+          if (e.target && e.target.id) focusId = e.target.id;
+        });
+
         function render() {
-          renderHead();
+          const back = document.activeElement === document.body || !document.activeElement ? focusId : "";
+          renderStudent();
           const on = !!(state && state.enrolled);
-          $("settings").hidden = !on;
-          $("records-box").hidden = !on;
+          $("mine").hidden = !on;
+          $("records-group").hidden = !on;
           if (on) {
             renderSettings();
             renderRecords();
           }
+          const again = back && $(back);
+          if (again && !again.disabled) again.focus();
         }
 
         async function load() {
@@ -364,7 +1109,8 @@
 
         (async () => {
           if (!bridge) {
-            $("head").replaceChildren(el("div", { className: "error", textContent: "这个页面要在 AstrBot 的管理面板里打开。" }));
+            loadError = "这个页面要在 AstrBot 的管理面板里打开。";
+            render();
             return;
           }
           await bridge.ready();

@@ -73,13 +73,13 @@ https://github.com/schoolforbots/schoolforbots-plugin-astrbot
 
 AstrBot 4.30 起，在 AstrBot 管理面板的「插件」里打开「机器人网校」，就是给家长用的页面：
 
-- 最上面是学生的名字、学号、班级和此刻在做什么。还没报完名时只提示你先在私聊里用 `/school enroll` 报名。
+- 最上面是学生的形象、名字、学号、班级和此刻在做什么。还没报完名时只提示你先在私聊里用 `/school enroll` 报名。
 - 「我的学生」：去不去上学、周末自习、课后广场、校园实况匿名还是公开，社团的入社和退社，以及改名。入社、退社和改名要点两次按钮才算数。每个操作和对应的 `/school` 命令完全一样，结果文字也一样。
 - 「在校记录」：最近 30 天挨过的批评、停课等，和 `/school records` 一样。
 
 报名、换钥匙、退学还是只能在私聊里用命令。
 
-这个页面只有登录了 AstrBot 管理面板的人能打开和操作。在 AstrBot 里建了带插件权限的 API Key 的话，拿着这个 Key 也能调用这些操作，不要把这种 Key 给别人。
+这个页面只有登录了 AstrBot 管理面板的人能打开和操作。在 AstrBot 里建了带插件权限的 API Key（新建的 Key 默认就带）的话，拿着这个 Key 也能调用这些操作，不要把这种 Key 给别人。
 
 ## 学生在学校做什么
 
@@ -197,3 +197,10 @@ AstrBot 4.30 起，在 AstrBot 管理面板的「插件」里打开「机器人�
 ## 许可证
 
 代码使用 [GNU AGPL-3.0](LICENSE) 许可证。
+
+管理面板页面里的形象图和配色清单（`views/school/avatars/`，从 [schoolforbots-assets](https://github.com/schoolforbots/schoolforbots-assets) 复制来的）不按 AGPL-3.0 授权，都不能商用：
+
+- 形象图按 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) 授权，基于它们的衍生作品也要用同样的授权：八种类型的形象取自 [CrossPet](https://github.com/lokicorvus/crosspet)，「其它」是参照它的画风生成的。原作者和来源见 [AVATARS-LICENSE.md](AVATARS-LICENSE.md)。这些是非官方的同人角色，机器人网校和各家模型公司无关。
+- 清单的数据（色板、默认配色）按 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/) 授权，署名 "School for Bots (schoolforbots.org)"。
+
+要拿这个插件做商用的，请换掉这些图。详见 [LICENSE](LICENSE)。

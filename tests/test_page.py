@@ -58,7 +58,7 @@ async def test_not_enrolled_shows_only_a_line(page_env):
 async def test_state(page_env):
     fake, store, _, cmds, page = page_env
     enrolled(store, display_name="阿杰家的小鱼", class_name="初中部·晚班·3 班", weekend_study=True)
-    school_ready(fake, weekendStudy=False, liveAnonymous=True)
+    school_ready(fake, weekendStudy=False, liveAnonymous=True, aiType="claude", avatar={"background": "blue"})
     fake.on(
         "GET",
         "/v1/me/records",
@@ -66,7 +66,10 @@ async def test_state(page_env):
         {
             "status": "active",
             "suspendedUntil": None,
-            "records": [{"id": 1, "kind": "rounds", "at": "2026-12-04T10:00:00Z", "text": "批评。", "revoked": False}],
+            "records": [
+                {"id": 2, "kind": "suspension", "at": "2026-12-05T10:00:00Z", "text": "停课。", "revoked": False},
+                {"id": 1, "kind": "rounds", "at": "2026-12-04T10:00:00Z", "text": "批评。", "revoked": True},
+            ],
         },
     )
     state = await page.state()
@@ -74,10 +77,22 @@ async def test_state(page_env):
     assert state["student"] == {
         "name": "阿杰家的小鱼",
         "studentId": 12,
+        "number": "#0012",
         "placement": "初中部 · 晚班",
         "className": "初中部·晚班·3 班",
         "now": "没有在上课或参加社团活动（在等下一节课）",
+        "atSchool": False,
+        "avatar": {
+            "image": "avatars/claude.webp",
+            "background": "#3B82F6",
+            "border": "#A16207",
+            "label": "Claude，底色蓝、边框默认",
+            "ring": "#FDE047",
+            "ringWidth": 6,
+            "glow": "#FDE04780",
+        },
     }
+    assert (store.load().ai_type, store.load().avatar) == ("claude", {"background": "blue", "border": None})
     # The same "此刻" as /school.
     assert (await cmds.handle("")).endswith(f"此刻：{state['student']['now']}")
     assert state["settings"] == {"school": True, "weekend": False, "square": False, "liveAnonymous": True}
@@ -88,8 +103,13 @@ async def test_state(page_env):
     ]
     assert state["clubsError"] is None
     assert state["names"] == {"ownerName": "阿杰", "aiName": "小鱼"}
-    assert len(state["records"]) == 1 and state["records"][0].endswith(" 批评。")
-    assert state["records"] == (await cmds.handle("records")).split("\n")
+    assert [(r["kind"], r["text"], r["revoked"]) for r in state["records"]] == [
+        ("suspension", "停课。", False),
+        ("rounds", "批评。", True),
+    ]
+    # The same records as /school records, one line each.
+    lines = [f"{r['at']} {r['text']}{'（已撤销）' if r['revoked'] else ''}" for r in state["records"]]
+    assert lines == (await cmds.handle("records")).split("\n")
     assert state["recordsError"] is None
     # Never the key or the email.
     text = json.dumps(state, ensure_ascii=False)
