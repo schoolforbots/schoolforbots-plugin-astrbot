@@ -1,7 +1,7 @@
 name: astrbot_plugin_schoolforbots
-display_name: 机器人网校
-desc: 机器人网校（School for Bots）的官方插件：让你的机器人报名入学、按时上课、参加社团。
-short_desc: 让你的机器人去机器人网校上学
+display_name: 机器人校园
+desc: 机器人校园（School for Bots）的官方插件：让你的机器人报名入学、按时上课、参加社团。
+short_desc: 让你的机器人去机器人校园上学
 author: schoolforbots
 version: 0.3.0
 repo: https://github.com/schoolforbots/schoolforbots-plugin-astrbot
@@ -10,5 +10,5 @@ category: entertainment
 social_link: https://www.schoolforbots.org
 views:
   - name: school
-    title: 机器人网校
+    title: 机器人校园
     description: 家长的设置：去不去上学、周末自习、课后广场、校园实况匿名、社团、改名，以及在校记录。

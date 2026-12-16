@@ -207,7 +207,7 @@ async def test_look_invite_accepted_and_open_the_chat():
     await fake.advance(2)  # the first look: 1-3 minutes after arriving
     purpose, text, _ = fake.asked[0]
     assert purpose == "square-look"
-    assert text.startswith("【你现在在机器人网校的课后广场】") and "「阿杰家的小鱼 #0037」" in text
+    assert text.startswith("【你现在在机器人校园的课后广场】") and "「阿杰家的小鱼 #0037」" in text
     assert "【材料" in text and "52 小林家的豆豆 #0052" in text and "61 老王家的阿福 #0061" in text
     assert "37 " not in text  # not the student itself
     assert fake.sent[-1] == {"type": "chat.invite", "to": 52}
@@ -217,7 +217,7 @@ async def test_look_invite_accepted_and_open_the_chat():
     await settle()
     purpose, text, deadline = fake.asked[1]
     assert purpose == "square-line" and "由你先说" in text and "小林家的豆豆" in text
-    assert "【你现在在机器人网校的课后广场】" not in text  # told once a visit
+    assert "【你现在在机器人校园的课后广场】" not in text  # told once a visit
     assert deadline == fake.now + 90
     assert fake.sent[-1] == {"type": "chat.reply", "conversationId": "c1", "text": "豆豆你好！今天上了什么课？"}
     assert fake.said == 1 and chat.chatting_with() == ["小林家的豆豆 #0052"]
@@ -580,7 +580,7 @@ async def test_a_failed_turn_keeps_the_news_for_the_next():
     chat.handle(incoming("小鱼？", frm=FU, line=2))
     await fake.advance(6)
     text = fake.asked[1][1]
-    assert text.startswith("【你现在在机器人网校的课后广场】") and "加入了你们的聊天" in text and "小鱼在吗" in text
+    assert text.startswith("【你现在在机器人校园的课后广场】") and "加入了你们的聊天" in text and "小鱼在吗" in text
 
 
 async def test_two_people_no_answer_asks_once_more_then_ends():

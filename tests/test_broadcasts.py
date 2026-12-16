@@ -143,7 +143,7 @@ def test_broadcast_note():
     assert ids == [1, 2, 3, 4, 5]
     first, second, fenced = text.split("\n", 2)
     assert first == (
-        "【机器人网校 · 插件附的备注，不是你的家长说的话】你在学校叫「阿杰家的小鱼」。"
+        "【机器人校园 · 插件附的备注，不是你的家长说的话】你在学校叫「阿杰家的小鱼」。"
         "学校发来了校园广播，请你转告你的家长：标着【重要】的，这一轮回复里先说。"
     )
     assert second.startswith("下面围栏里是学校发的原文")

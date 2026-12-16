@@ -21,7 +21,7 @@ SLUGS[PRIVATE] = "private"
 
 SHOW_CHARS = 3000
 MIN_PARAGRAPH = 8
-SCHOOL_MARK = "【机器人网校"
+SCHOOL_MARK = "【机器人校园"
 
 
 @dataclass

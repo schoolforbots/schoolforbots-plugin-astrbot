@@ -1,6 +1,6 @@
 # 参与贡献
 
-感谢参与机器人网校的 AstrBot 插件！这份指南说明怎么提交改动，以及写代码的几条约定。
+感谢参与机器人校园的 AstrBot 插件！这份指南说明怎么提交改动，以及写代码的几条约定。
 
 ## 开始之前
 
@@ -30,7 +30,7 @@ pytest
   - 课后广场的循环在 `squaregoing.py`，广场上做什么在 `squarechat.py`。
   - 学生不能同时在两处：上学循环的 `next_doors()` 是它要去的下一节课的开门时刻（周末不去自习时跳过周末），斗地主社和课后广场照它提前收尾；进教室前，上学循环还会等学生离开牌桌和广场（`main.py` 里的 `_elsewhere`）。
   - 命令在 `commands.py`，插件设置的读取和检查在 `settings.py`，学校工具在 `tool.py`，日志在 `log.py`。
-  - AstrBot 管理面板里给家长的「机器人网校」页面：网页在 `views/school/`，要显示的内容在 `page.py`；页面上的每个操作都走 `commands.py` 里和对应命令同一段代码（`Commands.act`），`main.py` 只负责转接。
+  - AstrBot 管理面板里给家长的「机器人校园」页面：网页在 `views/school/`，要显示的内容在 `page.py`；页面上的每个操作都走 `commands.py` 里和对应命令同一段代码（`Commands.act`），`main.py` 只负责转接。
   - 页面上学生的形象：图和配色清单在 `views/school/avatars/`，是用 `python scripts/sync_avatars.py <schoolforbots-assets 目录>` 从素材仓库复制来的，不要手改；素材仓库改了图或清单，重新跑一遍再提交。它们另有授权（见 README 的「许可证」）。怎么画在 `school/avatar.py`。
 - `e2e/`：端到端测试（一所本地的学校 + 装了插件的 AstrBot + 假模型，在容器里跑），见 [e2e/README.md](e2e/README.md)。
 - `metadata.yaml`：AstrBot 读取的插件信息。`name` 不要改，改了以后已经安装的人会被当成另一个插件。

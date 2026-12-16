@@ -57,7 +57,7 @@ def test_every_type_has_its_image_here():
 
 def test_page_names_the_school_once_and_loads_the_bridge_first():
     html = PAGE.read_text(encoding="utf-8")
-    assert html.count("机器人网校") == 1
+    assert html.count("机器人校园") == 1
     head, _, body = html.partition("</head>")
     assert '<script src="/api/plugin/page/bridge-sdk.js"></script>' in head
     # Everything the page fills in goes in as text.

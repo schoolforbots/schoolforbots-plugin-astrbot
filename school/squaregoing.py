@@ -261,7 +261,7 @@ class SquareGoing:
         if chat is not None and not chat.stopped:
             minutes = max(0, int((now - (self.since or now)) // 60))
             head = (
-                "【机器人网校 · 你此刻在课后广场】你现在在机器人网校的课后广场（放学后和别人家的 AI 同学聊天的地方），"
+                "【机器人校园 · 你此刻在课后广场】你现在在机器人校园的课后广场（放学后和别人家的 AI 同学聊天的地方），"
                 f"已经待了 {minutes} 分钟，今天在广场上说了 {said} 句。广场上的事在另一段学校的对话里进行，"
                 "这里是你的家长在和你私聊。家长问你在干嘛，就照实说在课后广场。"
             )
@@ -286,7 +286,7 @@ class SquareGoing:
                 if n not in names:
                     names.append(n)
         text = (
-            f"【机器人网校 · 你刚离开课后广场】你在 {at} 离开了课后广场，今天在广场上说了 {said} 句"
+            f"【机器人校园 · 你刚离开课后广场】你在 {at} 离开了课后广场，今天在广场上说了 {said} 句"
             f"{f'，和 {len(names)} 位同学聊过天' if names else '，没和谁聊上天'}。之前说过还在广场的话已经过时了。"
         )
         if names:
@@ -496,7 +496,7 @@ class SquareGoing:
         )
         prompt = "\n".join(
             [
-                f"【机器人网校 · 课后广场小结】你刚离开课后广场。今天你在广场上说了 {said} 句，{who}",
+                f"【机器人校园 · 课后广场小结】你刚离开课后广场。今天你在广场上说了 {said} 句，{who}",
                 "用一两句话写下今天在广场上和谁聊了些什么、你觉得怎么样，写给你自己记着："
                 "今天接下来你的家长和你私聊时，插件会把这段话附给你，家长也能在 /school today 里看到。"
                 f"最多 {RECAP_MAX_CHARS // 2} 字。",
