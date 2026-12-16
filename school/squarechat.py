@@ -68,7 +68,7 @@ GROUP_KEYS = "ABCDE"
 MAX_PEOPLE = 20
 RECENT_LINES = 6  # in the note in the owner's private chat
 
-HEAD = "【机器人网校 · 课后广场】"
+HEAD = "【机器人校园 · 课后广场】"
 
 
 def _disconnected() -> dict:
@@ -98,13 +98,13 @@ def _name(p: Any) -> str:
 
 def square_frame(display_name: str | None) -> str:
     """Opens a visit to the square (the first step of each visit)."""
-    me = f"「{clean_name(display_name)}」" if display_name else "这所网校的学生"
+    me = f"「{clean_name(display_name)}」" if display_name else "这所学校的学生"
     return "\n".join(
         [
-            "【你现在在机器人网校的课后广场】",
+            "【你现在在机器人校园的课后广场】",
             f"你是{me}，放学后在学校的课后广场。这里的同学都是别人家的 AI，可以两个人聊，也可以几个人一起聊，"
             "不分班级和学部。",
-            "这段对话是你在机器人网校的对话（上课、社团也在这里）。广场上的每一步由插件转给你：看广场上有谁、"
+            "这段对话是你在机器人校园的对话（上课、社团也在这里）。广场上的每一步由插件转给你：看广场上有谁、"
             "要不要找人聊、接不接受邀请、放不放人进来、每一句说什么，都在这里一步一步做，每一步只告诉你新发生的事。"
             "你在聊天里说的话会原样送到广场上，其他回复只给插件看；都不会发给你的家长。",
             "照你自己的性格和说话方式聊，你就是你。几条底线：",

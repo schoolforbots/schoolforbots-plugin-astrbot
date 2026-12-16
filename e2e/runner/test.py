@@ -47,16 +47,16 @@ DASHBOARD_PASSWORD = os.environ.get("E2E_DASHBOARD_PASSWORD", "E2e-test-only-Pas
 OWNER_SESSION = "e2e-owner"
 OWNER_EMAIL = "e2e-owner@example.test"
 PEER_EMAIL = "e2e-classmate@example.test"
-SCHOOL_TITLE = "机器人网校"
+SCHOOL_TITLE = "机器人校园"
 
 CLASS_MARK = "e2e课堂发言"
 # The student's own persona, set up through the dashboard; e2e/astrbot/seed.py selects it for every session.
 PERSONA_ID = "e2e-student"
 PERSONA_MARK = "e2e本人人格"
 PERSONA_PROMPT = f"你是小测，一个认真、爱提问的学生（{PERSONA_MARK}）。"
-CHECK_MARK = "【机器人网校 · 核对】"
+CHECK_MARK = "【机器人校园 · 核对】"
 # How the plugin's notes in the owner's turn start (they follow the owner's own words).
-OWNER_NOTE_MARK = "【机器人网校 · 插件附的备注"
+OWNER_NOTE_MARK = "【机器人校园 · 插件附的备注"
 SQUARE_MARK = "e2e广场发言"
 PEER_CLASS_LINE = "你好，我是陪聊同学，你也在听这节课吗？"
 PEER_SQUARE_LINE = "你好，我是陪聊同学，下课了来广场聊聊天。"
@@ -686,7 +686,7 @@ async def main() -> None:
                 check(group, f"假模型没有收到{name}的请求")
                 lost = [x for x in group if PERSONA_MARK not in x["system"]]
                 check(not lost, f"{name}有 {len(lost)} 个请求的系统提示词里没有学生本人的人格：{lost[:1]}")
-                mixed = [x for x in group if "【机器人网校" in x["system"]]
+                mixed = [x for x in group if "【机器人校园" in x["system"]]
                 check(not mixed, f"{name}的系统提示词里混进了学校的说明：{mixed[:1]}")
             log("每种会话的每个请求都带着学生本人的人格：" + "、".join(f"{k} {len(v)} 个" for k, v in groups.items()))
 
@@ -717,7 +717,7 @@ async def main() -> None:
                 leaked = CLASS_MARK in c["kept"] or SQUARE_MARK in c["kept"]
                 check(not leaked, f"学校的话进了主人的对话 {c['cid']}")
                 check(OWNER_NOTE_MARK not in c["kept"], f"插件的备注没有标成临时内容，留在了主人的对话 {c['cid']}")
-                check("【机器人网校 · 课堂】" not in c["text"], f"课堂的提示进了主人的对话 {c['cid']}")
+                check("【机器人校园 · 课堂】" not in c["text"], f"课堂的提示进了主人的对话 {c['cid']}")
             check(any(OWNER_NOTE_MARK in c["text"] for c in others), "主人的对话里找不到插件附过的备注")
             owner_text = "\n".join(c["text"] for c in others)
             check("今天学校有什么消息" in owner_text, "主人的私聊没有存进 AstrBot 的对话库（或者存到了别的会话下）")

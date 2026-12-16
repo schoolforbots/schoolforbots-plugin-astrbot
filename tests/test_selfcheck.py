@@ -35,7 +35,7 @@ def test_report_all_good():
 
 
 def test_report_flags_what_is_wrong():
-    probe = cap("核对", "You are a helpful assistant.\n\n【机器人网校 · 学校的人设】")
+    probe = cap("核对", "You are a helpful assistant.\n\n【机器人校园 · 学校的人设】")
     text = report(probe, {}, cap("私聊", BASE + "\n\n" + MEMORY), "/p")
     assert "本人人格「jingjing」：不在！" in text
     assert "混进了系统提示词！" in text

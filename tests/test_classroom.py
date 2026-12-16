@@ -94,7 +94,7 @@ async def test_welcome_and_question_flow():
     assert fake.sent == [{"type": "question", "text": "为什么春天会来？"}]
     purpose, text, deadline = fake.thought[0]
     assert purpose == "question"
-    assert text.startswith(room.frame + "\n\n【机器人网校 · 课堂】\n")
+    assert text.startswith(room.frame + "\n\n【机器人校园 · 课堂】\n")
     assert "上课了：初中部晚班一班，老师是王老师，今天是语文课《春》。" in text
     assert "第 1 段课文：盼望着，盼望着" in text
     assert deadline == fake.now + 60
@@ -412,7 +412,7 @@ async def test_frame_only_in_first_answered_step():
     assert len(texts) == 3
     # No answer to the first step: the frame goes again with the next one; after that, only the step.
     assert texts[0].startswith(room.frame) and texts[1].startswith(room.frame)
-    assert texts[2].startswith("【机器人网校 · 课堂】\n")
+    assert texts[2].startswith("【机器人校园 · 课堂】\n")
     assert "上课了" in texts[0] and "上课了" not in texts[1]
     room.stop()
 
@@ -425,10 +425,10 @@ async def test_now_note_while_in_class():
     fake.now += 125
     room.handle(event(1, {"kind": "segment", "index": 1, "text": "盼望着，盼望着"}))
     note = room.now_note()
-    assert "你现在正在机器人网校上初中部晚班一班的语文课《春》，已经上了 2 分钟。" in note
+    assert "你现在正在机器人校园上初中部晚班一班的语文课《春》，已经上了 2 分钟。" in note
     assert "第 1 段课文：盼望着，盼望着" in note
     room.handle(event(2, {"kind": "dismissal"}))
-    assert "【机器人网校 · 你已经下课了】" in room.now_note()
+    assert "【机器人校园 · 你已经下课了】" in room.now_note()
     assert "刚才上的是初中部晚班一班的语文课《春》" in room.now_note()
     fake.now += 3 * 3600 + 1
     assert room.now_note() is None

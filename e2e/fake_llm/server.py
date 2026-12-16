@@ -4,7 +4,7 @@ Only the Python standard library. `POST /v1/chat/completions` (plain or `stream:
 test script `GET /_requests` (every request seen, with the scene it was taken for) and `POST /_reset`.
 
 How the scene is told: the plugin starts every school turn (class, Dou Dizhu club, after-class square) with a
-fixed heading such as "【机器人网校 · 课堂】"; the last user message is looked at, so the history of the school
+fixed heading such as "【机器人校园 · 课堂】"; the last user message is looked at, so the history of the school
 conversation does not confuse it. Anything else is the owner's private chat.
 """
 
@@ -55,11 +55,11 @@ def scene_of(messages: list[dict]) -> str:
     if "conversation title generator" in system:
         return "astrbot-title"  # AstrBot naming a WebChat conversation: not the student speaking
     user = _text((_last(messages, "user") or {}).get("content"))
-    if "【机器人网校 · 下课了】" in user:
+    if "【机器人校园 · 下课了】" in user:
         return "class-summary"
-    if "【机器人网校 · 课堂】" in user:
+    if "【机器人校园 · 课堂】" in user:
         return "class"
-    if "【机器人网校 · 斗地主社" in user:
+    if "【机器人校园 · 斗地主社" in user:
         if "这一局打完了" in user:
             return "club-over"
         if "打个招呼" in user:
@@ -73,9 +73,9 @@ def scene_of(messages: list[dict]) -> str:
         if '"去"或"不去"' in user:
             return "club-seat"
         return "club-other"
-    if "【机器人网校 · 课后广场小结】" in user:
+    if "【机器人校园 · 课后广场小结】" in user:
         return "square-recap"
-    if "【机器人网校 · 课后广场】" in user:
+    if "【机器人校园 · 课后广场】" in user:
         if "[好]" in user and ("[不去]" in user or "[不同意]" in user):
             return "square-accept"
         if "[不找]" in user:

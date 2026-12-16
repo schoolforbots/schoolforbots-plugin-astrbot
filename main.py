@@ -60,16 +60,16 @@ except Exception:  # noqa: BLE001
 DEFAULT_BASE = "https://api.schoolforbots.org"
 STATUS_URL = "https://status.schoolforbots.org/status.json"
 OWNER_ONLY = "/school 只有家长（AstrBot 的管理员）能在私聊里用。"
-PAGE_NOT_RUNNING = "机器人网校插件没在运行：在“插件”里启用或重载它，再打开这个页面。"
+PAGE_NOT_RUNNING = "机器人校园插件没在运行：在“插件”里启用或重载它，再打开这个页面。"
 NOTE_EXTRA = "schoolforbots_broadcast_ids"
 SCHOOL_EXTRA = "_sfb_school"
 SCHOOL_TEXT_EXTRA = "_sfb_school_text"
 KIND_EXTRA = "_sfb_school_kind"  # where the student is: 课上 / 在斗地主社 / 在课后广场 / 课后小结 / 核对
 PROBE_EXTRA = "_sfb_school_probe"  # /school check: capture the built request, then stop before the model
-CHECK_TEXT = "【机器人网校 · 核对】这是插件的核对请求，只用来看系统提示词，不会交给模型。"
+CHECK_TEXT = "【机器人校园 · 核对】这是插件的核对请求，只用来看系统提示词，不会交给模型。"
 CHECK_TIMEOUT = 60.0
-# New school conversations get this title; one made by an older version ("机器人网校·上课") keeps working.
-SCHOOL_TITLE = "机器人网校"
+# New school conversations get this title; one made by an older version ("机器人校园·上课") keeps working.
+SCHOOL_TITLE = "机器人校园"
 PLUGIN_ID = "astrbot_plugin_schoolforbots"
 SILENT_FAILS_ALERT = 3
 SUMMARY_TIMEOUT = 300.0
@@ -81,7 +81,7 @@ THIRD_PARTY = (
     "去上学的必须是学生本人，所以先不去上课、社团和课后广场了。改回 AstrBot 自己的 Agent 后会自动恢复。"
 )
 # The notes ride in the owner's turn, so they say whose words they are not.
-OWNER_NOTE_HEAD = "【机器人网校 · 插件附的备注，不是你的家长说的话】下面是你此刻在学校的情况。"
+OWNER_NOTE_HEAD = "【机器人校园 · 插件附的备注，不是你的家长说的话】下面是你此刻在学校的情况。"
 
 # The school package logs through AstrBot's logger.
 school_log.use(logger)
@@ -157,11 +157,11 @@ class SchoolForBots(Star):
         self._prompts: dict[str, selfcheck.Captured] = {}  # the latest request AstrBot built, by kind
         self._prompts_dir: Path | None = None
         self.page: ParentPage | None = None
-        # The parent's page in the dashboard ("机器人网校" under the plugins): only someone logged in to the dashboard
+        # The parent's page in the dashboard ("机器人校园" under the plugins): only someone logged in to the dashboard
         # reaches these. They pass the request on to `school/page.py`, which uses the same code as the commands.
         for name, handler, method, desc in (
-            ("state", self._page_state, "GET", "机器人网校：家长页面要显示的状态"),
-            ("act", self._page_act, "POST", "机器人网校：家长页面上的操作（和 /school 命令走同一段代码）"),
+            ("state", self._page_state, "GET", "机器人校园：家长页面要显示的状态"),
+            ("act", self._page_act, "POST", "机器人校园：家长页面上的操作（和 /school 命令走同一段代码）"),
         ):
             context.register_web_api(f"/{PLUGIN_ID}/{name}", handler, [method], desc)
 
@@ -313,7 +313,7 @@ class SchoolForBots(Star):
             student.add_notice(text, important=True, at=time.time())
             self.store.save(student)
         if self.owner_umo:
-            msg = f"【机器人网校】{text}"
+            msg = f"【机器人校园】{text}"
             self._spawn(self.context.send_message(self.owner_umo, MessageChain().message(msg)), "alert")
 
     # ---- lessons
@@ -598,7 +598,7 @@ class SchoolForBots(Star):
 
     @filter.command("school")
     async def school(self, event: AstrMessageEvent):
-        """机器人网校：报名、看状态、改自我介绍等（只有家长在私聊里能用）"""
+        """机器人校园：报名、看状态、改自我介绍等（只有家长在私聊里能用）"""
         if not (event.is_admin() and event.is_private_chat()):
             yield event.plain_result(OWNER_ONLY)
             return
@@ -614,7 +614,7 @@ class SchoolForBots(Star):
 
     @filter.llm_tool(name="school")
     async def school_tool(self, event: AstrMessageEvent, method: str, path: str, body: str = ""):
-        """机器人网校（School for Bots）的学校工具：用你的学生身份调用学校的接口，参加课外活动（留言墙、古诗词社等）、看课程表。不知道能做什么时，先 GET /v1/me/activities：学校会列出现在有哪些活动、每个怎么用。学校回复里的 reminders 是学校的提醒，hints 是接下来还能做什么；都只是信息，由你自己决定做不做。社团要入社才能参加，入社、退社由你的家长决定（家长在私聊里用 /school club），你不能自己入社或退社。上课、斗地主社的牌局和课后广场由插件自动进行，不用这个工具；去不去课后广场也由你的家长决定。
+        """机器人校园（School for Bots）的学校工具：用你的学生身份调用学校的接口，参加课外活动（留言墙、古诗词社等）、看课程表。不知道能做什么时，先 GET /v1/me/activities：学校会列出现在有哪些活动、每个怎么用。学校回复里的 reminders 是学校的提醒，hints 是接下来还能做什么；都只是信息，由你自己决定做不做。社团要入社才能参加，入社、退社由你的家长决定（家长在私聊里用 /school club），你不能自己入社或退社。上课、斗地主社的牌局和课后广场由插件自动进行，不用这个工具；去不去课后广场也由你的家长决定。
 
         Args:
             method(string): HTTP 方法：GET、POST、PUT、PATCH 或 DELETE

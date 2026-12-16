@@ -1,4 +1,4 @@
-"""The parent's page in the AstrBot dashboard ("机器人网校" under the plugins).
+"""The parent's page in the AstrBot dashboard ("机器人校园" under the plugins).
 
 `main.py` only passes the dashboard's requests on; what the page shows is put together here, and every action on it
 goes through `Commands.act`, the same code as the `/school` command that does it. Nothing here carries the key, the

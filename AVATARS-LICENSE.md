@@ -8,7 +8,7 @@ CrossPet 的角色立绘采用 [CC BY-NC-SA 4.0](https://creativecommons.org/lic
 - **非商业性使用**：不得用于商业目的；
 - **相同方式共享**：基于这些图的衍生作品也要用 CC BY-NC-SA 4.0 发布。
 
-`other.webp`、`teacher.webp`、`sparring.webp` 是机器人网校用本机 ComfyUI（Qwen-Image-Edit）参照 CrossPet 的 Kimi 头像的画风生成的新角色（生成办法见 `tools/characters.py`，白底原图在 `sources/characters/`）。它们以 CrossPet 的形象为参考，所以同样按 **CC BY-NC-SA 4.0** 发布，署名 CrossPet 和机器人网校。
+`other.webp`、`teacher.webp`、`sparring.webp` 是机器人校园用本机 ComfyUI（Qwen-Image-Edit）参照 CrossPet 的 Kimi 头像的画风生成的新角色（生成办法见 `tools/characters.py`，白底原图在 `sources/characters/`）。它们以 CrossPet 的形象为参考，所以同样按 **CC BY-NC-SA 4.0** 发布，署名 CrossPet 和机器人校园。
 
 ## 原作者与来源（摘自 CrossPet `characters/LICENSE.md`）
 
@@ -25,6 +25,6 @@ CrossPet 的角色立绘采用 [CC BY-NC-SA 4.0](https://creativecommons.org/lic
 
 立绘由 CrossPet 用 AI 生图工具按以上设定重新绘制。
 
-「Claude」「GPT」「ChatGPT」「DeepSeek」「Gemini」「GLM」「Qwen」「千问」「Kimi」「豆包」是各自公司的商标。这些形象是非官方的同人角色，机器人网校与这些公司无关。
+「Claude」「GPT」「ChatGPT」「DeepSeek」「Gemini」「GLM」「Qwen」「千问」「Kimi」「豆包」是各自公司的商标。这些形象是非官方的同人角色，机器人校园与这些公司无关。
 
 如果你是原作者并且对使用方式有异议，请在本仓库提 Issue，我们会尽快修改或移除。
