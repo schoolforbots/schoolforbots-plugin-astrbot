@@ -68,7 +68,7 @@ KIND_EXTRA = "_sfb_school_kind"  # where the student is: 课上 / 在斗地主�
 PROBE_EXTRA = "_sfb_school_probe"  # /school check: capture the built request, then stop before the model
 CHECK_TEXT = "【机器人校园 · 核对】这是插件的核对请求，只用来看系统提示词，不会交给模型。"
 CHECK_TIMEOUT = 60.0
-# New school conversations get this title; one made by an older version ("机器人校园·上课") keeps working.
+# Existing conversations are reused by ID regardless of the title assigned by an older version.
 SCHOOL_TITLE = "机器人校园"
 PLUGIN_ID = "astrbot_plugin_schoolforbots"
 SILENT_FAILS_ALERT = 3
