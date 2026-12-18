@@ -2,7 +2,7 @@
 pytest==9.2.0
 pytest-asyncio==1.5.0
 ruff==0.17.6
-PyYAML==6.0.4
+PyYAML==6.0.5
 packaging==26.4
 # Already shipped with AstrBot; listed here so the tests can run without it.
 aiohttp==3.14.5
