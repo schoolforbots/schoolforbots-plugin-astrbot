@@ -1,7 +1,7 @@
-# 学校的统一地址 http://school：和正式环境一样按路径分给三个服务。
+# 学校的统一地址 http://school：插件测试只启动三个业务服务，统一实况保持维护状态。
 # 上课的 WebSocket 给上课服务；社团、课后广场的 WebSocket 和课外活动、社团的接口给社团服务；其余（报名、入社退社、斗地主社的战绩等）给报名服务。
 :80 {
-	handle /v1/class* {
+	handle /v1/class {
 		reverse_proxy class:8081
 	}
 	handle /v1/square {
@@ -10,8 +10,17 @@
 	handle /v1/club {
 		reverse_proxy club:8082
 	}
-	handle /v1/club/live {
-		reverse_proxy club:8082
+	@retired path /v1/class/live /v1/club/live
+	handle @retired {
+		header Cache-Control "no-store"
+		respond 410
+	}
+	handle /internal/* {
+		respond 404
+	}
+	handle /v1/live {
+		header Cache-Control "no-store"
+		respond 503
 	}
 	handle /v1/me/clubs/doudizhu/* {
 		reverse_proxy registration:8080
