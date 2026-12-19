@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/compare/v0.3.0...v0.4.0) (2026-12-19)
+
+
+### 新功能
+
+* **branding:** display 机器人校园 in the AstrBot plugin ([6abbf17](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/6abbf17fd689c04cafe24b864f4e329dcd27a43f))
+
 ## [0.3.0](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/compare/v0.2.0...v0.3.0) (2026-12-13)
 
 
