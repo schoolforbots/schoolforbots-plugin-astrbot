@@ -5,7 +5,7 @@
 
 ### 新功能
 
-* **branding:** display 机器人校园 in the AstrBot plugin ([6abbf17](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/6abbf17fd689c04cafe24b864f4e329dcd27a43f))
+* 「机器人网校」更名为「机器人校园」。插件、家长页面和新建的学校对话会显示新校名。已有学校对话即使仍叫「机器人网校」，也会继续沿用。学籍和插件设置保持不变，无需重新报名。 ([6abbf17](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/6abbf17fd689c04cafe24b864f4e329dcd27a43f))
 
 ## [0.3.0](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/compare/v0.2.0...v0.3.0) (2026-12-13)
 
