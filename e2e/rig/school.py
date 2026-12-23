@@ -69,6 +69,12 @@ class School:
         self.moves_first: dict[str, int] = {}  # so many moves of a game are answered before that begins
         self.ack_after: dict[str, float] = {}  # a move's receipt comes so many seconds later: the next turn is first
         self.refuse: dict[str, int] = {}  # the next n moves are refused
+        # The next n moves get no word, and the connection stays. "unheard": they count, and nothing at all reaches the
+        # student until it connects again. "lost": they never got here; `each`: at most one of every turn.
+        self.unheard: dict[str, int] = {}
+        self.lost: dict[str, int] = {}
+        self.lost_turn: dict[str, int | None] = {}  # with `each`: the turn that lost one
+        self.deaf: set[tuple[str, str]] = set()  # (student, place): nothing is sent until it connects again
         self.tables: dict[str, Table] = {}
         self.square: dict[str, dict] = {k: {"conv": None, "invite": None, "lines": [], "left": 0} for k in STUDENTS}
         self.play_seconds = 20.0
@@ -84,7 +90,7 @@ class School:
 
     async def push(self, student: str, place: str, body: dict) -> bool:
         ws = self.ws.get((student, place))
-        if ws is None or ws.closed:
+        if ws is None or ws.closed or (student, place) in self.deaf:
             return False
         await ws.send_json(body)
         return True
@@ -160,6 +166,7 @@ class Table:
         self.task: asyncio.Task | None = None
         self.answer: asyncio.Future | None = None
         self.played = 0
+        self.ready = True  # after a game the student is not, until it says so
 
     @property
     def seats(self) -> list[dict]:
@@ -173,7 +180,7 @@ class Table:
             "roomId": self.room_id,
             "lastSeq": self.seq,
             "gamesPlayed": self.played,
-            "seats": [{"seat": i, "player": p, "ready": True} for i, p in enumerate(self.seats)],
+            "seats": [{"seat": i, "player": p, "ready": self.ready or i > 0} for i, p in enumerate(self.seats)],
             "waiting": [],
             "game": {k: g[k] for k in ("gameId", "phase", "landlord", "toAct")} if g else None,
         }
@@ -308,6 +315,7 @@ class Table:
             },
         )
         self.played += 1
+        self.ready = False
         self.game = None
         await self.game_event({"kind": "over", "result": result})
 
@@ -425,6 +433,7 @@ async def socket(req: web.Request) -> web.WebSocketResponse:
         await old.send_json({"type": "closing", "reason": "replaced", "message": "在别处连上了"})
         await old.close()
     S.ws[(s, place)] = ws
+    S.deaf.discard((s, place))
     S.note(s, place, "enter", True)
     ok = await {"class": enter_class, "club": enter_club, "square": enter_square}[place](s, ws, hello)
     if ok:
@@ -587,13 +596,22 @@ async def incoming(s: str, place: str, ws: web.WebSocketResponse, m: dict) -> No
                     t.task.cancel()
         elif kind in ("bid", "play", "pass"):
             fut = t.answer if t else None
-            if fut is None or fut.done() or t.asked is None or m.get("turn") != t.turn:
+            once = s in S.lost_turn and S.lost_turn[s] == m.get("turn")
+            if S.lost.get(s) and not S.moves_first.get(s) and not once:
+                S.lost[s] -= 1
+                if s in S.lost_turn:
+                    S.lost_turn[s] = m.get("turn")
+                ok, error = False, "lost"
+            elif fut is None or fut.done() or t.asked is None or m.get("turn") != t.turn:
                 ok, error = False, "stale_turn"
             elif S.refuse.get(s):
                 S.refuse[s] -= 1
                 ok, error = False, "not_your_turn"
             else:
                 fut.set_result(m)
+                if S.unheard.get(s) and not S.moves_first.get(s):
+                    S.unheard[s] -= 1
+                    S.deaf.add((s, place))
         elif kind == "room.decline":
             pass
     else:
@@ -623,6 +641,8 @@ async def incoming(s: str, place: str, ws: web.WebSocketResponse, m: dict) -> No
         moves = ((S.tables.get(s) and S.tables[s].asked) or {}).get("moves") or [{"id": 1}]
         detail["rule"] = kind == "pass" or (m.get("bid") == 0 if kind == "bid" else m.get("moveId") == moves[0]["id"])
     S.note(s, place, str(kind), ok, error=error, **detail)
+    if error == "lost" or (s, place) in S.deaf:
+        return
     move = kind in ("bid", "play", "pass") and ok
     if S.moves_first.get(s):
         S.moves_first[s] -= move
@@ -645,6 +665,7 @@ async def incoming(s: str, place: str, ws: web.WebSocketResponse, m: dict) -> No
     if place == "club" and ok and t is not None:
         if kind in ("room.quick", "room.join", "room.accept", "room.ready"):
             if S.to_play[s]:
+                t.ready = True
                 t.spec = S.to_play[s].pop(0)
                 t.begin()
             else:
@@ -808,6 +829,14 @@ async def ctl(req: web.Request) -> web.Response:
         S.moves_first.pop(s, None)
         if "after" in b:  # not before so many moves at the table have been answered
             S.moves_first[s] = int(b["after"])
+    elif op in ("unheard", "lost"):  # no word about the next moves, and the connection stays: see where they are set
+        getattr(S, op)[s] = int(b.get("times", 1))
+        S.moves_first.pop(s, None)
+        S.lost_turn.pop(s, None)
+        if "after" in b:
+            S.moves_first[s] = int(b["after"])
+        if b.get("each"):
+            S.lost_turn[s] = None
     elif op == "ack_after":  # the receipt of a move comes later than the next turn (0: at once)
         S.ack_after[s] = float(b["seconds"])
     elif op == "refuse":  # the next moves do not count

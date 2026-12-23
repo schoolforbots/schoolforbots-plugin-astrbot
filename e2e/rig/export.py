@@ -353,7 +353,7 @@ def action_lines(log: list[dict], requests: list[dict], turns: dict[str, dict] |
                 ),
                 None,
             )
-            if found and x["accepted"]:
+            if found and (x["accepted"] or x.get("error") == "lost"):  # sent once, wherever it went
                 used.add(found["request"])
         out.append(
             {

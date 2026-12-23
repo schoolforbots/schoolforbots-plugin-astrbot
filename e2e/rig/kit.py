@@ -374,7 +374,8 @@ class Rig:
         for x in (self.a, self.b):
             await self.school("swallow", student=x.student, times=0)
             await self.school("ack_after", student=x.student, seconds=0)
-            await self.school("refuse", student=x.student, times=0)
+            for op in ("refuse", "unheard", "lost"):
+                await self.school(op, student=x.student, times=0)
             await self.school("close_club", student=x.student)
             await self.school("up", student=x.student, place="class")
             await self.school("up", student=x.student, place="club")

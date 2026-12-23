@@ -213,3 +213,12 @@ def test_an_action_names_the_request_it_came_from():
         *[("self", None)] * 4,
     ]
     assert len(export.unexplained(lines)) == 4
+
+
+def test_a_move_that_got_lost_was_the_answers_only_one():
+    """The student passes, that gets lost on the way, and the plugin passes for it: the second is not the student's."""
+    asked = {"student": "a", "request": "r1", "scene": "club-play", "ok": True, "reply": "不要", "replied": 10}
+    did = {"student": "a", "activity": "club", "kind": "pass", "turn": 5, "rule": True}
+    log = [{**did, "ts": 11, "accepted": False, "error": "lost"}, {**did, "ts": 24, "accepted": True}]
+    lines = export.action_lines(log, [asked])
+    assert [(x["source"], x["accepted"]) for x in lines] == [("self", False), ("fallback", True)]

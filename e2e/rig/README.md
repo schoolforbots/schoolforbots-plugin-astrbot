@@ -59,7 +59,19 @@ python e2e/rig/rig.py desk school '{"op":"up","student":"a","place":"square"}'  
 
 其他 `op`：`lesson`、`event`、`call`、`whisper`、`join`、`leave`、`dismiss`（课堂），`games`、`invite_table`、`end_game`、`play_seconds`（牌局），
 `invite`、`say`、`end_chat`（广场），`swallow`（收下但不回执，然后断线；`after` 是牌桌上先正常回执几手），
-`ack_after`（出牌的回执晚几秒，下一手先到），`refuse`（接下来几手不收），`cast`（广播）。
+`ack_after`（出牌的回执晚几秒，下一手先到），`refuse`（接下来几手不收，回执说没收），`cast`（广播）。
+
+牌桌上没等到学校确认，连接不断开（插件要自己决定怎么办）：
+
+```bash
+python e2e/rig/rig.py desk school '{"op":"unheard","student":"a","times":1}'            # 学校收到了，确认传不回来：确认和后面的事件都不送到，直到重新连接
+python e2e/rig/rig.py desk school '{"op":"lost","student":"a","times":1}'               # 学校没收到：那一手直接丢掉，不回确认
+python e2e/rig/rig.py desk school '{"op":"lost","student":"a","times":3,"each":true}'   # 同上，每一步最多丢一手：再交就收下
+python e2e/rig/rig.py desk school '{"op":"ack_after","student":"a","seconds":15}'       # 只丢了确认：插件只等 10 秒，后面的事件照常送到
+```
+
+`times` 是接下来几手，`0` 取消；`after` 是先正常收下几手。要让学生出牌、不让插件代出，用 `play_seconds` 调一手的时间：`60` 来得及再问她，`18` 来不及。
+丢掉的那一手在动作记录里是 `accepted: false`。场景见 `noword.py`：`no_word_hers`、`no_word_plugins`、`no_word_ever`。
 
 从没有学生开始：场景 `newcomer` 会清掉甲那边插件存的东西，再走一遍报名。单独跑它也可以。
 

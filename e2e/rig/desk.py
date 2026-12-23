@@ -54,7 +54,8 @@ async def main(argv: list[str]) -> int:
 
 
 async def play(rig: Rig, names: list[str]) -> int:
-    import matrix  # noqa: F401  # these two add their scenarios to the others
+    import matrix  # noqa: F401  # these three add their scenarios to the others
+    import noword  # noqa: F401
     import silence  # noqa: F401
     from scenarios import SCENARIOS
 
