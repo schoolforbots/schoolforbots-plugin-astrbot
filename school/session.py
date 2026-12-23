@@ -63,6 +63,8 @@ class Turn:
     lost: bool = False  # counted as never begun
     unsaid: Unsaid | None = None
     handle: Any = None  # the host's event
+    step: bool = False  # the school waits for the answer
+    late: list[str] = field(default_factory=list)  # corrections that go along with it
 
 
 @dataclass
@@ -91,7 +93,8 @@ class SchoolSession:
         self._clock = clock
         self._sleep = sleep
         self.turns: dict[str, Turn] = {}
-        self._late: list[str] = []  # corrections for the next step
+        self._late: list[str] = []  # corrections for the next message, whatever it is about
+        self._cut: list[Turn] = []  # stopped from outside with corrections: given or not, that is looked up
         self._misses = 0  # steps in a row the host never began
         self._fails = 0
         self._shut_until = 0.0
@@ -146,36 +149,58 @@ class SchoolSession:
     # ---- a turn
 
     async def turn(
-        self, text: str, wait_s: float, *, kind: str, probe: bool = False, claim: Iterable[str] = ()
+        self, text: str, wait_s: float, *, kind: str, probe: bool = False, step: bool = False, claim: Iterable[str] = ()
     ) -> Answer:
         """One turn in the school conversation, to its end or until the time is up. Raises CannotOpen."""
         why = self.host.closed()
         if why:
             raise CannotOpen(why)
         conv = await self.host.conversation()
-        t = Turn(text, kind, conv, probe=probe, at=self._clock())
+        t = Turn(text, kind, conv, probe=probe, step=step, at=self._clock())
+        until = t.at + wait_s
         claim = list(claim)
         if claim and not self.diary.claim(conv, t.id, claim):
             return Answer(t, reason="claim")
         for k in [k for k, x in self.turns.items() if self._clock() - x.at > KEEP_TURNS]:
             del self.turns[k]
+        if not probe:
+            t.late = await self._corrections()
+            t.text = "\n".join([*t.late, text])
         self.turns[t.id] = t
         if self._position is not None and kind == "课上":
             self._position.turn(t.id)
         try:
             await self.host.put(t)
-            a = await self._wait(t, self._clock() + wait_s)
+            a = await self._wait(t, until)
+            if not a.ok:
+                a.handed = bool(t.reached) and not probe and await self.host.handed(conv, t.id)
         except asyncio.CancelledError:
             t.expired = True
+            self._cut += [t] if t.late else []
             self.host.stop(t)
             raise
-        if not a.ok:
-            a.handed = bool(t.reached) and not probe and await self.host.handed(conv, t.id)
+        except Exception:
+            self._late = t.late + self._late
+            raise
+        if not a.handed:
+            self._late = t.late + self._late
         if claim and not a.ok:
             self.diary.finish(t.id, False)
         if a.ok or t.reached:
             self._open()
         return a
+
+    async def _corrections(self) -> list[str]:
+        """What the student has not been told yet about its late answers."""
+        for t in list(self._cut):
+            if t.reached and not t.done.done():
+                await asyncio.wait({t.done}, timeout=STOP_WAIT_S)
+            given = t.reached and await self.host.handed(t.conv, t.id)
+            if t in self._cut:
+                self._cut.remove(t)
+                self._late = self._late if given else t.late + self._late
+        late, self._late = self._late, []
+        return late
 
     async def _wait(self, t: Turn, until: float) -> Answer:
         gone = 0
@@ -217,7 +242,7 @@ class SchoolSession:
         self.diary.finish(turn_id, well, owner_chat=False)
         if t.done.done():
             return
-        if t.expired and well and text.strip():
+        if t.step and t.expired and well and text.strip():
             self._answered_late(t)
         t.done.set_result((reason, text))
 
@@ -247,11 +272,9 @@ class SchoolSession:
                 self._missed()
         if self._why is not None and self._clock() < self._shut_until:
             return Unsaid(False)
-        late, self._late = self._late, []
         try:
-            a = await self.turn("\n".join([*late, text]), left, kind=kind)
+            a = await self.turn(text, left, kind=kind, step=True)
         except CannotOpen as e:
-            self._late = late + self._late
             self._shut(str(e))
             return Unsaid(False)
         if a.ok:
@@ -259,8 +282,6 @@ class SchoolSession:
             self.diary.over("model")
             return a.text
         _log.warning("school step %s: %s%s", purpose, a.reason, "" if a.handed else ", not handed over")
-        if not a.handed:
-            self._late = late + self._late
         if a.refused and not a.turn.reached:
             self._missed()
         elif a.handed:

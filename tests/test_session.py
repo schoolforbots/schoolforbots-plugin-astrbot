@@ -306,3 +306,73 @@ async def test_an_answer_after_the_lesson_ended_is_told_once(host, before):
     assert str(line) == "你答得太晚，没有发出去"
     await ask(host)
     assert "更正" not in host.turns[-1].text
+
+
+async def _late(host):
+    """A step that waited in the queue too long and was answered after all."""
+    host.plan = ["queue"]
+    line = Line(await ask(host, seconds=0.03), lambda why: why)
+    assert str(line) == "插件没有转交"
+    host.session.done(host.turns[-1].id, "completed", "你好呀豆豆")
+
+
+def _over(host):
+    """The lesson is over and its summary goes back."""
+    t = host.session._clock()
+    return host.diary.add("lesson:7", "lesson", start=t, end=t, conv="school", facts={"what": "语文课"}, back=t)
+
+
+@pytest.mark.parametrize("cut", [None, "queue", "slow"])
+async def test_a_correction_goes_with_the_summary_when_no_step_comes_any_more(host, monkeypatch, cut):
+    """The next step never came, or was still in the queue when the lesson ended, or the student was already thinking
+    about it (then it has read the correction): it stands in the conversation once."""
+    monkeypatch.setattr(ss, "MIN_LEFT", 0.0)
+    await _late(host)
+    if cut:
+        host.plan = [cut]
+        step = asyncio.create_task(ask(host))
+        await asyncio.sleep(0.02)
+        step.cancel()
+        await asyncio.gather(step, return_exceptions=True)
+    host.plan = ["queue"]  # the first try to send the summary does not get through either
+    item = _over(host)
+    assert await host.session.send_back(item, "课后小结", 0.05, kind="课后") is None
+    assert await host.session.send_back(item, "课后小结", 5, kind="课后") == "好的"
+    assert await ask(host) == "好的"
+    read = [t.text for t in host.turns if t.id in host.history]
+    assert "\n".join(read).count(ss.CORRECTION) == 1
+    assert read[0].startswith(ss.CORRECTION) and (cut == "slow" or read[0].endswith("课后小结"))
+
+
+async def test_a_correction_waits_while_the_conversation_is_shut(host, monkeypatch):
+    monkeypatch.setattr(ss, "MIN_LEFT", 0.0)
+    await _late(host)
+    host.why = "打不开"
+    assert await host.session.send_back(_over(host), "课后小结", 5, kind="课后") is None
+    host.why = None
+    assert await host.session.send_back(host.diary.item("lesson:7"), "课后小结", 5, kind="课后") == "好的"
+    assert host.turns[-1].text == f"{ss.CORRECTION}\n课后小结"
+
+
+async def test_a_summary_nobody_waits_for_any_more_needs_no_correction(host):
+    """Its reply was never meant for the school: nothing has to be put right."""
+    host.plan = ["queue"]
+    item = _over(host)
+    assert await host.session.send_back(item, "课后小结", 0.03, kind="课后") is None
+    host.session.done(host.turns[-1].id, "completed", "记住了")
+    assert await ask(host) == "好的" and "更正" not in host.turns[-1].text
+
+
+async def test_the_step_after_a_cancelled_one_is_told_once(host, monkeypatch):
+    """The lesson goes on: the correction is in the next step she reads, and not again."""
+    monkeypatch.setattr(ss, "MIN_LEFT", 0.0)
+    await _late(host)
+    host.plan = ["queue"]
+    step = asyncio.create_task(ask(host))
+    await asyncio.sleep(0.02)
+    step.cancel()
+    await asyncio.gather(step, return_exceptions=True)
+    await ask(host)
+    assert host.turns[-1].text.startswith(ss.CORRECTION)
+    await ask(host)
+    assert "更正" not in host.turns[-1].text
