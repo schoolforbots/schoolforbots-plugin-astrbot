@@ -179,6 +179,7 @@ class ClubTable:
         diary: Any = None,
         tell_over: Callable[[dict, str], Awaitable[Any]] | None = None,
         settle_plays: Callable[[], Awaitable[Any]] | None = None,
+        reconnect: Callable[[], Any] | None = None,
         clock: Callable[[], float] = now,
         rand: Callable[[], float] = _random.random,
         sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
@@ -187,7 +188,8 @@ class ClubTable:
         """`can_open` really opens the student's conversation: why not, or None. `on_sit`: about to take a seat.
         `on_pause(seconds, why)`: it cannot go on for now. `diary` keeps the games; `tell_over(item, text)` sends a
         result back to the student's conversation, once. `settle_plays()`: what became of the last step that had moves
-        made for the student with it."""
+        made for the student with it. `reconnect()`: drop the connection and come back; the school then says how things
+        stand."""
         self._think = think
         self._send = send
         self._can_open = can_open
@@ -196,6 +198,7 @@ class ClubTable:
         self._diary = diary
         self._tell_over = tell_over
         self._settle_plays = settle_plays
+        self._reconnect = reconnect
         self._news: list[Any] = []  # what the student is told with the next step
         self._want_more = want_more
         self._today = today
@@ -238,6 +241,8 @@ class ClubTable:
         self._again = False
         self._framed_game: int | None = None  # the game whose rules the student has been given
         self._own: tuple[Any, Any, str] | None = None  # the last move it chose itself: game, turn, what
+        self._shown: tuple[Any, float] | None = None  # the last step the school showed: game, turn
+        self._late_look: tuple[Any, Any] | None = None  # the step looked up once more after its time was over
         self._mind = asyncio.Lock()
         self._last_react_at = 0.0
         self._reacts_this_game = 0
@@ -795,6 +800,8 @@ class ClubTable:
     def _made(self, game_id: Any, step: Mapping[str, Any]) -> None:
         """The school's record of a step. At the student's seat it says who made the move: the school (`auto`: out of
         time, in trustee), the plugin, or the student itself."""
+        if isinstance(step.get("turn"), int):
+            self._shown = game_id, step["turn"]
         if self._diary is None or self.my_seat is None or step.get("seat") != self.my_seat or game_id is None:
             return
         self._diary.play_seen(game_id, step.get("turn"), step_text(step), by_school=bool(step.get("auto")))
@@ -810,6 +817,7 @@ class ClubTable:
         self._diary.plays_stand(game_id, yt.get("turn"))
 
     def _on_over(self, result: Mapping[str, Any], replayed: bool) -> None:
+        self._shown = result.get("gameId"), float("inf")
         self._set_to_act(None, replayed)
         self.phase = None
         self._turn = None
@@ -864,12 +872,20 @@ class ClubTable:
         try:
             while True:
                 self._again = False
+                self._still_open(yt)
                 done = await self._play_turn(key)
                 if done or not self._again or self._current(key) is None:
                     break
         finally:
             if self._busy_turn == key:
                 self._busy_turn = None
+
+    def _still_open(self, yt: Mapping[str, Any]) -> None:
+        """The school asks for this step (again): a move the student sent for it before did not count."""
+        if self._own is not None and self._own[:2] == (yt.get("gameId"), yt.get("turn")):
+            self._own = None
+        if self._diary is not None:
+            self._diary.play_open(yt.get("gameId"), yt.get("turn"))
 
     def _current(self, key: str) -> dict | None:
         t = self._turn
@@ -939,6 +955,7 @@ class ClubTable:
             self._own = now.get("gameId"), now.get("turn"), play_text(now, body)
             if self._diary is not None:
                 self._diary.play_chose(*self._own)
+            self._again = False  # asked again while it was thinking: this is the answer to that too
             ack = await self._do_send(body)
             if ack.get("ok"):
                 if self._diary is not None:
@@ -952,8 +969,8 @@ class ClubTable:
                 continue
             if code in ("stale_turn", "not_your_turn"):
                 return True
-            if code == "disconnected":
-                return False  # the school sends this step again after the reconnect
+            if code in NO_WORD:  # never another move in its place: the school's record says whether it counted
+                return self._no_word(now, code)
             self._log(f"出牌没交上：{code}")
             break
         yt = self._current(key)
@@ -963,14 +980,34 @@ class ClubTable:
         move = yt.get("gameId"), yt.get("turn"), play_text(yt, body)
         if self._diary is not None:  # before it is sent: the next turn may be here before the school's word about it
             self._diary.play_sent(*move, own=self._own[2] if self._own and self._own[:2] == move[:2] else None)
+        self._again = False
         ack = await self._do_send(body)
         code = _err(ack).get("code")
         if self._diary is not None:
             self._diary.play_result(*move[:2], True if ack.get("ok") else None if code in NO_WORD else False)
+        if code in NO_WORD:
+            return self._no_word(yt, code)
         if not ack.get("ok") and code not in ("stale_turn", "not_your_turn"):
             self._log(f"保底的一手也没交上：{code}")
-            return code != "disconnected"
         return True
+
+    def _no_word(self, yt: Mapping[str, Any], code: str) -> bool:
+        """A move was sent and no word came back. True: the school's record has the step, or there is no use in looking
+        any more. False: the school says after the reconnect whether it counted, and if not, asks for it again."""
+        step = yt.get("gameId"), yt.get("turn")
+        if self._shown is not None and self._shown[0] == step[0] and self._shown[1] >= (step[1] or 0):
+            return True
+        if code == "disconnected" or self._reconnect is None:
+            return False
+        due, bank = parse_time(yt.get("deadline")), yt.get("timeBankSeconds")
+        if due is None or self._clock() > due + (bank if isinstance(bank, int | float) else 0):
+            if self._late_look == step:  # looked once: the school plays it now, there is nothing to send any more
+                return True
+            self._late_look = step
+        self._log("学校没有回话，重新连接，看这一手算没算")
+        self._reconnect()
+        self._again = False  # only what the school says from now on counts
+        return False
 
     # ---- reactions
 

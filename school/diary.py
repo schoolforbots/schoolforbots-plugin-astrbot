@@ -411,6 +411,13 @@ class Diary:
             p["own"] = what
             self.save()
 
+    def play_open(self, game_id: Any, turn: Any) -> None:
+        """The school asks for this move (again): one the student sent for it before did not count."""
+        p = self._play(game_id, turn)
+        if p is not None and p.get("own") is not None:
+            p["own"] = None
+            self.save()
+
     def play_result(self, game_id: Any, turn: Any, took: bool | None) -> None:
         """What the school said to it. `took` None: no word, it may or may not have got there."""
         p = self._play(game_id, turn)

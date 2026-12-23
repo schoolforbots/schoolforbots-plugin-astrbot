@@ -440,6 +440,10 @@ class ClubGoing:
                 return {"type": "ack", "id": "", "ok": False, "error": {"code": "disconnected", "message": "连接断了"}}
             return await link.send(body)
 
+        def reconnect() -> None:
+            if self._link is not None:
+                self._link.drop()
+
         table = ClubTable(
             self._think,
             send,
@@ -456,6 +460,7 @@ class ClubGoing:
             diary=self._diary,
             tell_over=self._tell_over,
             settle_plays=self._settle_plays,
+            reconnect=reconnect,
             clock=self._clock,
             rand=self._rand,
         )

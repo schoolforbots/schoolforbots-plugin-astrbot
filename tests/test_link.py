@@ -242,6 +242,34 @@ async def test_club_hello_resume_and_room_seq(club):
     assert end.welcomed and end.closing["reason"] == "club_closed"
 
 
+@pytest.mark.parametrize("kind", ["bid", "play", "pass", "react"])
+async def test_a_move_waits_less_for_its_word_and_the_connection_can_be_dropped(club, kind, monkeypatch):
+    """There has to be time left to ask the student again; anything else waits as long as ever."""
+    monkeypatch.setattr("school.link.MOVE_ACK_TIMEOUT", 0.1)
+
+    async def script(ws, frames):
+        hello = await recv(ws, frames)
+        await ws.send_json({"type": "ack", "id": hello["id"], "ok": True})
+        await ws.send_json(club_welcome())
+        await recv(ws, frames)  # the move: no word about it
+        async for _ in ws:
+            pass
+
+    club["script"] = script
+    link = ClubLink(club["url"], "k", club="doudizhu", on_message=lambda m: None, ack_timeout=0.5)
+    task = asyncio.ensure_future(link.run())
+    await asyncio.sleep(0.05)
+    began = asyncio.get_running_loop().time()
+    got = await link.send({"type": kind})
+    took = asyncio.get_running_loop().time() - began
+    assert got["error"]["code"] == "timeout"
+    assert took < 0.4 if kind != "react" else took >= 0.45
+    assert not task.done()
+    link.drop()
+    end = await asyncio.wait_for(task, 2)
+    assert end.welcomed and end.closing is None  # like a lost network: the caller connects again
+
+
 async def test_club_welcome_without_room_and_room_left(club):
     async def script(ws, frames):
         hello = await recv(ws, frames)

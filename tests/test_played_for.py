@@ -456,7 +456,7 @@ async def test_asked_again_for_the_step_that_got_lost(at_table, then):
     assert t.told[2] == want.get(then, [BY_PLUGIN + "出 单牌（3）"])
 
 
-# 15. its own move, whose receipt got lost
+# 15. its own move, whose receipt got lost (every way that can go: test_no_word.py)
 
 
 @pytest.mark.parametrize("event_first", [False, True])
@@ -467,19 +467,18 @@ async def test_its_own_move_was_the_one_that_counted(at_table, event_first):
 
     async def send(body):
         sent.append(body.get("moveId"))
-        if len(sent) == 1:
-            return no("timeout")
         t.table._send = inner
         if event_first:
             await t.event(play(1, OTHER))
-        return no("stale_turn")
+        return no("timeout")
 
     t.table._send = send
     await t.turn(1, moves=moves)
     if not event_first:
         await t.event(play(1, OTHER))
+    assert sent == [2]  # the plugin puts nothing in its place
     await t.turn(4)
-    assert sent == [2, 1] and t.told == [[], []]
+    assert t.told == [[], []]
 
 
 @pytest.mark.parametrize("then", ["the word", "the next turn", "a restart"])
@@ -513,13 +512,16 @@ async def test_its_own_move_after_one_for_it_got_lost(at_table, then):
 
 
 async def test_its_own_move_did_not_get_there(at_table):
+    """The school asks again, and it has no answer any more: only then the plugin plays."""
     moves = [{"id": 1, **MOVE}, {"id": 2, **OTHER}]
-    t = await at_table("2. 单牌（4）", GOOD)
+    t = await at_table("2. 单牌（4）", failed(), GOOD)
     t.fake.acks["play"] = [no("timeout"), OK]
+    await t.turn(1, moves=moves)
+    assert t.fake.types().count("play") == 1
     await t.turn(1, moves=moves)
     await t.event(play(1, MOVE))
     await t.turn(4)
-    assert t.told == [[], [BY_PLUGIN + "出 单牌（3）"]]
+    assert t.told == [[], [], [BY_PLUGIN + "出 单牌（3）"]]
 
 
 # 16. an answer after the time was up
