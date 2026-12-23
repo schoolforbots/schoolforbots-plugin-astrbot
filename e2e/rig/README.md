@@ -1,0 +1,57 @@
+# 双实例测试环境
+
+两个真的 AstrBot（各带一名学生），接一个假学校和一个假模型。不连外网，不用任何真实账号和钥匙，名字和句子都是编的。
+学校服务端的完整流程由 `e2e/run.py` 测；这里专门测“学生始终是她自己”：告知、断线、重启、代出、核对和提醒。
+
+需要 Docker（带 Compose）和 Python 3.12 以上。
+
+## 启动、导出、清理
+
+```bash
+python e2e/rig/rig.py test out.jsonl   # 一条命令：启动两个实例，跑完全部场景，导出记录，然后清掉
+```
+
+分开做：
+
+```bash
+python e2e/rig/rig.py up               # 启动，留着
+python e2e/rig/rig.py run              # 跑全部场景；后面写名字就只跑那几个
+python e2e/rig/rig.py export out.jsonl # 导出 E05 记录，每行一个 JSON
+python e2e/rig/rig.py down             # 停掉并删掉它自己的容器、网络和数据
+```
+
+`RIG_NAME` 是这套环境的名字（默认 `schoolforbots-astrbot-rig`），容器、网络和数据卷都带着它，`down` 只清带这个名字的。
+不发布端口，可以同时跑几套。`RIG_RATE` 改宿主每分钟的条数上限（默认同宿主：每 60 秒 30 条）。
+
+旧版本：`rig.py up --plugin v0.4.0` 用旧版插件启动，`rig.py upgrade` 换成现在的代码并重启，数据不变。
+
+## 手动操作
+
+`python e2e/rig/rig.py desk 命令`：
+
+| 命令 | 作用 |
+|---|---|
+| `clock +9m`、`clock +6d` | 把两个实例、学校和模型的时间一起往前拨 |
+| `say a 你好`、`say a 你好 home2` | 甲的家长在一个私聊里说一句（Git Bash 里打 `/school` 要先设 `MSYS_NO_PATHCONV=1`） |
+| `switch a persona=off memory=off` | 甲的人格、合成记忆带不上（`on`、`off`、`unknown`） |
+| `session a blocked`、`session a open` | 甲的会话打不开、恢复 |
+| `crash a`、`reload a` | 强制结束宿主进程（自动重启）、重载插件 |
+| `model '{"student":"a","scenes":["owner"],"mode":"error"}'` | 模型下一次报错；`mode` 还有 `empty`、`bad`、`hang`（配 `seconds`） |
+| `school '{"op":"..."}'` | 学校的动作，见下面 |
+
+广场断线、维护和恢复：
+
+```bash
+python e2e/rig/rig.py desk school '{"op":"cut","student":"a","place":"square","down":true}'  # 断线，连不上
+python e2e/rig/rig.py desk school '{"op":"square_maintenance","student":"a"}'                # 维护
+python e2e/rig/rig.py desk clock +9m                                                         # 10 分钟以内；+11m 是超过
+python e2e/rig/rig.py desk school '{"op":"up","student":"a","place":"square"}'                # 恢复
+```
+
+其他 `op`：`lesson`、`event`、`call`、`whisper`、`dismiss`（课堂），`table`、`invite_table`、`end_game`、`play_seconds`（牌局），
+`invite`、`say`、`end_chat`（广场），`swallow`（收下但不回执，然后断线），`cast`（广播）。
+
+## 记录
+
+从插件外面收：假模型收到的请求、假学校收到的动作、宿主自己的对话库（只读）和发到私聊的提醒。只写代号和计数。
+字段见 `export.py` 开头。真机上没有跑过这套环境，它也不能代替真机。

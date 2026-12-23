@@ -1,0 +1,7 @@
+name: astrbot_plugin_rig_switches
+display_name: 测试环境的开关
+desc: 只在测试环境里用：合成记忆、去掉人格、让会话打不开、群聊
+version: 1.0.0
+author: schoolforbots
+repo: https://github.com/schoolforbots/schoolforbots-plugin-astrbot
+astrbot_version: ">=4.30.0,<5"
