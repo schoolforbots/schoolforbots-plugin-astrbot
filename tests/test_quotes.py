@@ -63,3 +63,7 @@ def test_the_schools_text_gets_numbers_only_when_it_is_clear_who_is_meant():
     text = "示例同学答得好，豆豆也不错，示例同学 #0042 再说一句，阿福坐下。\n示例同学下课了"
     out = "示例同学 #0042答得好，豆豆也不错，示例同学 再说一句，阿福坐下。\n示例同学 #0042下课了"
     assert number_names(text, people) == out
+    # Every sentence is a place of its own.
+    text = "今天碰到示例同学，示例同学很高兴。我也喜欢示例同学！明天还找示例同学吗？"
+    out = "今天碰到示例同学 #0042，示例同学很高兴。我也喜欢示例同学 #0042！明天还找示例同学 #0042吗？"
+    assert number_names(text, people) == out

@@ -26,7 +26,7 @@ from typing import Any
 from .calendar import school_tz
 from .clock import now
 from .log import log as _log
-from .prompts import clean_name
+from .prompts import clean_name, number_names
 from .quotes import without_quotes
 from .store import _write_atomic
 
@@ -301,6 +301,8 @@ class Diary:
         self.forget_words(item_id)
         if it is None or not clean:
             return None
+        if it["kind"] == "square":
+            clean = number_names(clean, [(m["sid"], m["name"]) for m in it["facts"]["mates"]])
         it["body"] = clean
         self.save()
         return clean

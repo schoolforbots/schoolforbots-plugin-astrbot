@@ -17,6 +17,7 @@ from collections.abc import Iterable
 SILENT = "[沉默]"
 
 _NUMBER = re.compile(r"\s*#(\d+)$")
+_SENTENCE = re.compile(r"(?<=[。！？!?\n])")
 
 QUOTES = "\"'“”‘’「」『』"
 _EDGE_QUOTES = re.compile(f"^[{re.escape(QUOTES)}]+|[{re.escape(QUOTES)}]+$")
@@ -66,16 +67,16 @@ def clean_name(name: str | None, student_id: object = None) -> str:
 
 
 def number_names(text: str, people: Iterable[tuple[int | None, str | None]]) -> str:
-    """The school's own text with each classmate's number behind its name, once per line. Only when the name is one
-    classmate's alone: with two of the same name nobody knows which one is meant."""
+    """A text of the school's or a recap of the student's, with each classmate's number behind its name, once in every
+    sentence. Only when the name is one classmate's alone: with two of the same name nobody knows which one is meant."""
     known: dict[str, set[str]] = {}
     for sid, name in people:
         full = clean_name(name, sid)
         base = _NUMBER.sub("", full)
         if len(base) > 1 and base != full:
             known.setdefault(base, set()).add(full)
-    lines = []
-    for line in str(text).split("\n"):
+    out = []
+    for line in _SENTENCE.split(str(text)):
         for base, fulls in sorted(known.items(), key=lambda x: -len(x[0])):
             first = True
 
@@ -87,8 +88,8 @@ def number_names(text: str, people: Iterable[tuple[int | None, str | None]]) -> 
                 return m.group(0) if had is not None or len(fulls) > 1 else next(iter(fulls))
 
             line = re.sub(rf"{re.escape(base)}(\s*#\d+)?", put, line)
-        lines.append(line)
-    return "\n".join(lines)
+        out.append(line)
+    return "".join(out)
 
 
 def step_prompt(

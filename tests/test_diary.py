@@ -224,6 +224,17 @@ def test_the_visit_in_words(book):
     assert "和甲同学 #0042（说了 3 句）、乙同学 #0077（说了 2 句）聊天，你说了 1 句" in line
 
 
+def test_a_recap_names_classmates_with_their_numbers(book):
+    book.square_enter()
+    book.square_line(42, "甲同学 #0042")
+    book.square_line(77, "乙同学")
+    act = book.square_over()["id"]
+    book.heard(act, "蓝色灯塔在第七个雨夜忽然唱起了歌谣", name="甲同学 #0042")
+    book.write(act, "碰到了甲同学和乙同学。甲同学很会讲故事。")
+    text = "\n".join(book.lines(book.for_owner_chat("home"), "home"))
+    assert "碰到了甲同学 #0042和乙同学 #0077。甲同学 #0042很会讲故事。" in text
+
+
 def test_two_classmates_with_the_same_name(book):
     # 学号-5
     book.square_enter()
