@@ -485,7 +485,8 @@ class SchoolForBots(Star):
             return False
         if not event.is_private_chat():
             return False
-        return self.owners.is_owner(event.unified_msg_origin, event.get_platform_id(), event.get_sender_id())
+        who = (event.unified_msg_origin, event.get_platform_id(), event.get_sender_id())
+        return self.owners.is_owner(*who, admin=event.is_admin())
 
     def alert(self, text: str) -> None:
         """Keep the alert for /school, and send it to the owner's private chat when we know it."""

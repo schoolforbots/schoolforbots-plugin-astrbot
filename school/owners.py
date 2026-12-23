@@ -64,8 +64,11 @@ class Owners:
             if p not in self.people:
                 self.people = [*self.people, p]
 
-    def is_owner(self, umo: str, platform: str, sender: Any) -> bool:
-        """Whether this private message is an owner's."""
+    def is_owner(self, umo: str, platform: str, sender: Any, *, admin: bool) -> bool:
+        """Whether this private message is an owner's. `admin`: whether its sender is one now; one who no longer is
+        does not hear of school (until it is again)."""
+        if not admin:
+            return False
         if [str(platform), str(sender or "")] in self.people:
             return True
         if umo not in self.chats:
