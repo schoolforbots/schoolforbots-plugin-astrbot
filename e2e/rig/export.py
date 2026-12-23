@@ -179,12 +179,20 @@ def split(messages: list[dict]) -> tuple[list[str], list[str]]:
     )
 
 
+AFTER_TOOL = "owner-tool-result"  # the scene of a request with a tool's answer, whichever conversation it is in
+
+
+def scene_in(r: dict, conv: dict | None, begun: dict[str, str]) -> str:
+    """Where a request belongs. After a tool that is where its turn began (`begun`: turn -> scene of its first)."""
+    return begun.get(conv["turn"], r["scene"]) if conv and r["scene"] == AFTER_TOOL else r["scene"]
+
+
 def model_line(r: dict, conv: dict | None, truth: dict, plugin: str) -> dict:
     student = r["student"]
     now, old = split(r["messages"])
     whole = "\n".join(m["text"] for m in r["messages"])
-    school = r["scene"] not in ("owner", "other", "astrbot-title")
-    kind = "school" if school else "main" if r["scene"] == "owner" else "other"
+    school = r["scene"] not in ("owner", AFTER_TOOL, "other", "astrbot-title")
+    kind = "school" if school else "main" if r["scene"] in ("owner", AFTER_TOOL) else "other"
     activity = {"cl": "class", "ch": "class", "se": "club", "sq": "square"}.get(r["scene"][:2], r["scene"])
 
     def both(find) -> list[dict]:
@@ -415,10 +423,15 @@ async def collect(http: Any) -> list[dict]:
         starts = [json.loads(v) for v in (RIG / f"starts-{name}.jsonl").read_text(encoding="utf-8").splitlines()]
         turns = turns_of(x)
         seen: dict[str, dict] = {}
+        begun: dict[str, str] = {}
         for r in requests:
             if r["student"] != name:
                 continue
-            line = model_line(r, find_turn(turns, r), truth, plugin_at(starts, r["ts"]))
+            conv = find_turn(turns, r)
+            scene = scene_in(r, conv, begun)
+            if conv:
+                begun.setdefault(conv["turn"], scene)
+            line = model_line({**r, "scene": scene}, conv, truth, plugin_at(starts, r["ts"]))
             lines.append(line)
             if line["session"]:
                 s = seen.setdefault(line["session"], {"kind": line["sessionKind"], "marks": set()})

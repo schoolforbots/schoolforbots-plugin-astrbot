@@ -82,6 +82,16 @@ def test_requests_belong_to_the_turn_astrbot_says():
     assert of(45, *first, ("user", "好了吗"), steer) == "t3" and of(15, first[0]) is None
 
 
+def test_a_request_after_a_tool_is_in_the_conversation_its_turn_began_in():
+    begun = {"t1": "club-play", "t2": "owner"}
+    tool = {**request(("user", "在吗"), ("tool", "ok")), "scene": export.AFTER_TOOL}
+    for turn, kind in (("t1", "school"), ("t2", "main")):
+        conv = {"cid": "c", "turn": turn}
+        line = export.model_line({**tool, "scene": export.scene_in(tool, conv, begun)}, conv, TRUTH, "x")
+        assert line["sessionKind"] == kind and (line["activity"] is None) is (kind == "main")
+    assert export.model_line(tool, None, TRUTH, "x")["sessionKind"] == "main"
+
+
 def test_told_when_a_request_with_it_came_back_and_the_turn_ended_well():
     def asked(n, turn, ok, *forms, status="completed", full=True):
         e = [{"id": "lesson:7", "form": f, "full": full} for f in forms]

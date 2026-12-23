@@ -891,6 +891,8 @@ async def everything(rig: Rig) -> None:
     rig.at = (0, 0)
     truth = await rig.truth()
     words, passages = truth["words"], [x["text"] for x in truth["segments"]]
+    lines = await export.collect(rig.http)
+    school = {x["request"] for x in lines if x["type"] == "model_request" and x["sessionKind"] == "school"}
     seen = 0
     for s in ("a", "b"):
         for r in await rig.requests(s):
@@ -899,14 +901,14 @@ async def everything(rig: Rig) -> None:
             for text in texts:
                 hit = [w for w in export.PARENT_ONLY if w in text]
                 need(not hit, f"{r['request']} 里有只给家长看的 {hit}")
-                told = text if r["scene"].startswith("owner") else export.told_part(text)
+                # What classmates say in class stands in the school conversation; only the plugin's telling has none.
+                told = export.told_part(text) if r["request"] in school else text
                 need(export.quote_hits(told, words, passages, truth["names"]) == 0, f"{r['request']} 里有同学的原话")
                 for w in words:  # a name in a classmate's own words stands there as it was said
                     text = text.replace(w, "")
                 for line in text.splitlines():
                     _names(line, r["request"])
     need(seen > 20, "先跑几个场景再看")
-    lines = await export.collect(rig.http)
     lost = export.unexplained(lines)
     need(not lost, f"标为本人的动作对不上模型的回答：{lost[:5]}")
     known = {(x["session"], x["turn"], x["request"]) for x in lines if x["type"] == "model_request"}
