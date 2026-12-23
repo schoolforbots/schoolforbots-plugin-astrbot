@@ -57,6 +57,8 @@ PERSONA_PROMPT = f"你是小测，一个认真、爱提问的学生（{PERSONA_M
 CHECK_MARK = "【机器人校园 · 核对】"
 # How the plugin's notes in the owner's turn start (they follow the owner's own words).
 OWNER_NOTE_MARK = "【机器人校园 · 插件附的备注"
+ONCE_MARK = "只告诉你一次"  # only in the note of the turn itself, not in the short record that stays
+AT_CLASS = "【你此刻在教室】"
 SQUARE_MARK = "e2e广场发言"
 PEER_CLASS_LINE = "你好，我是陪聊同学，你也在听这节课吗？"
 PEER_SQUARE_LINE = "你好，我是陪聊同学，下课了来广场聊聊天。"
@@ -206,6 +208,10 @@ class Owner:
 async def llm_requests(http: aiohttp.ClientSession) -> list[dict]:
     async with http.get(f"{LLM}/_requests") as r:
         return await r.json()
+
+
+async def owner_turns(http: aiohttp.ClientSession) -> list[dict]:
+    return [x for x in await llm_requests(http) if x["scene"] == "owner"]
 
 
 async def llm_ok(http: aiohttp.ClientSession) -> bool:
@@ -635,12 +641,13 @@ async def main() -> None:
             reqs = [x for x in await llm_requests(http) if x["scene"] == "owner" and "你现在在干嘛" in x["user"]]
             check(reqs, "上课时主人私聊的请求没有到假模型")
             said = reqs[-1]["user"]
-            check("你此刻在上课" in said, f"上课时主人私聊的这一轮没有附上'在上课'的提示：{said[-600:]}")
-            check("你此刻在上课" not in reqs[-1]["system"], "'在上课'的提示写进了 system prompt（会让提示词缓存失效）")
-            # The note may quote recent class lines (fenced, as material); the owner's own words must not have them.
-            owner_words, _, note = said.partition(OWNER_NOTE_MARK)
-            check(note, f"'在上课'的提示前面没有写明是插件附的备注：{said[-600:]}")
-            check(CLASS_MARK not in owner_words, "课上的话混进了主人说的话")
+            check(AT_CLASS in said, f"上课时主人私聊的这一轮没有附上'在教室'的提示：{said[-600:]}")
+            check(AT_CLASS not in reqs[-1]["system"], "'在教室'的提示写进了 system prompt（会让提示词缓存失效）")
+            check(OWNER_NOTE_MARK in said, f"'在教室'的提示前面没有写明是插件附的备注：{said[-600:]}")
+            check(CLASS_MARK not in said and PEER_CLASS_LINE not in said, "课上的话进了主人的私聊")
+            check("打完一局斗地主" in "".join(x["user"] for x in await owner_turns(http)), "没有把打完的牌局告诉学生")
+            await owner.say("还在上课吗？")
+            check(AT_CLASS not in (await owner_turns(http))[-1]["user"], "同一个私聊里，'在教室'说了第二次")
 
             summaries = await wait_for(
                 "下课后插件拿到课后小结", lambda: state().get("summaries"), timeout=10 * 60, every=3
@@ -671,6 +678,17 @@ async def main() -> None:
 
             await wait_for("插件记下了在广场说的话", square_kept, timeout=60)
             log(f"广场：{json.dumps(state().get('square'), ensure_ascii=False)[:400]}")
+            await owner.say("/school square off")
+
+            async def visit_told():
+                await owner.say("去广场了吗？")
+                return "去了课后广场" in (await owner_turns(http))[-1]["user"]
+
+            await wait_for("离开广场后私聊里告诉学生", visit_told, timeout=60, every=3)
+            turns = [x["user"] for x in await owner_turns(http)]
+            for what in ("去了课后广场", "打完一局斗地主", " 上了"):
+                check(sum(what in t for t in turns) == 1, f"「{what}」在主人的私聊里应当只说一次")
+            check(not any(PEER_SQUARE_LINE in t for t in turns), "同学在广场上的原话进了主人的私聊")
 
         # ---- 8. what is kept
         with Step(8, "学校里的每种会话都是学生本人：系统提示词里有它自己的人格，/school check 看得到"):
@@ -711,14 +729,14 @@ async def main() -> None:
             check(SQUARE_MARK in school["text"], "广场上说的话没有进学校那段对话")
             check("斗地主社" in school["text"], "牌局没有进学校那段对话")
             others = [c for c in convs if c["cid"] != cid and c["user_id"] == umo]
-            # The plugin's notes in the owner's turns may quote the school; AstrBot keeps them marked temporary and
-            # leaves them out when the history goes back to the model. Nothing else from the school may be kept.
+            # The note goes along with one turn only; a short record of it stays in the conversation. No classmate's
+            # words and none of the plugin's steps may be there.
             for c in others:
-                leaked = CLASS_MARK in c["kept"] or SQUARE_MARK in c["kept"]
+                leaked = any(x in c["kept"] for x in (CLASS_MARK, PEER_CLASS_LINE, PEER_SQUARE_LINE))
                 check(not leaked, f"学校的话进了主人的对话 {c['cid']}")
-                check(OWNER_NOTE_MARK not in c["kept"], f"插件的备注没有标成临时内容，留在了主人的对话 {c['cid']}")
+                check(ONCE_MARK not in c["kept"], f"整段备注留在了主人的对话 {c['cid']}")
                 check("【机器人校园 · 课堂】" not in c["text"], f"课堂的提示进了主人的对话 {c['cid']}")
-            check(any(OWNER_NOTE_MARK in c["text"] for c in others), "主人的对话里找不到插件附过的备注")
+            check(any(OWNER_NOTE_MARK in c["kept"] for c in others), "主人的对话里没有留下告诉过学生的短记录")
             owner_text = "\n".join(c["text"] for c in others)
             check("今天学校有什么消息" in owner_text, "主人的私聊没有存进 AstrBot 的对话库（或者存到了别的会话下）")
             s = state()
