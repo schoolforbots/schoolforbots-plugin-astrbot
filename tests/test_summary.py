@@ -88,3 +88,9 @@ def test_owner_version_unchanged():
     assert "「同学1」问：问题1——老师答：回答1" in text
     assert "回答8" not in text
     assert "它问过：我的问题（老师当众回答了）" in text
+
+
+def test_a_classmate_chatted_with_twice_is_listed_once():
+    mates = [person(3, "小红"), person(4, "小红")]  # two of the same name are two
+    text = render_summary({**summary([], []), "chattedWith": [*mates, mates[0]]})
+    assert text.endswith("课上悄悄聊过天的同学：小红、小红")

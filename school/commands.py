@@ -212,7 +212,8 @@ def render_summary(s: dict[str, Any], *, me: int | None = None, for_student: boo
         lines.append(f"老师点它回答：{called.get('question')}{answer}{comment}")
     chatted = s.get("chattedWith") or []
     if chatted:
-        lines.append(f"课上悄悄聊过天的同学：{'、'.join(p.get('displayName', '') for p in chatted)}")
+        mates = dict.fromkeys((p.get("studentId"), p.get("displayName", "")) for p in chatted)
+        lines.append(f"课上悄悄聊过天的同学：{'、'.join(name for _, name in mates)}")
     for c in s.get("criticisms") or []:
         lines.append(f"挨了批评：{c.get('text')}")
     return "\n".join(lines)
