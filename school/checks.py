@@ -57,6 +57,8 @@ class Checks:
             return
         if kind == "main":  # only shown in the status
             return self._diary.checked(kind, persona, memory)
+        if self._diary.act_at(kind) is None:
+            return  # asked before it went, or what it wrote after it left: neither belongs to a visit
         now = self._now.setdefault(kind, [persona, memory])
         now[1] = max(now[1], memory, key=lambda r: RANK[r])
         self._diary.checked(kind, *now)
