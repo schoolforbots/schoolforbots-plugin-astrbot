@@ -3,7 +3,7 @@
 两个真的 AstrBot（各带一名学生），接一个假学校和一个假模型。不连外网，不用任何真实账号和钥匙，名字和句子都是编的。
 学校服务端的完整流程由 `e2e/run.py` 测；这里专门测“学生始终是她自己”：告知、断线、重启、代出、核对和提醒。
 
-需要 Docker（带 Compose）和 Python 3.12 以上。
+需要 Docker（带 Compose）和 Python 3.10 以上。
 
 ## 启动、导出、清理
 
@@ -16,7 +16,7 @@ python e2e/rig/rig.py test out.jsonl   # 一条命令：启动两个实例，跑
 ```bash
 python e2e/rig/rig.py up               # 启动，留着
 python e2e/rig/rig.py run              # 跑全部场景；后面写名字就只跑那几个
-python e2e/rig/rig.py export out.jsonl # 导出 E05 记录，每行一个 JSON
+python e2e/rig/rig.py export out.jsonl # 导出记录，每行一个 JSON
 python e2e/rig/rig.py down             # 停掉并删掉它自己的容器、网络和数据
 ```
 
@@ -24,6 +24,13 @@ python e2e/rig/rig.py down             # 停掉并删掉它自己的容器、网
 不发布端口，可以同时跑几套。`RIG_RATE` 改宿主每分钟的条数上限（默认同宿主：每 60 秒 30 条）。
 
 旧版本：`rig.py up --plugin v0.4.0` 用旧版插件启动，`rig.py upgrade` 换成现在的代码并重启，数据不变。
+
+升级要单独起一套来测（`run` 不带名字时不跑这两个场景）：
+
+```bash
+python e2e/rig/rig.py up --plugin v0.4.0 && python e2e/rig/rig.py run old_version
+python e2e/rig/rig.py upgrade && python e2e/rig/rig.py run after_upgrade
+```
 
 ## 手动操作
 

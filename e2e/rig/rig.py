@@ -91,7 +91,7 @@ def main(argv: list[str]) -> int:
     if what == "down":
         return run("down", "-v")
     if what == "test":
-        out = args[0] if args else str(HERE.parent / ".build" / "e05.jsonl")
+        out = args[0] if args else str(HERE.parent / ".build" / "record.jsonl")
         try:
             code = up(None) or desk("run")
             main(["export", out])
