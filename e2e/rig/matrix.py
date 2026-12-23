@@ -5,9 +5,10 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+from datetime import datetime
 
 import export
-from kit import PERSONAS, Clock, Rig, count_new, day, need, new_text, until
+from kit import PERSONAS, SCHOOL_TZ, Clock, Rig, count_new, day, need, new_text, until
 from scenarios import in_school, no_parent_words, scenario
 
 from school import MATES, mate  # the pretend school next to this file
@@ -123,7 +124,9 @@ async def no_answer_club(rig: Rig) -> None:
             if scene == "club-bid":
                 need(acts[0]["bid"] == 0, f"{what}：没有叫 0 分")
             steps = [r for r in await rig.requests("a", since=since) if r["scene"].startswith("club")]
-            told = [x for s in dict.fromkeys(map(new_text, steps)) for x in re.findall(r"由插件代出：[^\n]*", s)]
+            # A step without an answer in time has not told it: the next one says it again.
+            answered = [r for r in steps if r["ok"] and r["reply"] and not (late and r["reply"] == "太晚了")]
+            told = [x for s in dict.fromkeys(map(new_text, answered)) for x in re.findall(r"由插件代出：[^\n]*", s)]
             own = len([r for r in steps if r["scene"] in ("club-bid", "club-play") and _good(r, late)])
             need(len(told) == 3 - own and told, f"{what}：代出 {3 - own} 手，告诉了她 {len(told)} 次")
     await rig.school("play_seconds", seconds=20)
@@ -237,14 +240,13 @@ async def blocked_club(rig: Rig) -> None:
     await a.say("/school square off")
     await Clock.move(61)
     before, since = len(a.alerts()), await rig.mark()
-    await a.session(True)
+    a.shut(True)
     await rig.school("games", student="a", tables=[{"outcome": "win", "turns": 1}])
-    await a.say("/school off", "home2")
-    await a.say("/school on", "home2")
+    await a.go()
     await until("提醒家长", lambda: [x for x in a.alerts()[before:] if "打不开" in x], 90)
     need(not [x for x in await rig.sent("a", "club") if x["kind"].startswith("room")], "打不开还是入座了")
-    need(all([await a.say(f"第 {i} 句：在吗", "home2") for i in range(5)]), "有一条没有回复")
-    await a.session(False)
+    need(all([await a.say(f"第 {i} 句：在吗") for i in range(5)]), "家长的私聊有一条没有回复")
+    a.shut(False)
     await Clock.move(11 * 60)
     # Open again: it goes at its next look (every ten minutes; `go` is that look). Then shut in the middle of a game,
     # with one more to come.
@@ -253,20 +255,24 @@ async def blocked_club(rig: Rig) -> None:
     await rig.online(a, "club", 60, there=False)
     await Clock.move(61)
     log = len(await rig.sent("a", "club"))
+    await rig.model(student="a", scenes=["club-play"], mode="ok", seconds=3, times=1)
     await rig.games(a, {"outcome": "win", "turns": 3}, {"outcome": "win", "turns": 1}, wait=False)
     await until("叫了分", lambda: _acted(rig, log, 1), 60)
-    await a.session(True)
+    a.shut(True)  # while it thinks about its first cards: these are its own, the two after them are not
     await until("按规则打完", lambda: _acted(rig, log, 4), 90)
     await asyncio.sleep(8)
     acts = [x for x in (await rig.sent("a", "club"))[log:] if x["kind"] in ("bid", "play", "pass")]
     need(len(acts) == 4, f"打不开还开了下一局：{acts}")
     need(await _others(rig) == 0, "有别的会话替她拿主意")
     await rig.school("close_club", student="a")
-    await a.session(False)
+    a.shut(False)
     await Clock.move(11 * 60)
     await rig.games(a, {"outcome": "win", "turns": 1})
     told = await until("恢复后告诉她", lambda: _told_moves(rig, since), 120)
-    need(told >= 2, f"入座后代出的几手没有都告诉她：{told}")
+    need(told == 2, f"入座后代出的两手没有各告诉她一次：{told}")
+    await asyncio.sleep(3)
+    left = await _made_for(rig, a)
+    need(not left, f"还有没告诉她的：{left}")
     await rig.school("close_club", student="a")
     await a.say("/school square on")
     await no_parent_words(rig)
@@ -301,6 +307,153 @@ async def blocked_square(rig: Rig) -> None:
     await Clock.move(11 * 60)
     await rig.square(a)  # its next look, every ten minutes
     need(len([x for x in a.alerts()[before:] if "打不开" in x]) == 1, "提醒了不止一次")
+    # Only the school conversation cannot be opened: the owner is answered as ever.
+    await a.say("/school square off")
+    await rig.online(a, "square", there=False)
+    await Clock.move(200)
+    a.shut(True)
+    await a.say("/school square on")
+    await until("又提醒家长", lambda: len([x for x in a.alerts()[before:] if "打不开" in x]) == 2, 90)
+    need(["a", "square"] not in (await rig.school("state"))["online"], "打不开还是去了广场")
+    need(all([await a.say(f"第 {i} 句：在吗") for i in range(5)]), "家长的私聊有一条没有回复")
+    a.shut(False)
+    await Clock.move(11 * 60)
+    await rig.square(a)
+    await no_parent_words(rig)
+
+
+async def _made_for(rig: Rig, x) -> list[str]:
+    return [f"{p['game']}:{p['turn']} {p['what']}" for p in x.file("diary.json").get("plays") or []]
+
+
+async def _steps(rig: Rig, since: int) -> list[dict]:
+    """The steps of a game in order: which, whether it was answered in time, what it said of moves by others."""
+    out = []
+    for r in await rig.requests("a", since=since):
+        if r["scene"] in ("club-bid", "club-play", "club-over"):
+            made = re.findall(r"由(插件|学校)代出：([^\n]*)", new_text(r))
+            out.append({"scene": r["scene"], "ok": bool(r["ok"] and r["reply"]), "made": made})
+    return out
+
+
+@scenario("played_for", "代出的每一手下一次行动就说：回执晚到、连着几手答不出、学校代出、没收下、重启，各说一次")
+async def played_for(rig: Rig) -> None:
+    a = rig.a
+    await rig.home()
+    await Clock.move(86400)  # another day: a student plays twenty games a day here
+    await a.say("/school square off")
+    await rig.school("play_seconds", seconds=12)
+
+    async def one(turns: int, *fail: tuple[str, int]) -> list[dict]:
+        await Clock.move(61)
+        await rig.model("clear")
+        since = await rig.mark()
+        for scene, times in fail:
+            await rig.model(student="a", scenes=[scene], mode="error", times=times)
+        await rig.games(a, {"outcome": "win", "turns": turns})
+
+        async def ended():
+            steps = await _steps(rig, since)
+            return steps if steps and steps[-1]["scene"] == "club-over" else None
+
+        return await until("送回结果", ended, 60)
+
+    def check(steps: list[dict], what: str, by: str, n: int) -> None:
+        told = [len(s["made"]) for s in steps if s["ok"]]
+        first_bad = next(i for i, s in enumerate(steps) if not s["ok"])
+        good = next(s for s in steps[first_bad:] if s["ok"])
+        need(sum(told) == n == len(good["made"]), f"{what}：应当在下一次答上来的那一步说 {n} 手：{steps}")
+        need({b for b, _ in good["made"]} == {by}, f"{what}：谁代出的写错了：{steps}")
+        need("不确定" not in str(good["made"]), f"{what}：已经成立的写成了不确定：{steps}")
+
+    for late in (0, 3):  # the receipt is first, or the next turn is
+        await rig.school("ack_after", student="a", seconds=late)
+        for scene, name in (("club-bid", "叫分"), ("club-play", "出牌")):
+            check(await one(3, (scene, 1)), f"{name}，回执晚 {late} 秒", "插件", 1)
+        check(await one(4, ("club-bid", 1), ("club-play", 2)), f"连着三手，回执晚 {late} 秒", "插件", 3)
+    await rig.school("ack_after", student="a", seconds=0)
+    check(await one(1, ("club-play", 1)), "最后一手", "插件", 1)  # it goes with the result
+    # The school refuses the plugin's move and makes one itself when the time is up.
+    await rig.school("refuse", student="a", times=1)
+    check(await one(3, ("club-bid", 1)), "学校没收下", "学校", 1)
+    # Killed while it thinks about the step that tells it: told again. Loaded again after it was told: not again.
+    await Clock.move(61)
+    await rig.model("clear")
+    since = await rig.mark()
+    await rig.school("play_seconds", seconds=60)
+    await rig.model(student="a", scenes=["club-bid"], mode="error", times=1)
+    for mode in ("hang", "ok", "hang"):
+        await rig.model(student="a", scenes=["club-play"], mode=mode, seconds=600 if mode == "hang" else 0, times=1)
+    await rig.games(a, {"outcome": "win", "turns": 4}, wait=False)
+
+    async def asked(n: int) -> bool:
+        return len([s for s in await _steps(rig, since) if s["scene"] == "club-play"]) >= n
+
+    await until("在想第一手牌", lambda: asked(1), 60)
+    await a.crash()
+    await until("答了第一手，在想第二手", lambda: asked(3), 60)
+    need(not await _made_for(rig, a), "答了以后还记着没告诉她")
+    await a.reload()
+    await rig.online(a, "club", 90, there=False)
+    steps = await _steps(rig, since)
+    told = [m for s in steps if s["ok"] for m in s["made"]]
+    need(told == [("插件", "叫 0 分（不叫）")], f"重启前后应当合计告诉 1 次：{steps}")
+    need(not await _made_for(rig, a), "还有没告诉她的")
+    await rig.school("play_seconds", seconds=20)
+    await a.say("/school square on")
+
+
+@scenario("checks_restart", "没核对到人格或记忆，活动中途重载、强制结束、连着重启两次：结束时照样提醒家长，合计一次")
+async def checks_restart(rig: Rig) -> None:
+    a = rig.a
+    await rig.home()
+    await a.say("/school square off")
+    await rig.online(a, "square", there=False)
+    before = len(a.alerts())
+
+    async def ended(place: str, missing: str, n: int) -> None:
+        a.switch(persona="on", memory="on")
+        await asyncio.sleep(4)  # a message to the owner waits two seconds
+        got = a.alerts()[before:]
+        need(len(got) == n and f"这次{place}，学生的{missing}。" in got[-1], f"{place}：收到 {len(got)} 条：{got[-1:]}")
+
+    # Every place clears what the one before was told of: in turn the persona, the memory and the persona are missing.
+    await Clock.move(61)
+    a.switch(persona="off")
+    await rig.lesson(a, title="中途重启的课")
+    await rig.school("call", student="a", callId="cr", question="中途的问题？")
+    await in_school(rig, "a", "中途的问题？")
+    await asyncio.sleep(1)
+    await a.reload()
+    await rig.online(a, "class", 90)
+    await a.crash()  # twice in a row
+    await rig.online(a, "class", 90)
+    await rig.school("dismiss")
+    await rig.online(a, "class", there=False)
+    await ended("上课", "人格没有核对到", 1)
+
+    await Clock.move(61)
+    a.switch(memory="off")
+    since = len(await rig.sent("a", "club"))
+    await rig.school("play_seconds", seconds=40)
+    await rig.games(a, {"outcome": "win", "turns": 4}, wait=False)
+    await until("叫了分", lambda: _acted(rig, since, 1), 60)
+    await a.crash()
+    a.switch(persona="on", memory="off")
+    await rig.online(a, "club", 120, there=False)
+    await ended("斗地主", "记忆没有核对到", 2)
+    await rig.school("play_seconds", seconds=20)
+
+    await Clock.move(61)
+    a.switch(persona="off")
+    await rig.square(a)
+    await _chat(rig, 201, "中途重启前，你好呀")
+    await a.crash()
+    await rig.online(a, "square", 120)
+    await a.say("/school square off")
+    await rig.online(a, "square", there=False)
+    await ended("课后广场", "人格没有核对到", 3)
+    await a.say("/school square on")
     await no_parent_words(rig)
 
 
@@ -457,6 +610,66 @@ async def overlap(rig: Rig) -> None:
         await rig.told(a, "第三条")
         n = count_new(await rig.requests("a", "owner"), f"《{title}》")
         need(n == 1, f"《{title}》合计告知了 {n} 次")
+
+
+@scenario("merged", "上一句没答完又说一句：宿主并成一轮，算告知一次；没并、第一次请求失败、整轮失败，也都合计一次")
+async def merged(rig: Rig) -> None:
+    a = rig.a
+    await rig.home()
+    since = datetime.now(SCHOOL_TZ).isoformat()
+
+    async def after(title: str) -> None:
+        await Clock.move(61)
+        await rig.told(a, "先把前面的讲完")
+        await rig.lesson(a, title=title)
+        await rig.school("dismiss")
+        await in_school(rig, "a", "下课了")
+        await asyncio.sleep(2)
+
+    async def tellings(title: str) -> list[dict]:
+        """By AstrBot's own turns and what reached the model, not by what the plugin wrote down."""
+        ids = {f"lesson:{x['id']}" for x in (await rig.truth())["lessons"] if x["title"] == title}
+        lines = await export.collect(rig.http)
+        told = [x for x in lines if x["type"] == "telling" and x["sessionKind"] == "main" and x["ts"] >= since]
+        return [x for x in told if x["id"] in ids]
+
+    def requests(x: dict) -> list[tuple[bool, bool]]:
+        return [(r["ok"], r["carried"]) for r in x["requests"]]
+
+    title = "并成一轮的课"
+    await after(title)
+    await rig.model(student="a", scenes=["owner"], mode="hang", seconds=20, times=1)
+    first = asyncio.ensure_future(a.say(f"{title}：第一句"))
+    await asyncio.sleep(3)
+    await asyncio.gather(first, a.say(f"{title}：第二句"), return_exceptions=True)
+    await rig.told(a, "后来的一句")
+    got = await tellings(title)
+    need(len(got) == 1 and got[0]["told"], f"{title}：{got}")
+    need(len(got[0]["requests"]) > 1 and requests(got[0])[-1] == (True, True), f"{title}：没有并成一轮：{got}")
+
+    title = "没有并的课"
+    await after(title)
+    for i in range(3):
+        await a.say(f"{title}：第 {i} 句")
+    got = await tellings(title)
+    need(len(got) == 1 and got[0]["told"] and requests(got[0]) == [(True, True)], f"{title}：{got}")
+
+    title = "第一次请求失败的课"  # nothing in the answer: the host asks again within the turn
+    await after(title)
+    await rig.model(student="a", scenes=["owner"], mode="empty", times=1)
+    await a.say(f"{title}：第一句")
+    await a.say(f"{title}：第二句")
+    got = await tellings(title)
+    need(len(got) == 1 and got[0]["told"] and requests(got[0]) == [(False, True), (True, True)], f"{title}：{got}")
+
+    title = "整轮失败的课"
+    await after(title)
+    await rig.model(student="a", scenes=["owner"], mode="error", times=1)
+    await a.say(f"{title}：第一句")
+    await a.say(f"{title}：第二句")
+    await a.say(f"{title}：第三句")
+    got = await tellings(title)
+    need([x["told"] for x in got] == [False, True], f"{title}：{got}")
 
 
 @scenario("apart", "一人打牌、一人在广场，其中一人断线，轮流和各自的家长说话：谁的归谁")

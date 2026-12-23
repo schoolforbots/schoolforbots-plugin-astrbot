@@ -67,6 +67,8 @@ class School:
             str, int
         ] = {}  # the next n messages of a student count but get no answer; then it is cut off
         self.moves_first: dict[str, int] = {}  # so many moves of a game are answered before that begins
+        self.ack_after: dict[str, float] = {}  # a move's receipt comes so many seconds later: the next turn is first
+        self.refuse: dict[str, int] = {}  # the next n moves are refused
         self.tables: dict[str, Table] = {}
         self.square: dict[str, dict] = {k: {"conv": None, "invite": None, "lines": [], "left": 0} for k in STUDENTS}
         self.play_seconds = 20.0
@@ -587,6 +589,9 @@ async def incoming(s: str, place: str, ws: web.WebSocketResponse, m: dict) -> No
             fut = t.answer if t else None
             if fut is None or fut.done() or t.asked is None or m.get("turn") != t.turn:
                 ok, error = False, "stale_turn"
+            elif S.refuse.get(s):
+                S.refuse[s] -= 1
+                ok, error = False, "not_your_turn"
             else:
                 fut.set_result(m)
         elif kind == "room.decline":
@@ -632,7 +637,10 @@ async def incoming(s: str, place: str, ws: web.WebSocketResponse, m: dict) -> No
         ack["result"] = result
     else:
         ack["error"] = {"code": error, "message": str(error)}
-    await ws.send_json(ack)
+    if move and S.ack_after.get(s):
+        asyncio.get_running_loop().call_later(S.ack_after[s], lambda: asyncio.ensure_future(send_late(ws, ack)))
+    else:
+        await ws.send_json(ack)
     t = S.tables.get(s)
     if place == "club" and ok and t is not None:
         if kind in ("room.quick", "room.join", "room.accept", "room.ready"):
@@ -644,6 +652,11 @@ async def incoming(s: str, place: str, ws: web.WebSocketResponse, m: dict) -> No
     if place == "square" and ok and kind == "chat.invite":
         conv = S.square[s]["conv"]
         await ws.send_json({"type": "chat.accepted", "inviteId": "i-out", "conversationId": conv["id"]})
+
+
+async def send_late(ws: web.WebSocketResponse, body: dict) -> None:
+    if not ws.closed:
+        await ws.send_json(body)
 
 
 # ---------- commands
@@ -795,6 +808,10 @@ async def ctl(req: web.Request) -> web.Response:
         S.moves_first.pop(s, None)
         if "after" in b:  # not before so many moves at the table have been answered
             S.moves_first[s] = int(b["after"])
+    elif op == "ack_after":  # the receipt of a move comes later than the next turn (0: at once)
+        S.ack_after[s] = float(b["seconds"])
+    elif op == "refuse":  # the next moves do not count
+        S.refuse[s] = int(b.get("times", 1))
     elif op == "clubs":
         S.clubs_open = bool(b["open"])
     elif op == "play_seconds":

@@ -278,7 +278,8 @@ async def game(rig: Rig) -> None:
     await rig.model(student="a", scenes=["club-play"], mode="error", times=1)
     done = await rig.games(rig.a, {"outcome": "win", "turns": 3, "mates": [201, 42]})
     over = await in_school(rig, "a", "这一局打完了")
-    steps = [new_text(r) for r in await rig.requests("a") if r["scene"].startswith("club")]
+    # Told with a step that then got no answer does not count: the first one stands in two steps.
+    steps = [new_text(r) for r in await rig.requests("a") if r["scene"].startswith("club") and r["ok"] and r["reply"]]
     need(sum(s.count("由插件代出") for s in steps) == 2, "代出的两手没有各告诉一次")
     need(len(over) == 1, f"结果送回了 {len(over)} 次")
     need("示例同学 #0201" in new_text(over[0]) and "同名同学 #0042" in new_text(over[0]), "同桌没带学号")
@@ -454,23 +455,22 @@ async def blocked(rig: Rig) -> None:
     a = rig.a
     await Clock.move(61)
     before = len(a.alerts())
-    await a.session(True)
+    a.shut(True)
     entered = len(await rig.sent("a", "class", "enter"))
     await rig.school("lesson", id=900001, title="打不开的课", minutes=90, gist=None)
-    await a.say("/school off", "home2")
-    await a.say("/school on", "home2")
+    await a.go()
 
     async def told():
         return [x for x in a.sent()[before:] if "打不开" in x["text"]]
 
     await until("提醒家长", told, 90)
     need(len(await rig.sent("a", "class", "enter")) == entered, "打不开还是进了教室")
+    need(all([await a.say(f"第 {i} 句：在吗") for i in range(5)]), "家长的私聊有一条没有回复")
     await a.crash()
-    await a.session(True)
     await Clock.move(11 * 60)
     await asyncio.sleep(25)
     need(len(await told()) == 1, f"提醒了 {len(await told())} 次")
-    await a.session(False)
+    a.shut(False)
     await Clock.move(11 * 60)
     await rig.online(a, "class", 60)
     await rig.school("dismiss")

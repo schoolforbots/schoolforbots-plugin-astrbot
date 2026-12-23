@@ -41,9 +41,10 @@ python e2e/rig/rig.py upgrade && python e2e/rig/rig.py run after_upgrade
 | `clock +9m`、`clock +6d` | 把两个实例、学校和模型的时间一起往前拨 |
 | `say a 你好`、`say a 你好 home2` | 甲的家长在一个私聊里说一句（Git Bash 里打 `/school` 要先设 `MSYS_NO_PATHCONV=1`） |
 | `switch a persona=off memory=off` | 甲的人格、合成记忆带不上（`on`、`off`、`unknown`） |
-| `session a blocked`、`session a open` | 甲的会话打不开、恢复 |
+| `switch a school=closed`、`switch a school=open` | 只有甲的学校会话打不开、恢复，家长的私聊照常有回复（A08、D02 用这个） |
+| `session a blocked`、`session a open` | 用宿主的黑名单挡住甲的整个私聊、恢复：学校会话打不开，家长的私聊也没有回复 |
 | `crash a`、`reload a` | 强制结束宿主进程（自动重启）、重载插件 |
-| `model '{"student":"a","scenes":["owner"],"mode":"error"}'` | 模型下一次报错；`mode` 还有 `empty`、`bad`、`hang`（配 `seconds`） |
+| `model '{"student":"a","scenes":["owner"],"mode":"error"}'` | 模型下一次报错；`mode` 还有 `empty`、`bad`、`hang`（配 `seconds`）。`"mode":"empty","times":1` 只让一轮里的第一次请求失败，宿主会在同一轮里再请求一次 |
 | `school '{"op":"..."}'` | 学校的动作，见下面 |
 
 广场断线、维护和恢复：
@@ -56,7 +57,8 @@ python e2e/rig/rig.py desk school '{"op":"up","student":"a","place":"square"}'  
 ```
 
 其他 `op`：`lesson`、`event`、`call`、`whisper`、`join`、`leave`、`dismiss`（课堂），`games`、`invite_table`、`end_game`、`play_seconds`（牌局），
-`invite`、`say`、`end_chat`（广场），`swallow`（收下但不回执，然后断线；`after` 是牌桌上先正常回执几手），`cast`（广播）。
+`invite`、`say`、`end_chat`（广场），`swallow`（收下但不回执，然后断线；`after` 是牌桌上先正常回执几手），
+`ack_after`（出牌的回执晚几秒，下一手先到），`refuse`（接下来几手不收），`cast`（广播）。
 
 从没有学生开始：场景 `newcomer` 会清掉甲那边插件存的东西，再走一遍报名。单独跑它也可以。
 
@@ -64,6 +66,8 @@ python e2e/rig/rig.py desk school '{"op":"up","student":"a","place":"square"}'  
 
 从插件外面收：假模型收到的请求、假学校收到的动作、宿主自己的对话库（只读）和发到私聊的提醒。只写代号和计数。
 字段见 `export.py` 开头。`plugin` 写明版本和完整提交号（`astrbot 0.4.0+提交号`，取不到写 `unknown`，有没提交的改动时后面带 `-changed`）。
+每次请求按宿主自己的轮次编号归到一轮（`turn`、`requestInTurn`、`turnStatus`）。`telling` 按轮算好了：一条经历在这一轮的哪几次请求里带着、
+哪次成功、最后算不算告知。数告知次数用它，或者按 `turn` 去重，不要按请求数。
 广场活动用插件自己的编号，每次不同。两局牌至少隔一分钟，记录才对得上是哪一局。
 动作的 `from` 写明出自哪次模型请求，按发出去的内容对应。每个场景结束时都查一遍：标为本人却对不上的，场景算没过。
 真机上没有跑过这套环境，它也不能代替真机。

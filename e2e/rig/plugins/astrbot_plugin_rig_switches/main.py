@@ -3,7 +3,8 @@
 `/rig/switches-<student>.json` is read at every request:
   persona  on | off (taken out of the system prompt) | unknown (there, but written so that it cannot be recognised)
   memory   on (between marks) | off | unknown (there, without marks)
-  session  open | blocked (the host refuses the owner's session, as its blacklist does)
+  school   open | closed (only the student's school conversation cannot be opened: the owner's chats go on)
+Set over HTTP: the owner's whole chat refused, as the host's blacklist does (`/session`).
 """
 
 import json
@@ -23,6 +24,7 @@ from astrbot.core.platform.message_type import MessageType
 STUDENT = os.environ.get("RIG_STUDENT", "a")
 WORDS = {"a": "杏仁灯塔", "b": "柠檬风车"}  # one word per student, in its memory
 PLUGIN = "astrbot_plugin_rig_switches"
+SCHOOL_PLUGIN = "astrbot_plugin_schoolforbots"
 
 
 class _GroupMessage(AstrMessageEvent):
@@ -45,6 +47,12 @@ class RigSwitches(Star):
             return str(data.get(name) or default)
         except (OSError, ValueError):
             return default
+
+    @filter.event_message_type(filter.EventMessageType.ALL, priority=1000000)
+    async def shut_school(self, event: AstrMessageEvent):
+        """What the plugin asks in the school conversation never begins. Nothing else is touched."""
+        if getattr(event, "source_id", None) == SCHOOL_PLUGIN and self._switch("school", "open") == "closed":
+            event.stop_event()
 
     @filter.on_llm_request()
     async def shape_request(self, event: AstrMessageEvent, req):

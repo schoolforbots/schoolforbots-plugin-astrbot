@@ -175,7 +175,12 @@ class Instance:
     async def group(self, text: str) -> None:
         await self.api("/api/plug/astrbot_plugin_rig_switches/group", {"text": text})
 
+    def shut(self, closed: bool) -> None:
+        """Only the school conversation cannot be opened; the owner is answered as ever."""
+        self.switch(school="closed" if closed else "open")
+
     async def session(self, blocked: bool, chat: str = "home") -> None:
+        """The host's blacklist: the owner's chat is refused, and with it the school conversation that belongs to it."""
         umo = f"webchat:FriendMessage:webchat!astrbot!{chat}"
         await self.api("/api/plug/astrbot_plugin_rig_switches/session", {"umo": umo, "blocked": blocked})
 
@@ -355,7 +360,7 @@ class Rig:
         if state["lesson"]:
             await self.school("dismiss")
         for x in who or (self.a, self.b):
-            x.switch(persona="on", memory="on")
+            x.switch(persona="on", memory="on", school="open")
             await self.school("up", student=x.student, place="square")
 
     async def tidy(self) -> None:
@@ -364,6 +369,8 @@ class Rig:
         await self.school("play_seconds", seconds=20)
         for x in (self.a, self.b):
             await self.school("swallow", student=x.student, times=0)
+            await self.school("ack_after", student=x.student, seconds=0)
+            await self.school("refuse", student=x.student, times=0)
             await self.school("close_club", student=x.student)
             await self.school("up", student=x.student, place="class")
             await self.school("up", student=x.student, place="club")
@@ -424,23 +431,22 @@ class Rig:
 
 
 def new_text(r: dict) -> str:
-    """The part of a request that belongs to this turn: its last user message."""
-    users = [m["text"] for m in r["messages"] if m["role"] == "user"]
-    return users[-1] if users else ""
+    """The part of a request that belongs to this turn: its user message, and what the owner added meanwhile."""
+    return "\n".join(export.split(r["messages"])[0])
 
 
 def old_text(r: dict) -> str:
-    users = [i for i, m in enumerate(r["messages"]) if m["role"] == "user"]
-    return "\n".join(m["text"] for m in r["messages"][: users[-1]] if m["role"] != "system") if users else ""
+    return "\n".join(export.split(r["messages"])[1])
 
 
 def count_new(requests: list[dict], what: str, *, ok: bool = True) -> int:
     """In how many turns that went well `what` was newly attached (a turn's later requests are not counted again)."""
-    return sum(
-        1
-        for r in requests
-        if what in new_text(r) and r["messages"][-1]["role"] == "user" and (r["ok"] or not ok) and r["reply"]
-    )
+    turns = set()
+    for r in requests:
+        now, old = export.split(r["messages"])
+        if what in "\n".join(now) and (r["ok"] or not ok) and r["reply"]:
+            turns.add((len(old), now[0]))
+    return len(turns)
 
 
 def day(at: float) -> str:
