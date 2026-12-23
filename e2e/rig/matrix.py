@@ -98,6 +98,7 @@ async def _more(rig: Rig, activity: str, kind: str, n: int) -> bool:
 @scenario("no_answer_club", "斗地主：叫分和出牌各四种“答不出来”，都由规则代出，每一手告诉她一次")
 async def no_answer_club(rig: Rig) -> None:
     await rig.home()
+    await Clock.move(86400)
     await rig.a.say("/school square off")
     await rig.school("play_seconds", seconds=12)  # less than nine and the plugin would not even ask
     bad = ("hang", "error", "empty", "bad")
@@ -180,6 +181,7 @@ async def no_answer_square(rig: Rig) -> None:
 async def receipt(rig: Rig) -> None:
     a = rig.a
     await rig.home()
+    await Clock.move(86400)  # another day: a student plays twenty games a day here, and the scenarios before had most
     await a.say("/school square off")
     await rig.school("play_seconds", seconds=30)
     for how in ("cut", "reload", "crash"):
