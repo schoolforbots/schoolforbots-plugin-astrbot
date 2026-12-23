@@ -432,7 +432,14 @@ class ClubGoing:
         def on_room(room_id: str, last_seq: int) -> None:
             if self._link is not None and hasattr(self._link, "enter_room"):
                 self._link.enter_room(room_id, last_seq)
+                last_seq = self._link.last_seq
             self._put("resume", {"roomId": room_id, "lastSeq": last_seq})
+
+        def on_game(record: dict) -> None:
+            self._on_game(record)
+            link = self._link
+            if link is not None and getattr(link, "room_id", None):  # after a restart this game is not shown again
+                self._put("resume", {"roomId": link.room_id, "lastSeq": link.last_seq})
 
         async def send(body: dict) -> dict:
             link = self._link
@@ -450,7 +457,7 @@ class ClubGoing:
             want_more=self.want_more,
             today=self.today,
             on_room=on_room,
-            on_game=self._on_game,
+            on_game=on_game,
             on_done=finished,
             seat_asked=lambda: self._seat_asked_on == self.today(),
             on_seat=self._on_seat,

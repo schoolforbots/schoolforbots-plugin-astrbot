@@ -58,6 +58,7 @@ REACT_S = 20.0
 OVER_S = 45.0
 SLOW_SHARE = 0.6  # another player used this much of a step's time: "thinking for a long time"
 REACT_CHANCE = 0.3  # the DSH plugin's default for a moment at the table
+REPLAY_WAIT = 3.0  # back between two games: the events that were missed come right after the welcome
 OVER_WAIT = 120.0  # a result the table itself has not sent back by then is sent from the diary
 CLOSED_S = 10 * 60.0  # the student's conversation cannot be opened: look again after this
 UNANSWERED_S = 15 * 60.0  # whether to play was not answered: asked again after this
@@ -242,6 +243,8 @@ class ClubTable:
         self._framed_game: int | None = None  # the game whose rules the student has been given
         self._own: tuple[Any, Any, str] | None = None  # the last move it chose itself: game, turn, what
         self._shown: tuple[Any, float] | None = None  # the last step the school showed: game, turn
+        self._overs = 0  # how many games ended here
+        self._looking = False  # waiting for the school to show what was missed between two games
         self._late_look: tuple[Any, Any] | None = None  # the step looked up once more after its time was over
         self._mind = asyncio.Lock()
         self._last_react_at = 0.0
@@ -432,10 +435,13 @@ class ClubTable:
                 self._set_to_act(None if over else game.get("toAct"), True)
                 if self.journal is not None and self.journal.game_id != game.get("gameId"):
                     self.journal = None
+            else:
+                self.phase = None
+                self._set_to_act(None, True)
             # Back after the last game ended and not ready yet: get ready, or leave.
             mine = next((s for s in room.get("seats") or [] if s.get("seat") == self.my_seat), None)
             if (not game or game.get("phase") == "over") and room.get("gamesPlayed") and mine and not mine.get("ready"):
-                self._spawn(self._after_game())
+                self._spawn(self._between_games())
             return
         self._left_room()
         self._spawn(self._join())
@@ -549,11 +555,25 @@ class ClubTable:
             except Exception:
                 pass
 
-    async def _after_game(self) -> None:
+    async def _between_games(self) -> None:
+        """Back in the room and no game is going on. When one ended meanwhile the school shows its end right after the
+        welcome, and that goes on from there. Not shown: leave, so that its result is read from the school's record
+        and counted before another game begins."""
+        if self._looking:
+            return
+        self._looking, overs, missed = True, self._overs, self._game_id is not None
+        try:
+            await self._sleep(REPLAY_WAIT)
+        finally:
+            self._looking = False
+        if self._overs == overs and self.phase is None and self.in_room:
+            await self._after_game(leave=missed)
+
+    async def _after_game(self, leave: bool = False) -> None:
         """A game ended: play on (an invite held while playing with bots, a better table) or leave."""
         if self.stopped:
             return
-        more = self._wants()
+        more = self._wants() and not leave
         if more and not self.waiting_seat and await self._closed():
             more = False
         if more and not self.waiting_seat:
@@ -821,6 +841,11 @@ class ClubTable:
         self._set_to_act(None, replayed)
         self.phase = None
         self._turn = None
+        if replayed and self._diary is not None and self._diary.item(f"game:{result.get('gameId')}") is not None:
+            self.journal = None  # after a restart: known already, and the diary sends the result back if that is due
+            self._spawn(self._between_games())
+            return
+        self._overs += 1
         j = self.journal if self.journal is not None and self.journal.game_id == result.get("gameId") else None
         self.journal = None
         if j is None:

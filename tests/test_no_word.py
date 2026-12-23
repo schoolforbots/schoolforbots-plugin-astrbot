@@ -82,7 +82,7 @@ class School(Table):
 
     async def send(self, body):
         if body["type"] not in ("bid", "play", "pass"):
-            return OK
+            return await self.fake.send(body)
         self.sent.append({k: v for k, v in body.items() if k not in ("game", "turn")})
         how = self.how.pop(0) if self.how else "taken"
         if how != "not taken":
@@ -344,6 +344,133 @@ async def test_asked_again_while_it_was_thinking_already(at_school):
 
 
 # ---- the visit goes on
+
+
+GAME_OVER = {"gameId": 1024, "phase": "over"}
+
+
+@pytest.mark.parametrize("game_now", [GAME_OVER, None])
+@pytest.mark.parametrize("shown", [True, False])
+async def test_the_game_ended_meanwhile(at_school, game_now, shown):
+    """Not ready for the next one yet. It is counted before the plugin decides whether there is a next one; when the
+    school does not show its end any more, the student leaves and the school's record is read."""
+    s = await at_school("play", [])
+    games = s.fake.games
+    s.table._want_more = lambda: not games
+    s.table.handle(welcome(a_room(game=game_now, games_played=1, ready=False)))
+    if shown:
+        await s.event(OVER, replayed=True)
+    await s.until_settled()
+    assert len(games) == shown and s.fake.types() == ["room.leave"]
+    assert len(s.results) == shown
+
+
+@pytest.mark.parametrize("word", ["taken", "not taken"])
+async def test_the_whole_way_with_a_real_connection(env, tmp_path, monkeypatch, word):  # noqa: F811
+    """The last card of the game. Taken: neither the word nor the end of the game gets here; the school shows both
+    when the plugin is back. Not taken: the school asks again. One game either way, the result once, no alarm."""
+    from aiohttp import WSMsgType, web
+    from aiohttp.test_utils import TestServer
+    from test_clubgoing import SEATS
+
+    from school.diary import Diary
+    from school.link import ClubLink
+
+    monkeypatch.setattr("school.link.MOVE_ACK_TIMEOUT", 0.2)
+    state = {"enters": 0, "got": [], "seq": 0, "events": [], "over": False}
+
+    def add(kind, **e):
+        state["seq"] += 1
+        event = {"kind": "game", "event": {"kind": kind, **e}}
+        state["events"].append({"type": "room.event", "roomId": "r1", "seq": state["seq"], "event": event})
+        return state["events"][-1]
+
+    def room():
+        seats = [{**x, "ready": not (state["over"] and x["seat"] == 2)} for x in ROOM["seats"]]
+        over = state["over"]
+        now = (
+            {"gameId": 77, "phase": "over" if over else "playing", "landlord": 0, "toAct": 2} if state["seq"] else None
+        )
+        return {**ROOM, "seats": seats, "lastSeq": state["seq"], "gamesPlayed": int(over), "game": now}
+
+    turn = {**your_turn(5, "play"), "roomId": "r1", "gameId": 77, "deadline": "2026-11-20T08:01:00Z"}
+
+    def play():
+        add("play", turn=5, seat=2, move=MOVE, cardsLeft=0, multiplier=1, auto=None)
+        state["over"] = True
+        return add("over", result={**OVER["result"], "gameId": 77})
+
+    async def handler(request):
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        state["enters"] += 1
+        async for m in ws:
+            m = m.json() if m.type == WSMsgType.TEXT else {}
+            state["got"].append(m)
+            ack = {"type": "ack", "id": m.get("id"), "ok": True}
+            if m["type"] == "hello":
+                await ws.send_json(ack)
+                await ws.send_json(
+                    {
+                        "type": "welcome",
+                        "student": {"studentId": 37},
+                        "limits": {},
+                        "room": room() if m.get("roomId") else None,
+                    }
+                )
+                if m.get("roomId"):
+                    for e in state["events"]:
+                        if e["seq"] > m["lastSeq"]:
+                            await ws.send_json({**e, "replayed": True})
+                    if not state["over"]:
+                        await ws.send_json(turn)
+            elif m["type"] == "room.quick":
+                await ws.send_json({**ack, "result": {"room": {**room(), "gamesPlayed": 0}}})
+                await ws.send_json(add("dealt", gameId=77, seats=SEATS, firstBidder=0))
+                await ws.send_json(add("landlord", seat=0, base=1, bottom=[]))
+                await ws.send_json(turn)
+            elif m["type"] == "play":
+                if word == "taken" or state["enters"] > 1:
+                    play()
+                if state["enters"] > 1:
+                    await ws.send_json(ack)
+                    for e in state["events"][-2:]:
+                        await ws.send_json(e)
+            else:
+                await ws.send_json(ack)
+        return ws
+
+    app = web.Application()
+    app.router.add_get("/v1/club", handler)
+    server = TestServer(app)
+    await server.start_server()
+    fake, client, store = env
+    h = Harness(client, store, replies=["去", "1. 单牌（3）", "1. 单牌（3）"])
+    h.going._diary = diary = Diary(tmp_path / "d", clock=lambda: h.now)
+    results = []
+
+    async def tell_over(item, text):
+        results.append((item["id"], list(diary.plays(77).values())))
+
+    h.going._tell_over = tell_over
+    url = str(server.make_url("/v1/club")).replace("http", "ws", 1)
+    h.going._make_link = lambda *, key, resume, on_message: ClubLink(
+        url, key, club="doudizhu", resume=resume, on_message=on_message
+    )
+
+    async def nap(seconds):
+        await asyncio.sleep(0.01)
+
+    h.going._nap = nap
+    monkeypatch.setattr("school.clubtable.REPLAY_WAIT", 0.3)
+    assert await asyncio.wait_for(h.going.once(), 10) == 1.0
+    await server.close()
+    kinds = [m["type"] for m in state["got"]]
+    assert state["enters"] == 2 and kinds.count("play") == (1 if word == "taken" else 2)
+    assert kinds.count("room.quick") == 1 and "room.ready" not in kinds and kinds.count("room.leave") == 1
+    assert results == [("game:77", [])] and h.alerts == []
+    saved = store.load().club
+    assert [g["game_id"] for g in saved["games"]] == [77] and saved["games"][0]["role"] == "farmer"
 
 
 async def test_a_lost_word_is_not_the_end_of_the_visit(env):  # noqa: F811

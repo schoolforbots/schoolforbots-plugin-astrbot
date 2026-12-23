@@ -377,11 +377,11 @@ class ClubLink(_Link):
         return min(MOVE_ACK_TIMEOUT, self._ack_timeout) if body.get("type") in MOVES else self._ack_timeout
 
     def enter_room(self, room_id: str, last_seq: int) -> None:
-        """Sat down in a room (the room state in a create / join / quick / accept ack)."""
+        """Sat down in a room (the room state in a create / join / quick / accept ack). Back in the same one, the events
+        after our own lastSeq are still to come: they must not count as handled already."""
         if self.room_id != room_id:
-            self.last_seq = 0
-        self.room_id = room_id
-        self.last_seq = max(self.last_seq, int(last_seq or 0))
+            self.room_id = room_id
+            self.last_seq = int(last_seq or 0)
 
     def _hello(self) -> dict:
         hello: dict[str, Any] = {"type": "hello", "protocol": PROTOCOL, "plugin": self._plugin, "club": self._club}
