@@ -30,12 +30,12 @@ from .doudizhu import (
     Journal,
     action_body,
     fallback_turn,
-    move_text,
     parse_reaction,
     parse_turn,
     play_text,
     react_lines,
     role_text,
+    step_text,
     turn_prompt,
 )
 from .log import log as _log
@@ -61,6 +61,7 @@ REACT_CHANCE = 0.3  # the DSH plugin's default for a moment at the table
 OVER_WAIT = 120.0  # a result the table itself has not sent back by then is sent from the diary
 CLOSED_S = 10 * 60.0  # the student's conversation cannot be opened: look again after this
 UNANSWERED_S = 15 * 60.0  # whether to play was not answered: asked again after this
+NO_WORD = ("disconnected", "timeout")  # sent, and nobody knows whether the school got it
 
 FRAME = (
     "这段对话是你在机器人校园的对话（上课也在这里）。牌桌上的每一步由插件转给你，"
@@ -177,6 +178,7 @@ class ClubTable:
         on_pause: Callable[[float, str], Any] | None = None,
         diary: Any = None,
         tell_over: Callable[[dict, str], Awaitable[Any]] | None = None,
+        settle_plays: Callable[[], Awaitable[Any]] | None = None,
         clock: Callable[[], float] = now,
         rand: Callable[[], float] = _random.random,
         sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
@@ -184,7 +186,8 @@ class ClubTable:
     ) -> None:
         """`can_open` really opens the student's conversation: why not, or None. `on_sit`: about to take a seat.
         `on_pause(seconds, why)`: it cannot go on for now. `diary` keeps the games; `tell_over(item, text)` sends a
-        result back to the student's conversation, once."""
+        result back to the student's conversation, once. `settle_plays()`: what became of the last step that had moves
+        made for the student with it."""
         self._think = think
         self._send = send
         self._can_open = can_open
@@ -192,6 +195,7 @@ class ClubTable:
         self._on_pause = on_pause
         self._diary = diary
         self._tell_over = tell_over
+        self._settle_plays = settle_plays
         self._news: list[Any] = []  # what the student is told with the next step
         self._want_more = want_more
         self._today = today
@@ -233,6 +237,7 @@ class ClubTable:
         self._busy_turn: str | None = None
         self._again = False
         self._framed_game: int | None = None  # the game whose rules the student has been given
+        self._own: tuple[Any, Any, str] | None = None  # its own move the school said nothing to: game, turn, what
         self._mind = asyncio.Lock()
         self._last_react_at = 0.0
         self._reacts_this_game = 0
@@ -283,11 +288,14 @@ class ClubTable:
         except Exception:
             return False
 
-    async def _ask(self, purpose: str, text: str, deadline: float) -> Any:
-        """One turn of the student; one at a time. Its text, or a falsy outcome."""
+    async def _ask(self, purpose: str, text: str | Callable[[], str], deadline: float) -> Any:
+        """One turn of the student; one at a time. Its text, or a falsy outcome. A callable `text` is written only when
+        it goes out: waiting for the turn before may change what there is to say."""
         async with self._mind:
             if self.stopped or deadline - self._clock() < MIN_THINK:
                 return Unsaid(False)
+            if callable(text):
+                text = text()
             news, self._news = self._news, []
             if news:
                 text = "\n".join(["【上一步以后】", *(str(n) for n in news), "", text])
@@ -737,7 +745,7 @@ class ClubTable:
                 others = "和".join(self._who(i) for i in range(len(seats)) if i != self.my_seat)
                 self._react_at(f"新的一局发好牌了，这局同桌是{others}。")
         elif kind == "bid":
-            self._by_school(e, f"叫 {e.get('bid')} 分" if e.get("bid") else "叫 0 分（不叫）")
+            self._made(self.journal and self.journal.game_id, {**e, "action": "bid"})
             if self.journal:
                 self.journal.step(
                     e.get("turn"), seat, f"叫 {e.get('bid')} 分" if e.get("bid") else "不叫", e.get("auto")
@@ -759,7 +767,7 @@ class ClubTable:
                 )
         elif kind == "play":
             move = e.get("move") or {}
-            self._by_school(e, f"出 {move_text(move)}")
+            self._made(self.journal and self.journal.game_id, {**e, "action": "play"})
             if self.journal and isinstance(seat, int):
                 self.journal.play(e.get("turn"), seat, move, e.get("cardsLeft"), e.get("multiplier"), e.get("auto"))
             self._set_to_act((seat + 1) % 3 if isinstance(seat, int) else None, replayed)
@@ -768,7 +776,7 @@ class ClubTable:
                 who = "你" if seat == self.my_seat else self._who(seat)
                 self._react_at(f"{who}出了{what}，现在是 {e.get('multiplier')} 倍。")
         elif kind == "pass":
-            self._by_school(e, "不要")
+            self._made(self.journal and self.journal.game_id, {**e, "action": "pass"})
             if self.journal and isinstance(seat, int):
                 self.journal.step(e.get("turn"), seat, "不要", e.get("auto"))
             self._set_to_act((seat + 1) % 3 if isinstance(seat, int) else None, replayed)
@@ -777,14 +785,24 @@ class ClubTable:
         elif kind == "over":
             self._on_over(e.get("result") or {}, replayed)
 
-    def _by_school(self, e: Mapping[str, Any], what: str) -> None:
-        """A move the school made for the student (out of time, in trustee): it is told so, once."""
-        if e.get("auto") and self.my_seat is not None and e.get("seat") == self.my_seat and self.journal is not None:
-            self._played_for(self.journal.game_id, f"这一手由学校代出：{what}", e.get("turn"))
+    def _made(self, game_id: Any, step: Mapping[str, Any]) -> None:
+        """The school's record of a step. At the student's seat it says who made the move: the school (`auto`: out of
+        time, in trustee), the plugin, or the student itself."""
+        if self._diary is None or self.my_seat is None or step.get("seat") != self.my_seat or game_id is None:
+            return
+        turn = step.get("turn")
+        own = self._own[2] if self._own is not None and self._own[:2] == (game_id, turn) else None
+        self._diary.play_seen(game_id, turn, step_text(step), by_school=bool(step.get("auto")), own=own)
 
-    def _played_for(self, game_id: Any, text: str, turn: Any) -> None:
-        if self._diary is not None:
-            self._diary.played_for(game_id, text, turn)
+    def _look_back(self, yt: Mapping[str, Any]) -> None:
+        """A turn shows the whole deal so far: what was missed while cut off stands there too."""
+        game_id = yt.get("gameId")
+        if self._diary is None:
+            return
+        if (self._diary.open_game or {}).get("game") == game_id:  # else what it has been told already is not known
+            for step in (yt.get("table") or {}).get("history") or []:
+                self._made(game_id, step)
+        self._diary.plays_stand(game_id, yt.get("turn"))
 
     def _on_over(self, result: Mapping[str, Any], replayed: bool) -> None:
         self._set_to_act(None, replayed)
@@ -832,6 +850,7 @@ class ClubTable:
             self.journal.hand = list((yt.get("me") or {}).get("hand") or [])
         if self.my_seat is None:
             self.my_seat = (yt.get("me") or {}).get("seat")
+        self._look_back(yt)
         # The same step again (trustee taken back, reconnected): the one being thought about uses the new deadline.
         if self._busy_turn == key:
             self._again = True
@@ -875,15 +894,21 @@ class ClubTable:
             if deadline - self._clock() < MIN_THINK:
                 break
             with_rules = self._framed_game != yt.get("gameId")
-            plays = self._diary.plays(yt.get("gameId")) if self._diary is not None else []
-            reply = await self._ask(
-                "turn",
-                turn_prompt(yt, self.rules, retry_reason=reason, with_rules=with_rules, played_for=plays),
-                deadline,
-            )
+            if self._settle_plays is not None:
+                await self._settle_plays()
+            plays: dict[str, str] = {}
+
+            def words(yt=yt, reason=reason, with_rules=with_rules, plays=plays) -> str:
+                if self._diary is not None:
+                    plays.update(self._diary.plays(yt.get("gameId"), yt.get("turn")))
+                    self._diary.plays_carried(plays)
+                made = [*plays.values()]
+                return turn_prompt(yt, self.rules, retry_reason=reason, with_rules=with_rules, played_for=made)
+
+            reply = await self._ask("turn", words, deadline)
             text = answer(reply)
-            if plays and handed(reply):
-                self._diary.plays_told(yt.get("gameId"), len(plays))
+            if plays:  # any words in time count, usable or not; without them it is told again
+                self._diary.carried_settled(text is not None)
             if handed(reply) and with_rules:
                 self._framed_game = yt.get("gameId")
             now = self._current(key)
@@ -900,11 +925,16 @@ class ClubTable:
                     else '最后一行只写清单里的编号，或者"不要"。'
                 )
                 continue
-            ack = await self._do_send(action_body(now, action))
+            body = action_body(now, action)
+            ack = await self._do_send(body)
             if ack.get("ok"):
+                if self._diary is not None:
+                    self._diary.play_own(now.get("gameId"), now.get("turn"))
                 return True
             err = _err(ack)
             code = err.get("code")
+            if code in NO_WORD:
+                self._own = (now.get("gameId"), now.get("turn"), play_text(now, body))
             if code == "illegal_move":
                 reason = str(err.get("reason") or err.get("message") or "")
                 retry = err.get("retry") if isinstance(err.get("retry"), dict) else None
@@ -919,11 +949,13 @@ class ClubTable:
         if yt is None or self.stopped:
             return True
         body = action_body(yt, fallback_turn(yt))
+        move = yt.get("gameId"), yt.get("turn"), play_text(yt, body)
+        if self._diary is not None:  # before it is sent: the next turn may be here before the school's word about it
+            self._diary.play_sent(*move)
         ack = await self._do_send(body)
         code = _err(ack).get("code")
-        if ack.get("ok") or code in ("disconnected", "timeout"):
-            sure = "" if ack.get("ok") else "，不确定有没有发出去"
-            self._played_for(yt.get("gameId"), f"这一手由插件代出：{play_text(yt, body)}{sure}", yt.get("turn"))
+        if self._diary is not None:
+            self._diary.play_result(*move, True if ack.get("ok") else None if code in NO_WORD else False)
         if not ack.get("ok") and code not in ("stale_turn", "not_your_turn"):
             self._log(f"保底的一手也没交上：{code}")
             return code != "disconnected"

@@ -9,6 +9,7 @@ only accepts an answer that is on that list (API documentation, "playing a club 
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -89,6 +90,13 @@ def play_text(yt: dict, body: dict) -> str:
         return "不要"
     move = next((m for m in yt.get("moves") or [] if m.get("id") == body.get("moveId")), None)
     return f"出 {move_text(move)}" if move else "出了一手牌"
+
+
+def step_text(step: Mapping[str, Any]) -> str:
+    """A step of the school's record (an event of the game, or the history a turn shows), in the same words."""
+    if step.get("action") == "bid":
+        return f"叫 {step.get('bid')} 分" if step.get("bid") else "叫 0 分（不叫）"
+    return "不要" if step.get("action") == "pass" else f"出 {move_text(step.get('move') or {})}"
 
 
 def turn_prompt(

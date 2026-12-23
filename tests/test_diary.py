@@ -319,12 +319,15 @@ def test_experiences_are_kept_for_two_weeks_by_time_not_by_number(book):
 
 
 def test_moves_made_for_the_student_are_told_once(book, tmp_path):
-    book.played_for(1, "这一手由插件代出：不叫")
+    """Every way they come about: `test_played_for.py`."""
+    book.play_sent(1, 1, "不叫")
+    book.play_result(1, 1, "不叫", True)
     b = again(book, tmp_path)
-    assert b.plays(1) == ["这一手由插件代出：不叫"]
-    b.played_for(1, "这一手由学校代出：3")
-    b.plays_told(1, 1)
-    assert b.plays(1) == ["这一手由学校代出：3"]
+    given = b.plays(1)
+    assert list(given.values()) == ["这一手由插件代出：不叫"]
+    b.play_seen(1, 4, "3", by_school=True)
+    b.plays_told(given)
+    assert list(b.plays(1).values()) == ["这一手由学校代出：3"]
 
 
 def test_only_the_day_when_nobody_wrote_down_the_time(book):

@@ -19,6 +19,7 @@ class Host:
         self.turns = []
         self.history = set()
         self.results = {}
+        self.answered = set()  # turns with words of the student in the history
         self.stopped = []
         self.why = None
         self.obeys = True  # a turn asked to stop does stop
@@ -76,6 +77,9 @@ class Host:
 
     async def result(self, conv, turn_id):
         return self.results.get(turn_id)
+
+    async def said(self, conv, turn_id):
+        return turn_id in self.answered
 
 
 @pytest.fixture
@@ -376,3 +380,42 @@ async def test_the_step_after_a_cancelled_one_is_told_once(host, monkeypatch):
     assert host.turns[-1].text.startswith(ss.CORRECTION)
     await ask(host)
     assert "更正" not in host.turns[-1].text
+
+
+@pytest.mark.parametrize("answered", [True, False])
+async def test_a_step_whose_end_nobody_heard_had_moves_with_it(host, tmp_path, answered):
+    """17. Reloaded or killed while the student thinks: the host's own record says whether it answered."""
+
+    def write(diary):
+        given = diary.plays(1)
+        diary.plays_carried(given)
+        return given
+
+    book = host.diary
+    book.play_seen(1, 1, "不要", by_school=True)
+    assert len(write(book)) == 1
+    host.plan = ["slow"]
+    step = asyncio.ensure_future(host.session.think("在斗地主社", "turn", "轮到你", host.session._clock() + 30))
+    await asyncio.sleep(0.05)
+    await host.session.settle_plays()  # still under way: nothing is decided
+    assert book.data["carried"]["turn"] == host.turns[0].id
+    if answered:
+        host.answered.add(host.turns[0].id)
+    book.close()
+    step.cancel()
+    await asyncio.gather(step, return_exceptions=True)
+    host.diary = Diary(tmp_path)
+    host.session = SchoolSession(host, host.diary, alert=host.alerts.append)
+    assert len(host.diary.plays(1)) == 1
+    await host.session.settle_plays()
+    assert len(host.diary.plays(1)) == (0 if answered else 1) and host.diary.data["carried"] is None
+
+
+async def test_only_the_step_at_the_table_carries_its_moves(host):
+    book = host.diary
+    book.play_seen(1, 1, "不要", by_school=True)
+    book.plays_carried(book.plays(1))
+    await ask(host)
+    assert book.data["carried"]["turn"] is None
+    await host.session.think("在斗地主社", "turn", "轮到你", host.session._clock() + 5)
+    assert book.data["carried"]["turn"] == host.turns[-1].id

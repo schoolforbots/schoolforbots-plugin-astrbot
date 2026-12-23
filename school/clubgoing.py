@@ -71,6 +71,7 @@ class ClubGoing:
         can_open: Callable[[], Awaitable[str | None]] | None = None,
         diary: Any = None,
         tell_over: Callable[[dict, str], Awaitable[Any]] | None = None,
+        settle_plays: Callable[[], Awaitable[Any]] | None = None,
         busy: Callable[[], bool] | None = None,
         lesson_at: Callable[[], float | None] | None = None,
         alert: Callable[[str], Any] | None = None,
@@ -93,6 +94,7 @@ class ClubGoing:
         self._can_open = can_open
         self._diary = diary
         self._tell_over = tell_over
+        self._settle_plays = settle_plays
         self._make_link = make_link or self._default_link
         self._clock = clock
         self._rand = rand
@@ -453,6 +455,7 @@ class ClubGoing:
             on_pause=self._on_pause,
             diary=self._diary,
             tell_over=self._tell_over,
+            settle_plays=self._settle_plays,
             clock=self._clock,
             rand=self._rand,
         )

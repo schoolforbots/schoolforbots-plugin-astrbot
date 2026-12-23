@@ -82,7 +82,8 @@ def _empty() -> dict:
         "casts": {},  # broadcast id -> {"s", "turn", "at", "conv"}
         "convs": {},  # conversation -> {"first_at"}: when the owner first spoke there
         "open": {},  # what is going on: "lesson", "game", "square"
-        "plays": [],  # moves made for the student that it has not been told of
+        "plays": [],  # moves made for the student that it has not been told of (see "a move made for the student")
+        "carried": None,  # the moves given with the step under way: {"plays", "conv", "turn"}
         "seeing": {},  # place -> what was found of persona and memory in the activity going on (only for the owner)
         "position": None,  # how far the lesson going on has been written into the school conversation
         "notices": {},  # reasons the owner has been told of and that are not over
@@ -156,6 +157,8 @@ class Diary:
             if not isinstance(self.data.get(k), type(v)) and v is not None:
                 self.data[k] = v
             self.data.setdefault(k, v)
+        # A trial version wrote moves without their turn: whose they were cannot be told any more.
+        self.data["plays"] = [p for p in self.data["plays"] if isinstance(p, dict) and "turn" in p]
         self.words: dict[str, dict] = self._read(self.words_path, {})
 
     # ---- files
@@ -200,6 +203,7 @@ class Diary:
         told = {c: {k: v for k, v in t.items() if k in ids} for c, t in d["told"].items()}
         d["told"] = {c: t for c, t in told.items() if t}
         d["checks"] = d["checks"][-MAX_CHECKS:]
+        d["plays"] = [p for p in d["plays"] if p.get("at", old) >= old]
 
     # ---- what happened
 
@@ -333,7 +337,7 @@ class Diary:
 
     def game_begins(self, game_id: Any, mates: list[str]) -> None:
         o = self.data["open"].get("game")
-        if o and o["game"] == game_id:
+        if (o and o["game"] == game_id) or self.item(f"game:{game_id}"):  # shown again, also when it is long over
             return
         conv = self.data["school_conv"]
         self.data["open"]["game"] = {"game": game_id, "at": self._clock(), "conv": conv, "mates": mates, "auto": []}
@@ -350,32 +354,138 @@ class Diary:
         o = self.data["open"].pop("game") if o and o["game"] == game_id else {}
         conv = o.get("conv") or self.data["school_conv"]
         when = {"start": o.get("at"), "end": end, "back": self._clock() + wait}
-        return self.add(f"game:{game_id}", "game", conv=conv, facts=facts, **when)
+        it = self.add(f"game:{game_id}", "game", conv=conv, facts=facts, **when)
+        if o.get("auto"):  # the school's word about a move may come after the end
+            it["auto"] = o["auto"]
+            self.save()
+        return it
 
-    def played_for(self, game_id: Any, text: str, turn: Any = None) -> None:
-        """A move the student did not make itself: it is told of it once (`turn`: the school may show it again)."""
+    # A move made for the student, by the plugin (no usable answer) or by the school (out of time, in trustee). One
+    # entry per move, known by its game and turn. The plugin's is written down before it is sent: the next turn may come
+    # before the school's word about it. What the school says of that turn decides. `sure`: the move stands.
+
+    def _play(self, game_id: Any, turn: Any) -> dict | None:
+        return next((p for p in self.data["plays"] if p["game"] == game_id and p["turn"] == turn), None)
+
+    def _known_turns(self, game_id: Any) -> list | None:
+        """The turns of a game it has been told of or will be: the school may show them again."""
         o = self.data["open"].get("game")
-        if o and o["game"] == game_id and turn is not None:
-            if turn in o["auto"]:
+        if o and o["game"] == game_id:
+            return o["auto"]
+        it = self.item(f"game:{game_id}")
+        return it.setdefault("auto", []) if it else None
+
+    def _play_new(self, game_id: Any, turn: Any, what: str, by: str, sure: bool) -> None:
+        known = self._known_turns(game_id)
+        if known is not None:
+            if turn in known:
                 return
-            o["auto"].append(turn)
-        self.data["plays"].append({"game": game_id, "text": text})
-        self.data["plays"] = self.data["plays"][-60:]
+            known.append(turn)
+        entry = {"game": game_id, "turn": turn, "what": what, "by": by, "sure": sure, "sent": 1, "at": self._clock()}
+        self.data["plays"] = [*self.data["plays"], entry][-60:]
         self.save()
 
-    def plays(self, game_id: Any) -> list[str]:
-        return [p["text"] for p in self.data["plays"] if p["game"] == game_id]
+    def _play_gone(self, p: dict) -> None:
+        self.data["plays"] = [x for x in self.data["plays"] if x is not p]
+        known = self._known_turns(p["game"])
+        if known is not None and p["turn"] in known:
+            known.remove(p["turn"])
+        self.save()
 
-    def plays_told(self, game_id: Any, n: int) -> None:
-        """The first `n` of a game's moves have been written into the student's conversation."""
-        out = []
+    def play_sent(self, game_id: Any, turn: Any, what: str) -> None:
+        """The plugin is about to make this move for the student."""
+        p = self._play(game_id, turn)
+        if p is None:
+            self._play_new(game_id, turn, what, "plugin", False)
+        elif p["by"] == "plugin" and not p["sure"]:  # the school asked for it again: sent once more
+            p.update(what=what, sent=p["sent"] + 1)
+            self.save()
+
+    def play_result(self, game_id: Any, turn: Any, what: str, took: bool | None) -> None:
+        """What the school said to it. `took` None: no word, it may or may not have got there."""
+        p = self._play(game_id, turn)
+        if took:
+            if p is None:
+                self._play_new(game_id, turn, what, "plugin", True)
+            elif p["by"] == "plugin" and not p["sure"]:
+                p["sure"] = True
+                self.save()
+        elif took is False and p is not None and p["by"] == "plugin" and p["sent"] == 1:
+            self._play_gone(p)  # sent before without a word: that one may be the one that counted
+
+    def play_seen(self, game_id: Any, turn: Any, what: str, *, by_school: bool, own: str | None = None) -> None:
+        """The school's record of a move at the student's seat. `own`: what the student itself chose for that turn, when
+        nobody knows whether it got there."""
+        p = self._play(game_id, turn)
+        if by_school:
+            if p is None:
+                self._play_new(game_id, turn, what, "school", True)
+            elif p["by"] != "school":
+                p.update(by="school", what=what, sure=True)
+                self.save()
+        elif p is not None and p["by"] == "plugin":
+            if own == what:  # it was its own after all
+                self._play_gone(p)
+            elif not p["sure"] or p["what"] != what:
+                p.update(what=what, sure=True)
+                self.save()
+
+    def play_own(self, game_id: Any, turn: Any) -> None:
+        """The school took the student's own move for this turn: one sent for it before never got there."""
+        p = self._play(game_id, turn)
+        if p is not None and p["by"] == "plugin":
+            self._play_gone(p)
+
+    def plays_stand(self, game_id: Any, turn: Any) -> None:
+        """The game is at this turn now: every move before it stands."""
+        if not isinstance(turn, int):
+            return
+        mine = [p for p in self.data["plays"] if p["game"] == game_id and isinstance(p["turn"], int)]
+        late = [p for p in mine if not p["sure"] and p["turn"] < turn]
+        for p in late:
+            p["sure"] = True
+        if late:
+            self.save()
+
+    def plays(self, game_id: Any, turn: Any = None) -> dict[str, str]:
+        """What the student has not been told of a game's moves: {which: in words}. `turn`: the one it is asked for now,
+        for which nothing stands yet."""
+        out = {}
         for p in self.data["plays"]:
-            if p["game"] == game_id and n > 0:
-                n -= 1
-            else:
-                out.append(p)
-        self.data["plays"] = out
+            if str(p["game"]) != str(game_id) or (turn is not None and p["turn"] == turn):
+                continue
+            by = "学校" if p["by"] == "school" else "插件"
+            out[f"{p['game']}:{p['turn']}"] = (
+                f"这一手由{by}代出：{p['what']}{'' if p['sure'] else '，不确定有没有发出去'}"
+            )
+        return out
+
+    def plays_told(self, given: dict[str, str]) -> None:
+        """The student answered a turn that had these with it. One known otherwise since then is told again."""
+        gone = [
+            p
+            for p in self.data["plays"]
+            if (k := f"{p['game']}:{p['turn']}") in given and self.plays(p["game"]).get(k) == given[k]
+        ]
+        self.data["plays"] = [p for p in self.data["plays"] if not any(p is g for g in gone)]
         self.save()
+
+    def plays_carried(self, given: dict[str, str]) -> None:
+        """These are about to go out with a step; `carried_by` then says with which turn."""
+        self.data["carried"] = {"plays": given, "conv": None, "turn": None} if given else None
+
+    def carried_by(self, conv: str, turn: str) -> None:
+        c = self.data["carried"]
+        if c is not None and c["turn"] is None:
+            c.update(conv=conv, turn=turn)
+            self.save()
+
+    def carried_settled(self, answered: bool) -> None:
+        c, self.data["carried"] = self.data["carried"], None
+        if c is not None and answered:
+            self.plays_told(c["plays"])
+        elif c is not None:
+            self.save()
 
     # ---- a visit to the square
 
@@ -594,6 +704,9 @@ class Diary:
                 it = self.item(k)
                 if it is not None and owner_chat and it["first_told"] is None:
                     it["first_told"] = self._clock()
+                if it is not None and it["kind"] == "game" and conv == self.data["school_conv"]:
+                    gid = k.split(":", 1)[1]  # its moves made by others went along with the result
+                    self.data["plays"] = [p for p in self.data["plays"] if str(p["game"]) != gid]
         casts = [c for c, v in self.data["casts"].items() if v["s"] == CLAIMED and v["turn"] == turn]
         for c in casts:
             if ok:
@@ -719,17 +832,25 @@ class Diary:
         items = sorted(pack.items, key=lambda i: i["end"])
         cut = max(0, len(items) - DETAILED)
         older, latest = items[:cut], items[cut:]
+
+        def made(i: dict) -> list[str]:  # moves made for it that it has not heard of: only where it plays
+            if i["kind"] != "game" or conv != self.data["school_conv"]:
+                return []
+            return list(self.plays(i["id"].split(":", 1)[1]).values())
+
         out = [f"- {self.line(i)}" for i in older if i["kind"] != "game"]
         out += [
             f"- {x}"
             for x in self._games_by_day([i for i in older if i["kind"] == "game"], conv, {i["id"] for i in items})
         ]
+        out += [f"  {self._ended(i)} 打完的那一局里，{x}" for i in older for x in made(i)]
         for i in latest:
             out.append(f"- {self.line(i)}")
             body = i["body"] or ""
             if not detailed and len(body) > GIST:  # what stays in the conversation: the gist
                 body = self._gist(i, body)
             out += [f"  {x.strip()}" for x in body.splitlines() if x.strip()]
+            out += [f"  {x}" for x in made(i)]
         out += [f"- {self._state_line(s, w)}" for s, w in pack.states]
         return out
 

@@ -509,7 +509,7 @@ async def test_a_move_the_plugin_made_is_told_once(tmp_path):
         await settle()
     texts = [t for p, t, _ in fake.asked if p == "turn"]
     assert ["由插件代出：叫 0 分（不叫）" in t for t in texts] == [False, True, False]
-    assert diary.plays(1024) == []
+    assert diary.plays(1024) == {}
 
 
 async def test_a_move_the_school_made_is_told_once_also_when_shown_again(tmp_path):

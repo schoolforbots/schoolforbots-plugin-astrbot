@@ -11,6 +11,7 @@ It does not know AstrBot. `host` is the adapter (main.py):
 - `await put(turn)`: queue the turn; `refused(turn)`: the host or another plugin threw it out; `stop(turn)`: stop it
 - `await handed(conv, turn_id)`: whether the turn's message stands in the conversation's history
 - `await result(conv, turn_id)`: True finished well, False not, None nothing known
+- `await said(conv, turn_id)`: whether the turn finished well with words of the student in it
 and it calls `first`, `reached` and `done` as the turn goes through the host.
 """
 
@@ -169,6 +170,8 @@ class SchoolSession:
         self.turns[t.id] = t
         if self._position is not None and kind == "课上":
             self._position.turn(t.id)
+        if step and kind == "在斗地主社":
+            self.diary.carried_by(conv, t.id)
         try:
             await self.host.put(t)
             a = await self._wait(t, until)
@@ -344,9 +347,21 @@ class SchoolSession:
 
     async def settle(self, conv: str, current: str | None = None) -> None:
         """Claims of this conversation whose turn ended without word (a restart, stopped by another plugin)."""
+        if (self.diary.data["carried"] or {}).get("turn") not in (None, current):
+            await self.settle_plays()
         for turn_id in self.diary.claimed_turns(conv) - {current}:
             if not self._running(turn_id):
                 self.diary.finish(turn_id, bool(await self.host.result(conv, turn_id)), owner_chat=not self._ours(conv))
+
+    async def settle_plays(self) -> None:
+        """The moves made for the student that went along with a step whose end nobody heard (the plugin was stopped
+        meanwhile): told if the student did answer it, else told again. A step of now is settled at the table."""
+        c = self.diary.data["carried"]
+        if c is None or c["turn"] in self.turns:
+            return
+        answered = bool(c["turn"]) and await self.host.said(c["conv"], c["turn"])
+        if self.diary.data["carried"] is c:
+            self.diary.carried_settled(answered)
 
     def _ours(self, conv: str) -> bool:
         return conv == self.diary.data.get("school_conv")

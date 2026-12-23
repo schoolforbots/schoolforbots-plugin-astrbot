@@ -270,6 +270,24 @@ class _Host:
                 return (e.payload or {}).get("status") == "completed"
         return None
 
+    async def said(self, conv: str, turn_id: str) -> bool:
+        """Whether a turn finished well and the student wrote something in it. Not known: no."""
+        if not await self.result(conv, turn_id):
+            return False
+        try:
+            events = await self._events(conv, "message.appended")
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[schoolforbots] history: {type(e).__name__}")
+            return False
+        for e in events:
+            m = (e.payload or {}).get("message") or {}
+            if (e.payload or {}).get("turn_id") == turn_id and m.get("role") == "assistant":
+                c = m.get("content")
+                texts = [c] if isinstance(c, str) else [p.get("text") for p in c or [] if isinstance(p, dict)]
+                if any(str(t or "").strip() for t in texts):
+                    return True
+        return False
+
     async def first_spoke(self, conversation, has_history: bool) -> float:
         """When the owner first spoke in a conversation the plugin has not seen before."""
         try:
@@ -384,6 +402,7 @@ class SchoolForBots(Star):
             can_open=self.session.can_open,
             diary=self.diary,
             tell_over=self._tell_game,
+            settle_plays=self.session.settle_plays,
             busy=lambda: self.attendance is not None and self.attendance.room is not None,
             lesson_at=self.attendance.next_doors,
             alert=self.alert,
@@ -559,15 +578,11 @@ class SchoolForBots(Star):
 
     async def _tell_game(self, item: dict, react: str = "") -> str | None:
         """A game's result: from the table right after it (with the chance to say something), later from the tick."""
-        game = item["id"].split(":", 1)[1]
-        facts = item["facts"]
-        plays = [p for p in self.diary.data["plays"] if str(p["game"]) == game]
-        story = "\n".join(x for x in (self.diary.line(item), facts.get("story")) if x)
-        text = over_prompt(story, react.split("\n") if react else [], [p["text"] for p in plays])
-        reply = await self.session.send_back(item, text, OVER_S, kind=CLUB)
-        if reply is not None and plays:
-            self.diary.plays_told(plays[0]["game"], len(plays))
-        return reply
+        await self.session.settle_plays()
+        plays = self.diary.plays(item["id"].split(":", 1)[1])  # told together with the result
+        story = "\n".join(x for x in (self.diary.line(item), item["facts"].get("story")) if x)
+        text = over_prompt(story, react.split("\n") if react else [], [*plays.values()])
+        return await self.session.send_back(item, text, OVER_S, kind=CLUB)
 
     async def _tick(self) -> None:
         """What nothing else brings about: waits that are over, results not told yet, games whose end was not heard."""
