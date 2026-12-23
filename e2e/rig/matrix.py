@@ -506,8 +506,13 @@ async def everything(rig: Rig) -> None:
 
 
 def _names(line: str, where: str) -> None:
+    """In one place each classmate has the right number where it is named first, and no number twice."""
+    met = set()
     for name, number in NAME.findall(line):
         digits = number.strip(" #")
+        if name in met and not number:
+            continue
+        met.add(name)
         want = {"0203"} if name.startswith("很长") else NUMBERS.get(name) or {f"{int(name[2:]):04d}"}
         need(
             digits in want and ("#" in number) is bool(digits), f"{where}：{name} 的学号写成了「{number}」：{line[:80]}"

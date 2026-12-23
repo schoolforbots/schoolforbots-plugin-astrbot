@@ -477,7 +477,7 @@ async def notes_off(rig: Rig) -> None:
     await rig.school("dismiss")
     await in_school(rig, "a", "下课了")
     await rig.school("cast", id="c-off", title="关着时的重要通知", body="照常转告。")
-    await a.go()
+    await a.say("/school broadcasts")
     off = [await rig.told(a, f"关着第 {i} 句") for i in range(2)]
     need(not any("《关着时的课》" in t or LEFT_CLASS in t for t in off), "关着还是附了")
     need(sum("关着时的重要通知" in t for t in off) == 1, "关着时，重要广播应当照常告知 1 次")
