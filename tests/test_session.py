@@ -268,3 +268,17 @@ async def test_what_happened_elsewhere_goes_along_once(host):
     await ask(host)
     assert "《春》" in got[0][1][0] and got[1][1] == []
     assert isinstance(Unsaid(True), Unsaid) and asyncio.iscoroutinefunction(host.put)
+
+
+@pytest.mark.parametrize(("how", "given"), [("slow", True), ("queue", False)])
+async def test_a_step_cut_off_by_the_end_of_the_lesson_was_given_or_not(host, how, given):
+    place = host.diary.position(7)
+    host.session.follow(place)
+    place.sending(3)
+    host.plan = [how]
+    step = asyncio.ensure_future(ask(host, seconds=60))
+    await asyncio.sleep(0.05)
+    step.cancel()
+    await asyncio.gather(step, return_exceptions=True)
+    assert await host.session.given("7") is given
+    assert await host.session.given("8") is False  # another lesson

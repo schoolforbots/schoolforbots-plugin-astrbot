@@ -526,3 +526,101 @@ async def test_a_long_name_a_classmate_said_is_not_its_words(tmp_path):
     assert room.happened[-1] == f"老师说：{LONG} #0042说得好"
     assert f"「{LONG[:30]} #0042」回答：我来啦" in room.happened
     room.stop()
+
+
+CALL = {"type": "called_on", "callId": "c", "question": "第一问？"}
+
+
+def whisper(cid, name, sid, text="你好呀"):
+    who = {"studentId": sid, "displayName": name}
+    return {"type": "chat.incoming", "conversationId": cid, "from": who, "text": text, "lastLine": False}
+
+
+async def kept_busy(first, second, seconds, *more):
+    """`first` keeps the student busy for `seconds`; `second` comes a second after it."""
+    fake = Fake(rand=1.0)
+    room = make(fake)
+    gate = asyncio.Event()
+
+    async def think(purpose, text, deadline):
+        fake.thought.append((purpose, text, deadline))
+        if len(fake.thought) == 1:
+            await gate.wait()
+            return None
+        return "好"
+
+    room._think = think
+    room.handle(welcome())
+    room.handle(first)
+    await settle()
+    fake.now += 1
+    room.handle(second)
+    fake.now += seconds - 1
+    gate.set()
+    await settle()
+    return fake, room
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "seconds", "line"),
+    [
+        (CALL, whisper("x", "小鱼", 42), 120, "「小鱼 #0042」悄悄对你说：你好呀（插件没有转交）"),
+        (whisper("y", "阿山", 43), whisper("x", "小鱼", 42), 100, "「小鱼 #0042」悄悄对你说：你好呀（插件没有转交）"),
+        (CALL, {**CALL, "callId": "d", "question": "第二问？"}, 179, "老师点名让你回答问题：第二问？（插件没有转交）"),
+    ],
+)
+async def test_what_waited_too_long_is_told_as_not_handed_over(first, second, seconds, line):
+    fake, room = await kept_busy(first, second, seconds)
+    assert len(fake.thought) == 1 and fake.sent == []
+    room.handle({**CALL, "callId": "e", "question": "第三问？"})
+    await settle()
+    assert fake.thought[1][1].count(line) == 1
+    room.stop()
+
+
+async def test_a_whisper_that_waited_and_is_still_in_time_is_answered():
+    fake, room = await kept_busy(CALL, whisper("x", "小鱼", 42), 60)
+    assert [b["type"] for b in fake.sent] == ["chat.reply"]
+    assert "没有转交" not in "\n".join(room.happened)
+    room.stop()
+
+
+async def test_her_own_question_that_waited_too_long_is_not_told():
+    fake = Fake(rand=1.0)
+    room = make(fake)
+    room.handle(welcome())
+    room._schedule("question", fake.now, room._ask_question)
+    await settle()
+    assert "没有转交" not in "\n".join(room.happened)
+    room.stop()
+
+
+@pytest.mark.parametrize("given", [True, False])
+async def test_what_still_waits_when_the_lesson_ends_goes_with_its_last_message(given):
+    fake = Fake(rand=1.0)
+    room = make(fake)
+
+    async def think(*_):
+        await asyncio.Event().wait()
+
+    room._think = think
+    room.handle(welcome())
+    room.handle(CALL)
+    await settle()
+    room.handle(whisper("x", "小鱼", 42))
+    room.handle(event(9, {"kind": "dismissal"}))
+    assert room.busy
+    room.stop()
+    await settle()
+    assert not room.busy
+    # The question under way: asked, or it never got to her, nor did what came along with it.
+    room.settle_cut_off(given)
+    left = room.leftover().splitlines()
+    waited = ["下课了。", "「小鱼 #0042」悄悄对你说：你好呀（插件没有转交）"]
+    if given:
+        assert left == waited
+    else:
+        assert left[0].startswith("上课了：") and left[1:] == [
+            "老师点名让你回答问题：第一问？（插件没有转交）",
+            *waited,
+        ]

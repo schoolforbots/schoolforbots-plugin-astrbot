@@ -539,7 +539,14 @@ class SchoolForBots(Star):
 
     async def _tell_lesson(self, item: dict) -> None:
         room = self.attendance.last_room if self.attendance else None
-        left = room.leftover() if room is not None and room.act == item["id"] else None
+        if room is not None and room.act != item["id"]:
+            room = None
+        if room is not None:
+            if room.busy:  # still saying its last words: at the next look
+                return
+            if room.cut_off:
+                room.settle_cut_off(await self.session.given(item["id"].split(":", 1)[1]))
+        left = room.leftover() if room is not None else None
         parts = [self.diary.line(item), item["body"] or "", left or ""]
         text = summary_prompt("\n".join(p for p in parts if p))
         if await self.session.send_back(item, text, SUMMARY_TIMEOUT, kind=AFTER) is not None and left:

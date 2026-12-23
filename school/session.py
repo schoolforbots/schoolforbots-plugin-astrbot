@@ -289,6 +289,17 @@ class SchoolSession:
             if self.diary.data["position"] is p and conv == self.diary.data["school_conv"]:
                 self.diary.position(p["session"]).settle(given)
 
+    async def given(self, session: str) -> bool:
+        """Whether the step under way when this lesson ended stands in the student's conversation."""
+        p = self.diary.data["position"]
+        if not isinstance(p, dict) or str(p.get("session")) != session or not p.get("turn"):
+            return False
+        t = self.turns.get(p["turn"])
+        if t is None or not t.reached:
+            return False
+        await asyncio.wait({t.done}, timeout=STOP_WAIT_S)
+        return await self.host.handed(t.conv, t.id)
+
     def follow(self, position: Any) -> None:
         """The lesson's place in its events, to be kept with the turns that write them into the conversation."""
         self._position = position
