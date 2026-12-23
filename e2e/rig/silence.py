@@ -95,6 +95,19 @@ async def _next_try(rig: Rig, scene: str, seconds: float, since: int, title: str
     return await until("又送了一次", tried, 60)
 
 
+async def _settled(rig: Rig, since: int) -> None:
+    """Nothing asked since then is still being answered. Otherwise the clock would jump in the middle of a turn: it
+    runs out of time, and rightly goes out again."""
+
+    async def quiet():
+        seen = await rig.requests("a", since=since)
+        await asyncio.sleep(1)
+        now = await rig.requests("a", since=since)
+        return now and len(now) == len(seen) and all(r["replied"] for r in now)
+
+    await until("这一轮答完", quiet)
+
+
 async def _never_answered(rig: Rig, title: str) -> None:
     """A lesson whose summary never got an answer: it goes along with a later step at school."""
     a = rig.a
@@ -134,6 +147,7 @@ async def nothing_said_school(rig: Rig) -> None:
         await in_school(rig, "a", "下课了")
         await rig.online(a, "class", there=False)
         for _ in range(3):
+            await _settled(rig, mark)
             await Clock.move(400)
             await asyncio.sleep(4)
         got = len([r for r in await rig.requests("a", "class-summary", mark) if title in new_text(r)])
@@ -165,7 +179,9 @@ async def nothing_said_school(rig: Rig) -> None:
     await rig.model(student="a", scenes=["club-over"], mode="think", times=1)
     mark = await rig.mark()
     await rig.games(a, {"outcome": "win", "turns": 3})
+    await _settled(rig, mark)
     await _next_try(rig, "club-over", 61, await rig.mark())
+    await _settled(rig, mark)
     await Clock.move(400)
     await asyncio.sleep(4)
     steps = [new_text(r) for r in await rig.requests("a", since=mark) if r["scene"] in ("club-play", "club-over")]
