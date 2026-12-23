@@ -402,6 +402,7 @@ class SchoolSession:
             if it is None or not it["back"] or it["back"].get("done"):
                 return None
             try:
+                await self.host.ready()  # just started: a chat that is not loaded yet is not one that cannot be opened
                 conv = await self.host.conversation()
                 if conv != it["conv"]:  # replaced: the new one is told like any other conversation
                     it["back"]["done"] = True

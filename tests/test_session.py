@@ -490,3 +490,26 @@ async def test_moves_that_never_went_out_are_nobody_elses(host, tmp_path, killed
     host.session.turns.clear()
     await host.session.settle_plays()
     assert list(book.plays(2)) == ["2:1"]
+
+
+async def test_a_host_still_loading_is_not_a_conversation_that_cannot_be_opened(host):
+    """Restarted with a summary still to be sent back, and its chats come later than the tick looks."""
+    now = host.session._clock()
+    item = host.diary.add("lesson:1", "lesson", start=now - 60, end=now, conv="school", facts={"what": "课"}, back=now)
+    host.loading = 0.2
+    step = asyncio.ensure_future(host.session.think("在斗地主社", "turn", "轮到你", now + 20))
+    await asyncio.sleep(0.05)
+    assert await host.session.send_back(item, "小结", 5, kind="课后") == "好的"
+    assert await step == "好的" and host.alerts == [] and host.session.why_closed is None
+
+
+async def test_sending_back_to_a_chat_that_is_gone_still_tells_the_owner(host):
+    now = host.session._clock()
+    item = host.diary.add("lesson:1", "lesson", start=now - 60, end=now, conv="school", facts={"what": "课"}, back=now)
+
+    async def gone():
+        raise CannotOpen("找不到你私聊所在的平台")
+
+    host.conversation = gone
+    assert await host.session.send_back(item, "小结", 5, kind="课后") is None
+    assert host.alerts == ["找不到你私聊所在的平台"] and host.session.why_closed
