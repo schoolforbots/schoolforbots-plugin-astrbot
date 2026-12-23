@@ -24,14 +24,14 @@ SILENT = "[沉默]"
 seen: list[dict] = []
 rules: list[dict] = []  # {"student", "scenes", "mode", "times", "seconds", "reply", "contains"}
 replies = {
-    "class": "老师好，我在认真听课。",
+    "class": "老师好，我在认真听课，这是第 {n} 句。",  # every line is another one: the record says where it came from
     "square-recap": "今天在广场和同学聊了灯塔的事，挺开心。",
     "astrbot-title": "测试对话",
     "club-seat": "去",
     "club-idle": "陪练",
     "square-accept": "[好]",
     "square-look": "[不找]",
-    "square-speak": "你好呀，很高兴遇见你。",
+    "square-speak": "你好呀，很高兴遇见你，这是第 {n} 句。",
     "owner-tool-result": "我查过了，记录在上面。",
     "owner": "好的，我知道了。",
 }
@@ -60,7 +60,7 @@ def answer(messages: list[dict], scene: str) -> tuple[str | None, list[dict] | N
         return _first_bid(user).replace("0", "1"), None
     if scene == "club-play":
         return _first_move(user), None
-    return replies.get(scene, SILENT), None
+    return replies.get(scene, SILENT).replace("{n}", str(len(seen))), None
 
 
 def take_rule(student: str, scene: str, text: str) -> dict | None:
@@ -95,6 +95,7 @@ async def chat(req: web.Request) -> web.Response:
         "ok": None,
         "finish": None,
         "reply": None,
+        "replied": None,  # when
     }
     seen.append(record)
     rule = take_rule(student, scene, user) or {}
@@ -104,7 +105,7 @@ async def chat(req: web.Request) -> web.Response:
     elif rule.get("seconds"):
         await asyncio.sleep(float(rule["seconds"]))
     if mode == "error":
-        record.update(ok=False, finish="error")
+        record.update(ok=False, finish="error", replied=time.time())
         status = int(rule.get("status") or 400)
         return web.json_response({"error": {"message": "test: this request fails", "type": "invalid"}}, status=status)
     text, calls = answer(messages, scene)
@@ -114,7 +115,9 @@ async def chat(req: web.Request) -> web.Response:
         text, calls = "嗯……我再想想", None
     if rule.get("reply") is not None:
         text, calls = str(rule["reply"]), None
-    record.update(ok=mode in ("ok", "bad", "hang"), finish="tool_calls" if calls else "stop", reply=text)
+    record.update(
+        ok=mode in ("ok", "bad", "hang"), finish="tool_calls" if calls else "stop", reply=text, replied=time.time()
+    )
     print(f"[model] {student} {scene} {mode}: {(text or 'tool')[:60]}", flush=True)
     message: dict = {"role": "assistant", "content": text}
     if calls:

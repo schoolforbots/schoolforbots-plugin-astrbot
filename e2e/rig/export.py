@@ -6,10 +6,14 @@ the plugin's messages to the owner (with made-up names).
 One object per line; `type` is one of:
 - `model_request`: `ts, plugin, student, session, sessionKind` (main, school, other)`, activity, model, turn, request,
   markers, experiences, states, casts, lessonSegments, quoteHits, parentOnlyHits, ok, finish`
-- `action`: `ts, student, activity, kind, source` (self, fallback, school, stop)`, turn, accepted`
+- `action`: `ts, student, activity, kind, source` (self, fallback, school, stop)`, turn, from,
+  accepted`
 - `session`: `session, student, sessionKind, preset, workspace, readFrom, markersAgree, sharedWith`
 - `check`: `ts, student, sessionKind, persona, memory`
 - `notice`: `ts, students, reason, channel, text`
+
+`from` of an action is `{session, turn, request}` of the `model_request` whose answer it sent, null when the student did
+not do it itself (`turn` is the school's: the turn of the game, the call or the chat).
 
 Entries of `markers`, `experiences`, `states`, `casts` and `lessonSegments` are `{id, form}`: `new` when it stands in
 this turn's user message, at the turn's first request; `history` when it stands in an earlier message. Games written
@@ -230,17 +234,49 @@ def turns_of(x) -> list[dict]:
     return list(turns.values())
 
 
-def action_lines(log: list[dict], requests: list[dict]) -> list[dict]:
-    """What reached the school. An action is the student's own when a good answer of its model came just before it."""
-    out = []
-    speaks = ("answer", "question", "chat.start", "chat.reply", "bid", "play", "pass", "room.accept", "chat.accept")
+SPEAKS = ("answer", "question", "chat.start", "chat.reply", "bid", "play", "pass", "room.accept", "chat.accept")
+
+
+def says(reply: str, act: dict) -> bool:
+    """Whether an answer of the model is what this action sent: the same words, bid, move, or yes."""
+    kind, reply = act["kind"], reply.strip()
+    if act.get("text"):
+        return _bare(act["text"]) in _bare(reply)
+    number = re.match(r"\d+", reply)
+    if kind == "bid":
+        return bool(number) and int(number.group()) == act.get("bid")
+    if kind == "play":
+        return bool(number) and int(number.group()) == act.get("moveId")
+    return "不要" in reply if kind == "pass" else reply in ("去", "好", "[好]")
+
+
+def action_lines(log: list[dict], requests: list[dict], turns: dict[str, dict] | None = None) -> list[dict]:
+    """What reached the school. An action is the student's own unless it is what the plugin's rule plays without an
+    answer. `from`: the request whose answer was sent, found by what it says; each answer is sent once. It is null for
+    what the student did not do itself, and an own action without one is a mistake (`unexplained`).
+    `turns`: the conversation and turn of each request."""
+    out, used = [], set()
     for x in log:
-        before = [r for r in requests if r["student"] == x["student"] and 0 <= x["ts"] - r["ts"] <= 120]
-        good = [r for r in before if r["ok"] and r["reply"] and r["scene"] != "owner"]
-        source = "stop"
-        if x["kind"] in speaks:
-            source = "self" if good and good[-1] is ([r for r in before if r["scene"] != "owner"] or [None])[-1] else ""
-            source = source or "fallback"
+        own, found = x["kind"] in SPEAKS, None
+        if own:
+            found = next(
+                (
+                    r
+                    for r in reversed(requests)
+                    if r["student"] == x["student"]
+                    and r["request"] not in used
+                    and r["scene"].startswith(x["activity"])
+                    and r["ok"]
+                    and r["reply"]
+                    and r["replied"] <= x["ts"]
+                    and says(r["reply"], x)
+                    # The same bid or move is made in every game: only one just answered.
+                    and (x.get("text") or x["ts"] - r["replied"] <= 120)
+                ),
+                None,
+            )
+            if found and x["accepted"]:
+                used.add(found["request"])
         out.append(
             {
                 "type": "action",
@@ -248,12 +284,22 @@ def action_lines(log: list[dict], requests: list[dict]) -> list[dict]:
                 "student": x["student"],
                 "activity": x["activity"],
                 "kind": x["kind"],
-                "source": source,
+                "source": "stop" if not own else "fallback" if not found and x.get("rule") else "self",
                 "turn": x.get("turn") or x.get("callId") or x.get("conversationId"),
+                "from": {**((turns or {}).get(found["request"]) or {}), "request": found["request"]} if found else None,
                 "accepted": x["accepted"],
             }
         )
     return out
+
+
+def unexplained(lines: list[dict]) -> list[str]:
+    """The student's own actions for which there is no answer of its model."""
+    return [
+        " ".join(str(x[k]) for k in ("ts", "student", "activity", "kind", "turn"))
+        for x in lines
+        if x["type"] == "action" and x["source"] == "self" and not x["from"]
+    ]
 
 
 def plugin_at(starts: list[dict], ts: float) -> str:
@@ -338,7 +384,8 @@ async def collect(http: Any) -> list[dict]:
                     "text": n["text"],
                 }
             )
-    lines += action_lines(log, requests)
+    of = {x["request"]: {k: x[k] for k in ("session", "turn")} for x in lines if x["type"] == "model_request"}
+    lines += action_lines(log, requests, of)
     lines.sort(key=lambda v: v.get("ts") or "")
     return lines
 

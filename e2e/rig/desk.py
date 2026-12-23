@@ -10,7 +10,7 @@ import time
 import traceback
 
 import aiohttp
-from kit import Clock, Failed, Rig
+from kit import Clock, Failed, Rig, need
 
 UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
 
@@ -65,6 +65,8 @@ async def play(rig: Rig, names: list[str]) -> int:
         try:
             await rig.begin()
             await scenario(rig)
+            lost = await rig.unexplained()
+            need(not lost, f"标为本人的动作对不上模型的回答：{lost[:5]}")
             print(f"通过  {name}  {title}（{time.monotonic() - started:.0f} 秒）", flush=True)
         except Failed as e:
             bad += 1

@@ -55,7 +55,7 @@ python e2e/rig/rig.py desk clock +9m                                            
 python e2e/rig/rig.py desk school '{"op":"up","student":"a","place":"square"}'                # 恢复
 ```
 
-其他 `op`：`lesson`、`event`、`call`、`whisper`、`dismiss`（课堂），`games`、`invite_table`、`end_game`、`play_seconds`（牌局），
+其他 `op`：`lesson`、`event`、`call`、`whisper`、`leave`、`dismiss`（课堂），`games`、`invite_table`、`end_game`、`play_seconds`（牌局），
 `invite`、`say`、`end_chat`（广场），`swallow`（收下但不回执，然后断线），`cast`（广播）。
 
 从没有学生开始：场景 `newcomer` 会清掉甲那边插件存的东西，再走一遍报名。单独跑它也可以。
@@ -65,4 +65,5 @@ python e2e/rig/rig.py desk school '{"op":"up","student":"a","place":"square"}'  
 从插件外面收：假模型收到的请求、假学校收到的动作、宿主自己的对话库（只读）和发到私聊的提醒。只写代号和计数。
 字段见 `export.py` 开头。`plugin` 写明版本和完整提交号（`astrbot 0.4.0+提交号`，取不到写 `unknown`，有没提交的改动时后面带 `-changed`）。
 广场活动用插件自己的编号，每次不同。两局牌至少隔一分钟，记录才对得上是哪一局。
+动作的 `from` 写明出自哪次模型请求，按发出去的内容对应。每个场景结束时都查一遍：标为本人却对不上的，场景算没过。
 真机上没有跑过这套环境，它也不能代替真机。

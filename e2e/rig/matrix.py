@@ -483,7 +483,10 @@ async def apart(rig: Rig) -> None:
     await a.say("/school square on")
 
 
-@scenario("class_names", "老师复述同学的话、40 个字的名字、学号另外给的两名同名同学：原话去掉，课文留下，学号各一次")
+@scenario(
+    "class_names",
+    "老师复述同学的话、40 个字的名字（她自己找过、又离开的）、名字里有标点的、两名同名同学：原话去掉，学号各一次",
+)
 async def class_names(rig: Rig) -> None:
     a = rig.a
     await rig.home()
@@ -497,11 +500,15 @@ async def class_names(rig: Rig) -> None:
     for who, text in ((201, said), (201, passage), (202, f"{long}你好")):
         await rig.school("event", event={"kind": "answer", **mate(who), "text": text})
     await rig.school("event", event={"kind": "teacher", "text": f"对，{said}，说得好。{long}也来说说。"})
-    for who in (44, 45, 203):
+    text = "阿标!家的问号，说得好。阿标家的叹号! #0302，你问到了。"
+    await rig.school("event", event={"kind": "teacher", "text": text})
+    for who in (44, 45, 203, 301, 302):
         await rig.school("whisper", student="a", conversationId=f"n{who}", **{"from": who}, text=f"{who} 来打招呼")
         await until("回了一句", lambda who=who: _replied(rig, f"n{who}"))
         await rig.school("whisper_end", student="a", conversationId=f"n{who}")
     heard = "\n".join(new_text(r) for r in await rig.requests("a", "class"))
+    for told in ("阿标!家的问号 #0301，说得好", "阿标家的叹号! #0302，你问到了"):
+        need(told in heard, f"名字里有标点的同学，学号写错了：{told}")
     need(f"{long} #0203也来说说" in heard and heard.count(f"{long} #0203") == 1, "老师叫的长名字没带对学号")
     asked = [{"askedBy": mate(44), "question": "为什么？", "answer": "因为春天到了。"}]
     called = {"question": "风筝呢？", "answer": "飞走了", "comment": f"{said}，你也记住了。"}
@@ -512,7 +519,25 @@ async def class_names(rig: Rig) -> None:
     need(passage in told, "本来就在课文里的那句也去掉了")
     need("「重名同学 #0044」问了老师" in told, "谁问了老师：没带学号")
     chatted = next((x for x in told.splitlines() if "悄悄聊过天" in x), "")
-    need(chatted.endswith(f"重名同学 #0044、重名同学 #0045、{long[:30]} #0203"), f"和谁聊过写成了：{chatted}")
+    marked = "阿标!家的问号 #0301、阿标家的叹号! #0302"
+    need(chatted.endswith(f"重名同学 #0044、重名同学 #0045、{long[:30]} #0203、{marked}"), f"和谁聊过写成了：{chatted}")
+    # A classmate with a long name: she begins the chat herself, it ends, the classmate leaves, the teacher names it.
+    await Clock.move(61)
+    await rig.lesson(a, title="自己开口", online=[203])
+    await a.talks(1)
+    await rig.segment(1, "檐下的燕子又飞回来了。")
+    start = (await until("她找同学说话", lambda: rig.sent("a", "class", "chat.start")))[-1]
+    await a.talks(0)
+    need(start["to"] == 203, f"找的是 {start['to']}")
+    chat = (await rig.school("state"))["class_chat"]["a"]
+    await rig.school("whisper_end", student="a", conversationId=chat)
+    await rig.school("leave", student="a", who=203)
+    await rig.school("event", event={"kind": "teacher", "text": f"{long}说得好。阿标!家的问号 #0301也说得好。"})
+    await rig.school("call", student="a", callId="长名字", question="燕子呢？")
+    said = new_text((await in_school(rig, "a", "燕子呢？"))[0])
+    need(f"{long} #0203说得好。阿标!家的问号 #0301也说得好。" in said, "她找过、又离开的长名字同学没带对学号")
+    await rig.school("dismiss")
+    await in_school(rig, "a", "下课了")
     await a.say("/school square on")
 
 
@@ -520,7 +545,7 @@ async def _replied(rig: Rig, cid: str) -> bool:
     return any(x.get("conversationId") == cid for x in await rig.sent("a", "class", "chat.reply"))
 
 
-@scenario("waiting", "排队太久的点名和悄悄话、下课时还在排队的：都告诉她是谁、插件没有转交；来得及的照常")
+@scenario("waiting", "排队太久的点名和悄悄话、下课时还在排队的：都告诉她是谁、插件没有转交；还在想的写没有回答")
 async def waiting(rig: Rig) -> None:
     a = rig.a
     await rig.home()
@@ -568,6 +593,7 @@ async def waiting(rig: Rig) -> None:
     last = new_text((await in_school(rig, "a", "语文课《排队的课》，老师是王"))[-1])
     need(f"「重名同学 #0045」悄悄对你说：寅的悄悄话{lost}" in last, "下课时还在排队的悄悄话没有记下")
     need(f"丑的问题？{lost}" not in last, "已经交给她的点名写成了没有转交")
+    need(last.count("老师点名让你回答问题（没有回答）") == 1, "她还在想就下课了：没有写明没有回答")
     steps = [new_text(r) for r in await rig.requests("a") if r["scene"].startswith("class")]
     for cid in "乙戊辛寅":
         n = sum(s.count(f"{cid}的悄悄话") + s.count(f"{cid}的问题") for s in steps)
@@ -592,9 +618,13 @@ async def no_admin(rig: Rig) -> None:
     await a.say("/school square on")
 
 
-NAME = re.compile(r"(示例同学|旁注同学|同名同学|重名同学|很长很长的名字\w*…?|没有学号的同学|同学\d+)( ?#\d*)?")
+NAME = re.compile(
+    r"(阿标家的问号|阿标家的叹号|示例同学|旁注同学|同名同学|重名同学|很长很长的名字\w*…?|没有学号的同学|同学\d+)"
+    r"( ?#\d*)?"
+)
 NUMBERS = {"示例同学": {"0201"}, "旁注同学": {"0202"}, "同名同学": {"0042", "0077"}, "没有学号的同学": {""}}
-NUMBERS["重名同学"] = {"0044", "0045"}
+NUMBERS |= {"重名同学": {"0044", "0045"}, "阿标家的问号": {"0301"}, "阿标家的叹号": {"0302"}}
+MARKED = {"阿标!家的问号": "阿标家的问号", "阿标家的叹号!": "阿标家的叹号"}  # a mark in a name ends no sentence
 
 
 @scenario(
@@ -620,7 +650,14 @@ async def everything(rig: Rig) -> None:
                 for line in text.splitlines():
                     _names(line, r["request"])
     need(seen > 20, "先跑几个场景再看")
-    record = [x for x in await export.collect(rig.http) if x["type"] == "model_request"]
+    lines = await export.collect(rig.http)
+    lost = export.unexplained(lines)
+    need(not lost, f"标为本人的动作对不上模型的回答：{lost[:5]}")
+    known = {(x["session"], x["turn"], x["request"]) for x in lines if x["type"] == "model_request"}
+    own = [x["from"] for x in lines if x["type"] == "action" and x["from"]]
+    need(own and all(f["session"] and f["turn"] for f in own), "本人的动作没有写明会话和轮次")
+    need(all((f["session"], f["turn"], f["request"]) in known for f in own), "动作的来源不在模型请求里")
+    record = [x for x in lines if x["type"] == "model_request"]
     unknown = [x["request"] for x in record if any("?" in e["id"] for e in x["experiences"])]
     need(not unknown, f"记录里有对不上的经历：{unknown[:5]}")
     need(not export.told_again(record), f"记录里有告知了不止一次的：{export.told_again(record)[:5]}")
@@ -632,6 +669,8 @@ async def everything(rig: Rig) -> None:
 
 def _names(line: str, where: str) -> None:
     """In one sentence each classmate has the right number where it is named first, and no number twice."""
+    for name, plain in MARKED.items():
+        line = line.replace(name, plain)
     for part in re.split(r"(?<=[。！？!?])", line):
         _names_in(part, where)
 

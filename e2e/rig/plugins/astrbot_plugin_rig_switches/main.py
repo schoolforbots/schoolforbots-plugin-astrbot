@@ -8,6 +8,7 @@
 
 import json
 import os
+import sys
 import uuid
 from pathlib import Path
 
@@ -35,6 +36,7 @@ class RigSwitches(Star):
         context.register_web_api(f"/{PLUGIN}/group", self.group_say, ["POST"], "测试：在群里说一句")
         context.register_web_api(f"/{PLUGIN}/session", self.set_session, ["POST"], "测试：让会话打不开或恢复")
         context.register_web_api(f"/{PLUGIN}/admin", self.set_admin, ["POST"], "测试：撤掉或恢复家长的管理员")
+        context.register_web_api(f"/{PLUGIN}/talks", self.set_talks, ["POST"], "测试：学生自己找同学说话的概率")
         context.register_web_api(f"/{PLUGIN}/crash", self.crash, ["POST"], "测试：强制结束宿主进程")
 
     def _switch(self, name: str, default: str) -> str:
@@ -77,6 +79,18 @@ class RigSwitches(Star):
         config = self.context.get_config(umo=str(body.get("umo") or ""))
         others = [x for x in config.get("admins_id") or [] if x != "astrbot"]
         config["admins_id"] = [*others, "astrbot"] if body.get("on") else others
+        return json_response({"status": "ok"})
+
+    async def set_talks(self):
+        """How likely the student is to begin a chat in class (the plugin's own setting), and then without a wait."""
+        from astrbot.api.web import json_response, request
+
+        body = await request.json(default={})
+        star = self.context.get_registered_star("astrbot_plugin_schoolforbots").star_cls
+        star.config["class"]["initiate_chance"] = float(body.get("chance") or 0)
+        for name, module in list(sys.modules.items()):
+            if name.endswith("astrbot_plugin_schoolforbots.school.classroom"):
+                module.DEFAULTS["max_delay"] = 1.0 if body.get("chance") else 45.0
         return json_response({"status": "ok"})
 
     async def crash(self):

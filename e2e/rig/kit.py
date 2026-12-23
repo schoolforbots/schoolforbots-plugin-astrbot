@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import aiohttp
+import export
 
 SCHOOL, MODEL = "http://school:8080", "http://model:8000"
 RIG = Path("/rig")
@@ -183,6 +184,10 @@ class Instance:
         umo = f"webchat:FriendMessage:webchat!astrbot!{chat}"
         await self.api("/api/plug/astrbot_plugin_rig_switches/admin", {"umo": umo, "on": on})
 
+    async def talks(self, chance: float) -> None:
+        """How likely the student is to begin a chat with a classmate in class (0 in every other scenario)."""
+        await self.api("/api/plug/astrbot_plugin_rig_switches/talks", {"chance": chance})
+
     async def fresh(self) -> None:
         """The plugin as just installed: it starts without a student and without anything it had stored."""
         self.keep_visits()
@@ -307,6 +312,11 @@ class Rig:
             and (kind is None or x["kind"] == kind)
         ]
 
+    async def unexplained(self) -> list[str]:
+        """What this scenario sent to the school as the student's own without an answer of its model that says so."""
+        log, requests = (await self._get(f"{SCHOOL}/_log"))[self.at[1] :], await self._get(f"{MODEL}/_requests")
+        return export.unexplained(export.action_lines(log, requests))
+
     async def _get(self, url: str):
         async with self.http.get(url) as r:
             return await r.json()
@@ -330,10 +340,10 @@ class Rig:
     async def mark(self) -> int:
         return len(await self._get(f"{MODEL}/_requests")) - self.at[0]
 
-    async def lesson(self, *who: Instance, title: str, minutes: float = 30, gist: str | None = None) -> int:
+    async def lesson(self, *who: Instance, title: str, minutes: float = 30, gist: str | None = None, **more) -> int:
         """Starts a lesson and waits until the given students are in it."""
         self.lesson_id = max(self.lesson_id + 1, int(time.time()))  # not one of an earlier run
-        await self.school("lesson", id=self.lesson_id, title=title, minutes=minutes, gist=gist)
+        await self.school("lesson", id=self.lesson_id, title=title, minutes=minutes, gist=gist, **more)
         await asyncio.gather(*(x.go() for x in who))
         for x in who:
             await self.online(x, "class", 40)

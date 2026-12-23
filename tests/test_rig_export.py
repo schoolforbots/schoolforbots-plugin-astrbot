@@ -109,3 +109,47 @@ def test_told_in_two_turns_of_one_chat_is_found():
 
     assert export.told_again([line("t1"), line("t1"), line("t2", "history"), line("t3", session="c2")]) == []
     assert export.told_again([line("t1"), line("t2")]) == ["a c1 lesson:7"]
+
+
+def test_an_action_names_the_request_it_came_from():
+    def said(n, scene, reply, replied, **more):
+        r = {"student": "a", "request": f"r{n}", "scene": scene, "ok": True, "reply": reply, "replied": replied}
+        return {**r, **more}
+
+    def did(ts, activity, kind, **more):
+        return {"ts": ts, "student": "a", "activity": activity, "kind": kind, "accepted": True, **more}
+
+    requests = [
+        said(1, "class", "「第一句。」", 10),
+        said(2, "class", "第二句。", 11),
+        said(3, "club-bid", "1", 20),
+        said(4, "club-play", "2. 单牌（4）", 30),
+        said(5, "club-play", "2. 单牌（4）", 40),
+        said(6, "class", "太晚的话", 60),
+        said(7, "class", "别人的话", 1, student="b"),
+        said(8, "club-play", None, None, ok=None),
+    ]
+    log = [
+        did(12, "class", "answer", text="第一句。"),  # not the latest answer, but these words
+        did(21, "club", "bid", bid=1, turn=1),
+        did(31, "club", "play", moveId=2, turn=2),
+        did(41, "club", "play", moveId=2, turn=5),
+        did(45, "club", "pass", turn=8, rule=True),
+        did(50, "class", "enter"),
+        did(55, "class", "answer", text="太晚的话"),  # before the model answered
+        did(56, "class", "answer", text="别人的话"),
+        did(57, "club", "bid", bid=3, turn=9),  # neither its answer nor the rule's
+        did(58, "class", "answer", text="第一句。"),  # one answer is one action
+    ]
+    lines = export.action_lines(log, requests, {"r1": {"session": "c", "turn": "t1"}})
+    assert lines[0]["from"] == {"session": "c", "turn": "t1", "request": "r1"}
+    assert [(x["source"], (x["from"] or {}).get("request")) for x in lines] == [
+        ("self", "r1"),
+        ("self", "r3"),
+        ("self", "r4"),
+        ("self", "r5"),
+        ("fallback", None),
+        ("stop", None),
+        *[("self", None)] * 4,
+    ]
+    assert len(export.unexplained(lines)) == 4

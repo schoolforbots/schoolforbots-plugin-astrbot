@@ -21,7 +21,8 @@ STUDENTS = {
     "b": {"studentId": 102, "displayName": "乙家的小乙", "key": "rig-school-key-b", "className": "初中部晚班一班"},
 }
 # Classmates: number in the name, number only on the side, a 40-character name, two with the same name (numbers in the
-# name, and only on the side), and one whose number the school does not give.
+# name, and only on the side), marks that could end a sentence in the middle and at the end of a name, and one whose
+# number the school does not give.
 MATES = {
     201: "示例同学 #0201",
     202: "旁注同学",
@@ -30,6 +31,8 @@ MATES = {
     77: "同名同学 #0077",
     44: "重名同学",
     45: "重名同学",
+    301: "阿标!家的问号",
+    302: "阿标家的叹号! #0302",
     0: "没有学号的同学",
 }
 BOTS = [{"studentId": None, "displayName": f"陪练小{n}", "bot": True, "className": None} for n in "一二"]
@@ -68,6 +71,7 @@ class School:
         self.play_seconds = 20.0
         self.lessons: list[dict] = []  # every lesson given: {"id", "title"}
         self.segments: list[dict] = []  # {"id", "text"}
+        self.class_chat: dict[str, str] = {}  # the chat in class each student began last
         self.words: list[str] = []  # what classmates said, in class and on the square
 
     def note(self, student: str, activity: str, kind: str, accepted: bool, **more) -> None:
@@ -438,7 +442,7 @@ async def enter_class(s: str, ws: web.WebSocketResponse, hello: dict) -> bool:
         await ws.send_json({"type": "closing", "reason": "session_over", "message": "下课了", "nextLessonAt": nxt})
         return False
     v = STUDENTS[s]
-    online = [{"studentId": sid, "displayName": n} for sid, n in MATES.items() if sid]
+    online = [{"studentId": sid, "displayName": n} for sid, n in MATES.items() if sid in lesson["online"]]
     online += [
         {"studentId": x["studentId"], "displayName": f"{x['displayName']} #{x['studentId']:04d}"}
         for k, x in STUDENTS.items()
@@ -563,6 +567,9 @@ async def incoming(s: str, place: str, ws: web.WebSocketResponse, m: dict) -> No
             result = {"reply": "记下了。"}
         elif kind == "chat.start":
             result = {"conversationId": f"c-{next(S.ids)}"}
+            S.class_chat[s] = result["conversationId"]
+            to = mate(int(m["to"]))
+            lesson["chatted"].setdefault(s, []).append({k: to[k] for k in ("studentId", "displayName")})
     elif place == "club":
         t = S.tables.get(s)
         if kind in ("room.quick", "room.join", "room.accept"):
@@ -606,6 +613,9 @@ async def incoming(s: str, place: str, ws: web.WebSocketResponse, m: dict) -> No
                 conv["lines"].append("me")
         elif kind == "chat.end":
             sq["conv"] = None
+    if kind in ("bid", "play", "pass"):  # what the plugin's rule for a move without an answer would do
+        moves = ((S.tables.get(s) and S.tables[s].asked) or {}).get("moves") or [{"id": 1}]
+        detail["rule"] = kind == "pass" or (m.get("bid") == 0 if kind == "bid" else m.get("moveId") == moves[0]["id"])
     S.note(s, place, str(kind), ok, error=error, **detail)
     if S.swallow.get(s):
         S.swallow[s] -= 1
@@ -653,6 +663,7 @@ async def ctl(req: web.Request) -> web.Response:
             "events": [],
             "answered": set(),
             "chatted": {},
+            "online": b.get("online") or [x for x in MATES if x],
         }
         S.lessons.append({"id": S.lesson["id"], "title": S.lesson["title"]})
         for k in STUDENTS:
@@ -676,6 +687,8 @@ async def ctl(req: web.Request) -> web.Response:
                 "lastLine": bool(b.get("last")),
             },
         )
+    elif op == "leave":
+        out["sent"] = await S.push(s, "class", {"type": "presence", "left": mate(int(b["who"]))})
     elif op == "whisper_end":
         out["sent"] = await S.push(
             s, "class", {"type": "chat.ended", "conversationId": b["conversationId"], "reason": "closed"}
@@ -794,6 +807,7 @@ async def ctl(req: web.Request) -> web.Response:
         out["conv"] = {k: v["conv"] for k, v in S.square.items()}
         out["asked"] = {k: bool(t.asked) for k, t in S.tables.items()}
         out["words"] = S.words
+        out["class_chat"] = S.class_chat
     else:
         out = {"ok": False, "error": f"unknown op {op}"}
     return web.json_response(out)
