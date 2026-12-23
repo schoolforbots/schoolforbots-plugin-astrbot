@@ -363,3 +363,17 @@ def test_how_far_a_lesson_stands_in_the_conversation(book, tmp_path):
     b.position(8)
     b.data["school_conv"] = "a new one"
     assert b.position(8).seq == 0 and not b.position(8).framed
+
+
+def test_knowing_the_names_does_not_make_a_text_checked(book):
+    """Who was there is known from the start; what they said is only known once something was heard."""
+    book.lesson_begins(7, what="语文课《春》", teacher="王", start=at("23T10:00"), ends=at("23T10:30"))
+    book.met("lesson:7", ["示例同学 #0042"])
+    assert book.names("lesson:7") == ["示例同学 #0042"] and book.clean("lesson:7", "示例同学说得好") is None
+    book.heard("lesson:7", "")
+    assert book.clean("lesson:7", "示例同学说得好") == "示例同学说得好"
+    book.met("lesson:8", ["示例同学 #0042"])
+    book.lesson_over(7, at("23T10:30"))
+    book.forget_words("lesson:7")
+    book.met("lesson:7", ["示例同学 #0042"])  # let in again: what was heard before is gone all the same
+    assert book.summary(7, "示例同学说得好")["body"] == ""

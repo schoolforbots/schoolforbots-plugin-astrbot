@@ -458,7 +458,9 @@ class Diary:
 
     def heard(self, act: str, text: str = "", *, name: str | None = None, lesson: str | None = None) -> None:
         """A classmate's words (or the lesson's text) during an activity, to keep them out of what is told later."""
-        w = self.words.setdefault(act, {"at": self._clock(), "said": [], "names": [], "lesson": []})
+        w = self.words.setdefault(act, {"at": self._clock(), "names": []})
+        w.setdefault("said", [])
+        w.setdefault("lesson", [])
         if text:
             w["said"].append(text)
         if name and name not in w["names"]:
@@ -468,8 +470,9 @@ class Diary:
         self._save_words()
 
     def met(self, act: str, names: Iterable[str]) -> None:
-        """Who was there, in full: only to know the names again in what is written about the activity."""
-        w = self.words.setdefault(act, {"at": self._clock(), "said": [], "names": [], "lesson": []})
+        """Who was there, in full: only to know the names again in what is written about the activity. It says nothing
+        of what was heard: a text can be checked for classmates' words only after `heard`."""
+        w = self.words.setdefault(act, {"at": self._clock(), "names": []})
         new = [n for n in dict.fromkeys(names) if n and n not in w["names"]]
         if new:
             w["names"] += new
@@ -483,9 +486,9 @@ class Diary:
         return text in (self.words.get(act) or {}).get("said", [])
 
     def clean(self, act: str, text: str) -> str | None:
-        """`text` without classmates' words; None when they were already deleted and it cannot be checked."""
+        """`text` without classmates' words; None when they are not there (deleted already) and it cannot be checked."""
         w = self.words.get(act)
-        if w is None:
+        if w is None or "said" not in w:
             return None
         return without_quotes(text, w["said"], names=w["names"], lesson=w["lesson"])
 

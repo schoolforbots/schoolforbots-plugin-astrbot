@@ -296,6 +296,7 @@ class Classroom:
     def _name(self, p: Mapping[str, Any]) -> str:
         """A classmate as the student is told of it: the name with its number."""
         self._meet(p)
+        self._heard("")
         return clean_name(p.get("displayName"), p.get("studentId"))
 
     def _meet(self, *people: Mapping[str, Any]) -> None:
