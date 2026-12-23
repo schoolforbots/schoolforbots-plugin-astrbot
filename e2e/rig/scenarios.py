@@ -616,7 +616,7 @@ async def whispers(rig: Rig) -> None:
     await rig.online(rig.a, "class", there=False)
 
 
-@scenario("old_version", "旧版（v0.4.0）里上过课、打过牌、聊过天", alone=True)
+@scenario("old_version", "旧版（v0.4.0）里上过课、打过牌、聊过天、去过广场", alone=True)
 async def old_version(rig: Rig) -> None:
     a = rig.a
     await rig.lesson(a, title="旧版的课")
@@ -624,6 +624,15 @@ async def old_version(rig: Rig) -> None:
     await in_school(rig, "a", "下课了")
     await rig.games(a, {"outcome": "win", "turns": 1, "mates": [201, 42]})
     await a.say("你好")
+    await rig.square(a)
+    await rig.school("invite", student="a", **{"from": 201})
+    await until("接受了邀请", lambda: rig.sent("a", "square", "chat.accept"))
+    await rig.school("say", student="a", text="旧版里打个招呼")
+    await until("回了一句", lambda: rig.sent("a", "square", "chat.reply"))
+    await rig.school("end_chat", student="a")
+    await asyncio.sleep(2)
+    await a.say("/school square off")
+    await rig.online(a, "square", there=False)
 
 
 @scenario("after_upgrade", "从旧版升级：不用家长做事，旧的经历最多再讲一次，新的照常", alone=True)
@@ -632,6 +641,9 @@ async def after_upgrade(rig: Rig) -> None:
     got = [await rig.told(a, f"升级后第 {i} 句") for i in range(4)]
     for what in ("《旧版的课》", "打完一局斗地主"):
         need(sum(what in t for t in got) <= 1, f"「{what}」升级后讲了不止一次")
+    need(["和示例同学 #0201" in t for t in got] == [True, False, False, False], "旧版去过的广场应当补 1 次")
+    await a.crash()
+    need("去了课后广场" not in await rig.told(a, "重启以后"), "重启后又讲了一遍旧版的广场")
     await rig.lesson(a, title="新版的课")
     await rig.school("dismiss")
     await in_school(rig, "a", "下课了")
