@@ -888,7 +888,10 @@ MARKED = {"阿标!家的问号": "阿标家的问号", "阿标家的叹号!": "�
     "全部请求：没有只给家长看的话和同学原话，学号每处一次而且对得上，每条经历只告知一次",
 )
 async def everything(rig: Rig) -> None:
+    # The scenario before may have ended with something still on its way: the record has to know every request here.
+    await asyncio.sleep(3)
     rig.at = (0, 0)
+    await rig.settled()
     truth = await rig.truth()
     words, passages = truth["words"], [x["text"] for x in truth["segments"]]
     lines = await export.collect(rig.http)

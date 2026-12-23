@@ -346,6 +346,22 @@ class Rig:
         seen = (await self._get(f"{MODEL}/_requests"))[self.at[0] + since :]
         return [x for x in seen if x["student"] == student and (scene is None or x["scene"] == scene)]
 
+    async def settled(self, student: str | None = None, since: int = 0) -> None:
+        """The last request since then is answered, and no other comes. Otherwise the clock would jump in the middle of
+        a turn: it runs out of time, and what went along with it rightly goes out again."""
+
+        async def asked() -> list[dict]:
+            seen = (await self._get(f"{MODEL}/_requests"))[self.at[0] + since :]
+            return [r for r in seen if student is None or r["student"] == student]
+
+        async def quiet():
+            before = len(await asked())
+            await asyncio.sleep(1)
+            now = await asked()
+            return now and len(now) == before and all(r["replied"] for r in {x["student"]: x for x in now}.values())
+
+        await until("都答完", quiet)
+
     async def mark(self) -> int:
         return len(await self._get(f"{MODEL}/_requests")) - self.at[0]
 
