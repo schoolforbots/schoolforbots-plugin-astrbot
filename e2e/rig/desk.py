@@ -73,6 +73,7 @@ async def play(rig: Rig, names: list[str]) -> int:
             bad += 1
             print(f"出错  {name}  {title}", flush=True)
             traceback.print_exc()
+        rig.keep_visits()
         if bad > was:
             await rig.tidy()
     print(f"{'全部通过' if not bad else f'{bad} 个没过'}", flush=True)

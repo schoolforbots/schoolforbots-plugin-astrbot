@@ -178,6 +178,17 @@ class Instance:
         umo = f"webchat:FriendMessage:webchat!astrbot!{chat}"
         await self.api("/api/plug/astrbot_plugin_rig_switches/session", {"umo": umo, "blocked": blocked})
 
+    async def admin(self, on: bool, chat: str = "home") -> None:
+        """Whether the owner is one of the host's admins."""
+        umo = f"webchat:FriendMessage:webchat!astrbot!{chat}"
+        await self.api("/api/plug/astrbot_plugin_rig_switches/admin", {"umo": umo, "on": on})
+
+    async def fresh(self) -> None:
+        """The plugin as just installed: it starts without a student and without anything it had stored."""
+        self.keep_visits()
+        (RIG / f"fresh-{self.student}").write_text("wipe")
+        await self.crash()
+
     async def reload(self) -> None:
         await self.api("/api/plugin/reload", {"name": PLUGIN})
         await self.ready()
@@ -201,6 +212,25 @@ class Instance:
             return json.loads((self.data / "plugin_data" / PLUGIN / name).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {}
+
+    @property
+    def _visits_path(self) -> Path:
+        return RIG / f"visits-{self.student}.jsonl"
+
+    def visits(self) -> list[dict]:
+        """Every visit to the square the plugin wrote down so far, also those it does not keep any more."""
+        if not self._visits_path.exists():
+            return []
+        return [json.loads(x) for x in self._visits_path.read_text(encoding="utf-8").splitlines()]
+
+    def keep_visits(self) -> None:
+        """The plugin forgets a visit after two weeks, and the clock here is moved by weeks."""
+        have = {v["id"] for v in self.visits()}
+        with self._visits_path.open("a", encoding="utf-8") as f:
+            for i in self.file("diary.json").get("items") or []:
+                if i["kind"] == "square" and i["id"] not in have:
+                    v = {"id": i["id"], "start": i["start"], "end": i["end"], "said": i["facts"]["said"]}
+                    f.write(json.dumps(v) + "\n")
 
     def sql(self, query: str, *args) -> list[tuple]:
         db = sqlite3.connect(f"file:{self.data / 'data_v4.db'}?mode=ro", uri=True, timeout=5)
@@ -277,9 +307,16 @@ class Rig:
             and (kind is None or x["kind"] == kind)
         ]
 
-    async def _get(self, url: str) -> list:
+    async def _get(self, url: str):
         async with self.http.get(url) as r:
             return await r.json()
+
+    def keep_visits(self) -> None:
+        for x in (self.a, self.b):
+            x.keep_visits()
+
+    async def truth(self) -> dict:
+        return await self._get(f"{SCHOOL}/_truth")
 
     async def begin(self) -> None:
         """A scenario begins: `requests` and `sent` only give what comes from now on."""
@@ -331,7 +368,8 @@ class Rig:
     async def games(self, x: Instance, *tables: dict, wait: bool = True) -> list[dict]:
         """The student goes to the table and plays these; the school's records of them."""
         before = len((await self.school("state"))["games"][x.student])
-        await Clock.move(45)  # the club opens again a little after it closed
+        # The club opens again a little after it closed. And games are told by the minute they ended in: one a minute.
+        await Clock.move(61)
         await self.school("games", student=x.student, tables=list(tables))
         await x.go()
 

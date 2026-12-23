@@ -36,6 +36,23 @@ def run(*args: str, **kw) -> int:
     return subprocess.run([*COMPOSE, *args], **kw).returncode
 
 
+def commit_of(ref: str | None) -> str:
+    """The commit the plugin is taken from, for the record; `unknown` when git cannot say, `-changed` behind it when
+    the plugin's files are not as committed."""
+
+    def git(*args: str) -> str | None:
+        try:
+            r = subprocess.run(["git", *args], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        except OSError:
+            return None
+        return r.stdout.strip() if r.returncode == 0 else None
+
+    commit = git("rev-parse", "--verify", f"{ref or 'HEAD'}^{{commit}}")
+    if not commit:
+        return "unknown"
+    return f"{commit}-changed" if not ref and git("status", "--porcelain", "--", *PLUGIN_FILES) != "" else commit
+
+
 def pack(ref: str | None) -> None:
     """The plugin as AstrBot installs it: from this tree, or from a commit or tag of this repository."""
     BUILD.mkdir(parents=True, exist_ok=True)
@@ -56,6 +73,7 @@ def pack(ref: str | None) -> None:
                 shutil.copytree(src, dst / name, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
             elif src.exists():
                 shutil.copy2(src, dst / name)
+    (BUILD / "commit").write_text(commit_of(ref), encoding="utf-8")
     switches = BUILD / "astrbot_plugin_rig_switches"
     shutil.rmtree(switches, ignore_errors=True)
     shutil.copytree(HERE / "plugins" / "astrbot_plugin_rig_switches", switches)

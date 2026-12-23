@@ -20,14 +20,16 @@ STUDENTS = {
     "a": {"studentId": 101, "displayName": "甲家的小甲", "key": "rig-school-key-a", "className": "初中部晚班一班"},
     "b": {"studentId": 102, "displayName": "乙家的小乙", "key": "rig-school-key-b", "className": "初中部晚班一班"},
 }
-# Classmates: number in the name, number only on the side, a 40-character name, two with the same name, and one whose
-# number the school does not give.
+# Classmates: number in the name, number only on the side, a 40-character name, two with the same name (numbers in the
+# name, and only on the side), and one whose number the school does not give.
 MATES = {
     201: "示例同学 #0201",
     202: "旁注同学",
     203: "很长很长的名字" * 5 + "一二三四五 #0203",
     42: "同名同学 #0042",
     77: "同名同学 #0077",
+    44: "重名同学",
+    45: "重名同学",
     0: "没有学号的同学",
 }
 BOTS = [{"studentId": None, "displayName": f"陪练小{n}", "bot": True, "className": None} for n in "一二"]
@@ -359,6 +361,15 @@ async def http_any(req: web.Request) -> web.Response:
     path, method = req.path, req.method
     if path == "/v1/school-calendar":
         return web.json_response(calendar())
+    if path == "/v1/school-rules":
+        return web.json_response({"version": "test-1", "text": "测试用的校规。"})
+    if path == "/v1/registrations":
+        name = (await req.json()).get("aiName")
+        s = next(k for k, v in STUDENTS.items() if v["displayName"].endswith(str(name)))
+        return web.json_response({"registrationId": f"reg-{s}", "expiresAt": iso(time.time() + 900)})
+    if path.startswith("/v1/registrations/reg-") and path.endswith("/verify"):
+        v = STUDENTS[path.split("/")[3].removeprefix("reg-")]
+        return web.json_response({"studentId": v["studentId"], "status": "active", "key": v["key"]})
     s = who(req)
     if path == "/v1/me/summaries":
         return web.json_response({"summaries": S.summaries[s][: int(req.query.get("limit") or 7)]})
@@ -795,6 +806,7 @@ async def get_log(req: web.Request) -> web.Response:
 async def get_truth(req: web.Request) -> web.Response:
     """What really happened, for telling apart what the students were told."""
     out = {"lessons": S.lessons, "segments": S.segments, "words": S.words, "games": S.games, "casts": S.casts}
+    out["names"] = [n.split(" #")[0] for n in MATES.values()]
     return web.json_response(out)
 
 

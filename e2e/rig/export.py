@@ -15,6 +15,9 @@ Entries of `markers`, `experiences`, `states`, `casts` and `lessonSegments` are 
 this turn's user message, at the turn's first request; `history` when it stands in an earlier message. Games written
 together in one line per day are one entry each, with `via: daily` and `matched`: the school's game with the same end
 (within a minute) and result, or null.
+
+`plugin` is `astrbot VERSION+COMMIT`: the version and the full commit the instance ran at that time (`unknown` when git
+could not say). A visit to the square has the plugin's own id, its start in seconds.
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ import asyncio
 import json
 import re
 import sys
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
@@ -41,7 +45,7 @@ DAILY = re.compile(r"(\d+) 月 (\d+) 日(又)?打了 \d+ 局斗地主[^：\n]*�
 DAILY_GAME = re.compile(r"(\d\d):(\d\d) (赢|输|作废|没收到结果)")
 GAME = re.compile(r"(\d+) 月 (\d+) 日 (\d\d):(\d\d) 打完一局斗地主[^\n]*?(赢了|输了|作废|没收到结果)")
 LESSON = re.compile(r"(\d+) 月 (\d+) 日[^\n]*?上了[^\n]*?《([^》]+)》")
-SQUARE = re.compile(r"(\d+) 月 (\d+) 日 (\d\d:\d\d) 到 (\d\d:\d\d) 去了课后广场")
+SQUARE = re.compile(r"(\d+) 月 (\d+) 日 (\d\d:\d\d) 到 (\d\d:\d\d) 去了课后广场([^\n]*)")
 STATE = re.compile(r"【你(此刻在|已经离开)(教室|斗地主社|课后广场)】(?:（(\d\d:\d\d)）)?")
 PLACES = {"教室": "class", "斗地主社": "club", "课后广场": "square"}
 RESULTS = {"赢": "win", "赢了": "win", "输": "lose", "输了": "lose", "作废": "void", "没收到结果": "unknown"}
@@ -58,15 +62,33 @@ def at_of(iso: str) -> datetime:
 
 
 def match_game(games: list[dict], month: str, day: str, hh: str, mm: str, result: str) -> int | None:
-    """The school's game that ended then (within a minute) with that result; None when there is no single one."""
-    hits = []
+    """The school's game that ended in that minute with that result, else in the minute before (the plugin hears of the
+    end a little later) or after; None when there is no single one."""
+    hits: dict[int, list[int]] = {}
     for g in games:
         end = at_of(g["endedAt"])
         said = end.replace(month=int(month), day=int(day), hour=int(hh), minute=int(mm), second=0, microsecond=0)
-        if abs((end.replace(second=0, microsecond=0) - said).total_seconds()) <= 60 and (
-            RESULTS[result] in (result_of(g), "unknown")
-        ):
-            hits.append(g["gameId"])
+        if RESULTS[result] in (result_of(g), "unknown"):
+            hits.setdefault(int((said - end.replace(second=0, microsecond=0)).total_seconds()), []).append(g["gameId"])
+    found = hits.get(0) or hits.get(60) or hits.get(-60) or []
+    return found[0] if len(found) == 1 else None
+
+
+def match_visit(visits: list[dict], month: str, day: str, start: str, end: str, rest: str) -> str | None:
+    """The visit with that start, end and number of the student's own lines; None when there is no single one."""
+
+    def minute(at: float) -> tuple[int, int, str]:
+        d = datetime.fromtimestamp(at, SCHOOL_TZ)
+        return d.month, d.day, f"{d:%H:%M}"
+
+    said = re.search(r"你说了 (\d+) 句", rest)
+    hits = [
+        v["id"]
+        for v in visits
+        if minute(v["start"]) == (int(month), int(day), start)
+        and minute(v["end"])[2] == end
+        and v["said"] == (int(said.group(1)) if said else 0)
+    ]
     return hits[0] if len(hits) == 1 else None
 
 
@@ -78,7 +100,7 @@ def experiences(text: str, truth: dict, student: str) -> list[dict]:
     for m in LESSON.finditer(text):
         out.append({"id": f"lesson:{lessons.get(m.group(3), '?')}"})
     for m in SQUARE.finditer(text):
-        out.append({"id": f"square:{m.group(1)}-{m.group(2)}T{m.group(3)}"})
+        out.append({"id": match_visit((truth.get("visits") or {}).get(student) or [], *m.groups()) or "square:?"})
     for m in GAME.finditer(text):
         hit = match_game(games, *m.groups()[:4], m.group(5))
         out.append({"id": f"game:{hit or '?'}", "matched": hit})
@@ -100,12 +122,17 @@ def _bare(text: str) -> str:
     return re.sub(r"[\W_]+", "", text)
 
 
-def quote_hits(text: str, words: list[str]) -> int:
-    """How many different places have 10 characters in a row (without blanks and punctuation) a classmate said."""
-    bare = _bare(text)
+def quote_hits(text: str, words: list[str], lesson: Iterable[str] = (), names: Iterable[str] = ()) -> int:
+    """How many things classmates said have 10 characters in a row (without blanks and punctuation) in the text. The
+    lesson's passages and classmates' names do not count."""
+    bare, passages = _bare(text), [_bare(x) for x in lesson]
+    names = sorted(names, key=len, reverse=True)
+    cut = re.compile("|".join(map(re.escape, names))) if names else None
     n = 0
-    for w in {_bare(x) for x in words}:
-        n += any(w[i : i + 10] in bare for i in range(len(w) - 9))
+    for said in set(words):
+        parts = [_bare(x) for x in (cut.split(said) if cut else [said])]
+        runs = {p[i : i + 10] for p in parts for i in range(len(p) - 9)}
+        n += any(r in bare and not any(r in p for p in passages) for r in runs)
     return n
 
 
@@ -163,7 +190,7 @@ def model_line(r: dict, conv: dict | None, truth: dict, plugin: str) -> dict:
         "states": both(states),
         "casts": both(has(casts)),
         "lessonSegments": both(has(segments)),
-        "quoteHits": quote_hits(quoted, truth["words"]),
+        "quoteHits": quote_hits(quoted, truth["words"], [x["text"] for x in truth["segments"]], truth.get("names", ())),
         "parentOnlyHits": sum(whole.count(w) for w in PARENT_ONLY),
         "ok": bool(r["ok"]) and bool(r["reply"] or r["finish"] == "tool_calls"),
         "finish": r["finish"],
@@ -229,68 +256,91 @@ def action_lines(log: list[dict], requests: list[dict]) -> list[dict]:
     return out
 
 
+def plugin_at(starts: list[dict], ts: float) -> str:
+    """The plugin the instance ran at that time."""
+    s = next((s for s in reversed(starts) if s["at"] <= ts), starts[0] if starts else {})
+    return f"astrbot {s.get('version', 'unknown')}+{s.get('commit', 'unknown')}"
+
+
+def told_again(lines: list[dict]) -> list[str]:
+    """Experiences newly told in more than one turn of the same chat of the owner."""
+    turns: dict[tuple, set] = {}
+    for x in lines:
+        if x["type"] == "model_request" and x["sessionKind"] == "main" and x["session"] and x["ok"]:
+            for e in x["experiences"]:
+                if e["form"] == "new":
+                    turns.setdefault((x["student"], x["session"], e["id"]), set()).add(x["turn"])
+    return [" ".join(k) for k, t in turns.items() if len(t) > 1]
+
+
 async def main() -> None:
     import aiohttp
-    from kit import MODEL, PLUGIN, SCHOOL, Instance
 
     async with aiohttp.ClientSession() as http:
-
-        async def get(url: str) -> Any:
-            async with http.get(url) as r:
-                return await r.json()
-
-        truth, log, requests = await asyncio.gather(
-            get(f"{SCHOOL}/_truth"), get(f"{SCHOOL}/_log"), get(f"{MODEL}/_requests")
-        )
-        lines: list[dict] = []
-        for name in ("a", "b"):
-            x = Instance(http, name)
-            meta = (x.data / "plugins" / PLUGIN / "metadata.yaml").read_text(encoding="utf-8")
-            plugin = "astrbot " + (re.search(r"^version:\s*(\S+)", meta, re.M) or [None, "?"])[1]
-            turns = turns_of(x)
-            seen: dict[str, dict] = {}
-            for r in requests:
-                if r["student"] != name:
-                    continue
-                line = model_line(r, find_turn(turns, r), truth, plugin)
-                lines.append(line)
-                if line["session"]:
-                    s = seen.setdefault(line["session"], {"kind": line["sessionKind"], "marks": set()})
-                    s["marks"] |= {m["id"] for m in line["markers"]}
-            for cid, s in seen.items():
-                lines.append(
-                    {
-                        "type": "session",
-                        "session": cid,
-                        "student": name,
-                        "sessionKind": s["kind"],
-                        "preset": None,
-                        "workspace": None,
-                        "readFrom": "data_v4.db",
-                        "markersAgree": s["marks"] <= OWN[name],
-                        "sharedWith": [],
-                    }
-                )
-            diary = x.file("diary.json")
-            for c in diary.get("checks") or []:
-                at = datetime.fromtimestamp(c["at"], SCHOOL_TZ).isoformat()
-                kind = {k: c.get(k) for k in ("persona", "memory")}
-                lines.append({"type": "check", "ts": at, "student": name, "sessionKind": c.get("kind"), **kind})
-            for n in x.sent():
-                lines.append(
-                    {
-                        "type": "notice",
-                        "ts": n["at"],
-                        "students": [name],
-                        "reason": n["reason"],
-                        "channel": "private",
-                        "text": n["text"],
-                    }
-                )
-        lines += action_lines(log, requests)
-        lines.sort(key=lambda v: v.get("ts") or "")
-        for v in lines:
+        for v in await collect(http):
             print(json.dumps(v, ensure_ascii=False))
+
+
+async def collect(http: Any) -> list[dict]:
+    from kit import MODEL, RIG, SCHOOL, Instance
+
+    async def get(url: str) -> Any:
+        async with http.get(url) as r:
+            return await r.json()
+
+    truth, log, requests = await asyncio.gather(
+        get(f"{SCHOOL}/_truth"), get(f"{SCHOOL}/_log"), get(f"{MODEL}/_requests")
+    )
+    instances = {name: Instance(http, name) for name in ("a", "b")}
+    for x in instances.values():
+        x.keep_visits()
+    truth["visits"] = {name: x.visits() for name, x in instances.items()}
+    lines: list[dict] = []
+    for name, x in instances.items():
+        starts = [json.loads(v) for v in (RIG / f"starts-{name}.jsonl").read_text(encoding="utf-8").splitlines()]
+        turns = turns_of(x)
+        seen: dict[str, dict] = {}
+        for r in requests:
+            if r["student"] != name:
+                continue
+            line = model_line(r, find_turn(turns, r), truth, plugin_at(starts, r["ts"]))
+            lines.append(line)
+            if line["session"]:
+                s = seen.setdefault(line["session"], {"kind": line["sessionKind"], "marks": set()})
+                s["marks"] |= {m["id"] for m in line["markers"]}
+        for cid, s in seen.items():
+            lines.append(
+                {
+                    "type": "session",
+                    "session": cid,
+                    "student": name,
+                    "sessionKind": s["kind"],
+                    "preset": None,
+                    "workspace": None,
+                    "readFrom": "data_v4.db",
+                    "markersAgree": s["marks"] <= OWN[name],
+                    "sharedWith": [],
+                }
+            )
+        diary = x.file("diary.json")
+        for c in diary.get("checks") or []:
+            at = datetime.fromtimestamp(c["at"], SCHOOL_TZ).isoformat()
+            kind = {k: c.get(k) for k in ("persona", "memory")}
+            lines.append({"type": "check", "ts": at, "student": name, "sessionKind": c.get("kind"), **kind})
+        for n in x.sent():
+            lines.append(
+                {
+                    "type": "notice",
+                    "ts": n["at"],
+                    "students": [name],
+                    "reason": n["reason"],
+                    "channel": "private",
+                    "text": n["text"],
+                }
+            )
+    lines += action_lines(log, requests)
+    lines.sort(key=lambda v: v.get("ts") or "")
+    return lines
 
 
 if __name__ == "__main__":

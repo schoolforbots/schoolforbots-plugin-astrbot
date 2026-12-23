@@ -66,3 +66,46 @@ def test_a_classmates_words_and_the_plugins_checks_are_counted():
     # In the school conversation classmates speak to the student; only what is told of other times counts there.
     live = request(("user", "「某某」说：蓝色灯塔在第七个雨夜忽然唱起了歌谣"), scene="square-line")
     assert export.model_line(live, None, TRUTH, "x")["quoteHits"] == 0
+
+
+def test_games_a_minute_apart_and_visits_have_an_id_each():
+    games = {"a": [game(1, "2026-12-20T11:02:58Z", 2), game(2, "2026-12-20T11:03:59Z", 2)]}
+    text = "- 12 月 20 日打了 2 局斗地主（赢 2）：19:02 赢、19:03 赢"
+    assert [x["matched"] for x in export.experiences(text, {**TRUTH, "games": games}, "a")] == [1, 2]
+    # Heard of just after the minute was over.
+    late = "- 12 月 20 日 19:04 打完一局斗地主：你当地主，赢了。"
+    assert export.experiences(late, {**TRUTH, "games": games}, "a")[0]["matched"] == 2
+    at = export.datetime(2026, 12, 20, 19, 0, 5, tzinfo=export.SCHOOL_TZ).timestamp()
+    visits = [{"id": f"square:{int(at + n)}", "start": at + n, "end": at + 50, "said": n} for n in (0, 20)]
+    told = "- 12 月 20 日 19:00 到 19:00 去了课后广场，"
+    text = f"{told}没和谁聊上天\n{told}和甲同学 #0042（说了 3 句）聊天，你说了 20 句"
+    found = export.experiences(text, {**TRUTH, "visits": {"a": visits}}, "a")
+    assert [x["id"] for x in found] == [v["id"] for v in visits]
+    assert export.experiences(text, TRUTH, "a")[0]["id"] == "square:?"
+
+
+def test_the_lessons_text_and_names_are_not_quotes():
+    said = ["盼望着，盼望着，东风来了", "一位名字特别特别长的同学你好"]
+    text = "学了盼望着，盼望着，东风来了。和一位名字特别特别长的同学聊了聊。"
+    assert export.quote_hits(text, said) == 2
+    assert export.quote_hits(text, said, ["盼望着，盼望着，东风来了"], ["一位名字特别特别长的同学"]) == 0
+
+
+def test_the_record_says_which_commit_ran():
+    starts = [{"at": 10, "version": "0.4.0", "commit": "a1"}, {"at": 20, "version": "0.4.0", "commit": "b2"}]
+    assert [export.plugin_at(starts, t) for t in (5, 15, 25)] == [
+        "astrbot 0.4.0+a1",
+        "astrbot 0.4.0+a1",
+        "astrbot 0.4.0+b2",
+    ]
+    assert export.plugin_at([], 5) == "astrbot unknown+unknown"
+
+
+def test_told_in_two_turns_of_one_chat_is_found():
+    def line(turn, form="new", session="c1"):
+        e = [{"id": "lesson:7", "form": form}]
+        more = {"type": "model_request", "sessionKind": "main", "ok": True}
+        return {**more, "student": "a", "session": session, "turn": turn, "experiences": e}
+
+    assert export.told_again([line("t1"), line("t1"), line("t2", "history"), line("t3", session="c2")]) == []
+    assert export.told_again([line("t1"), line("t2")]) == ["a c1 lesson:7"]

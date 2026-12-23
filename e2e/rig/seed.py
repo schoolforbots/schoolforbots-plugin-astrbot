@@ -1,11 +1,15 @@
 """Fills the data directory of one instance before AstrBot starts: the host's settings, the student (already enrolled,
-its key, the owner's chat) and the plugin settings. Runs at every start and leaves what is already there alone."""
+its key, the owner's chat) and the plugin settings. Runs at every start and leaves what is already there alone.
+
+With `/rig/fresh-<student>` there is no student: `wipe` in it also throws away, once, what the plugin had stored."""
 
 import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
+import time
 from pathlib import Path
 
 DATA = Path("/AstrBot/data")
@@ -80,7 +84,18 @@ write(
     },
 )
 store = DATA / "plugin_data" / PLUGIN
-write(
+fresh = Path(f"/rig/fresh-{STUDENT}")
+if fresh.exists() and fresh.read_text() == "wipe":
+    shutil.rmtree(store, ignore_errors=True)
+    fresh.write_text("wiped")
+
+
+def write_student(path: Path, data: dict) -> None:
+    if not fresh.exists():
+        write(path, data)
+
+
+write_student(
     store / "state.json",
     {
         "ai_id": f"00000000-0000-4000-8000-0000000000{STUDENT}0",
@@ -99,12 +114,23 @@ write(
         "broadcasts": {"last_seq": 0, "items": []},
     },
 )
-write(store / "key.json", {"key": f"rig-school-key-{STUDENT}"})
-write(store / "owner.json", {"umo": "webchat:FriendMessage:webchat!astrbot!home"})
+write_student(store / "key.json", {"key": f"rig-school-key-{STUDENT}"})
+write_student(store / "owner.json", {"umo": "webchat:FriendMessage:webchat!astrbot!home"})
 for name in ("astrbot_plugin_schoolforbots", "astrbot_plugin_rig_switches"):
     src, dst = Path("/plugins") / name, DATA / "plugins" / name
     # The plugin is taken as given at every start: changing it is what an upgrade does.
     if src.exists():
         shutil.rmtree(dst, ignore_errors=True)
         shutil.copytree(src, dst)
+# For the record: which plugin ran from when on.
+meta = DATA / "plugins" / PLUGIN / "metadata.yaml"
+version = re.search(r"^version:\s*(\S+)", meta.read_text(encoding="utf-8"), re.M) if meta.exists() else None
+commit = Path("/plugins/commit")
+started = {
+    "at": time.time(),
+    "version": version.group(1) if version else "unknown",
+    "commit": commit.read_text(encoding="utf-8") if commit.exists() else "unknown",
+}
+with Path(f"/rig/starts-{STUDENT}.jsonl").open("a", encoding="utf-8") as f:
+    f.write(json.dumps(started) + "\n")
 print(f"[rig] instance {STUDENT} ready", flush=True)
