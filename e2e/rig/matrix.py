@@ -189,10 +189,9 @@ async def receipt(rig: Rig) -> None:
     for how in ("cut", "reload", "crash"):
         await Clock.move(61)
         since = len(await rig.sent("a", "club"))
+        # The bid is answered; the first cards count and no answer comes back. "cut": the connection is lost at once.
+        await rig.school("swallow", student="a", times=1 if how == "cut" else 2, after=1)
         await rig.games(a, {"outcome": "win", "turns": 3}, wait=False)
-        await until("叫了分", lambda since=since: _acted(rig, since, 1), 60)
-        # The next one arrives and no answer comes back: with "cut" the connection is lost at once.
-        await rig.school("swallow", student="a", times=1 if how == "cut" else 2)
         await until("出了一手", lambda since=since: _acted(rig, since, 2), 60)
         if how != "cut":
             await getattr(a, how)()
@@ -465,6 +464,10 @@ async def apart(rig: Rig) -> None:
     a, b = rig.a, rig.b
     await rig.home()
     await a.say("/school square off")
+    await rig.online(a, "square", there=False)
+    # It may have been on the square before this: that visit is over and told first, what is told later is of now.
+    await until("甲以前去广场的那次已经结束", lambda: "square" not in a.file("diary.json").get("open", {}))
+    await rig.told(a, "先说说之前的事")
     await rig.school("play_seconds", seconds=30)
     await rig.square(b)
     await rig.games(a, {"outcome": "win", "turns": 4}, wait=False)
@@ -485,7 +488,7 @@ async def apart(rig: Rig) -> None:
 
 @scenario(
     "class_names",
-    "老师复述同学的话、40 个字的名字（她自己找过、又离开的）、名字里有标点的、两名同名同学：原话去掉，学号各一次",
+    "老师复述同学的话、40 个字的名字、有标点的、互为开头的、改名的、同名的：原话去掉，学号各一次",
 )
 async def class_names(rig: Rig) -> None:
     a = rig.a
@@ -510,6 +513,7 @@ async def class_names(rig: Rig) -> None:
     for told in ("阿标!家的问号 #0301，说得好", "阿标家的叹号! #0302，你问到了"):
         need(told in heard, f"名字里有标点的同学，学号写错了：{told}")
     need(f"{long} #0203也来说说" in heard and heard.count(f"{long} #0203") == 1, "老师叫的长名字没带对学号")
+    await _names_in_names(rig)
     asked = [{"askedBy": mate(44), "question": "为什么？", "answer": "因为春天到了。"}]
     called = {"question": "风筝呢？", "answer": "飞走了", "comment": f"{said}，你也记住了。"}
     await rig.school("dismiss", summary={"a": {"teacherAnswers": asked, "calledOn": called}})
@@ -539,6 +543,40 @@ async def class_names(rig: Rig) -> None:
     await rig.school("dismiss")
     await in_school(rig, "a", "下课了")
     await a.say("/school square on")
+
+
+async def _names_in_names(rig: Rig) -> None:
+    """Names that begin like another classmate's or her own, a classmate who left without a word, and two renames, one
+    told before the teacher announces it and one after: her steps have every sentence of the school as it was said."""
+    me = {"studentId": 101, "displayName": "甲家的小甲 #0101"}
+    for who, name in ((401, "阿标家的小鱼"), (402, "阿标家的小鱼干"), (403, "甲家的小")):
+        await rig.school("join", student="a", who=who, name=f"{name} #{who:04d}")
+    await rig.school("leave", student="a", who=402, name="阿标家的小鱼干 #0402")
+
+    def rename(sid: int, old: str, new: str) -> tuple[dict, dict]:
+        tag = f"#{sid:04d}"
+        e = {"kind": "rename", "studentId": sid, "oldName": f"{old} {tag}", "newName": f"{new} {tag}"}
+        return e, {"kind": "teacher", "text": f"原来叫 {old} 的 {tag} 改名叫 {new} 了。"}
+
+    first = rename(401, "阿标家的小鱼", "阿标家的大鱼")
+    then = rename(403, "甲家的小", "甲家的小甲鱼")[::-1]
+    said = [
+        "阿标家的小鱼干 #0402同学，石阶上有什么？",
+        "看来阿标家的小鱼干 #0402同学还在想，我们继续。",
+        "今天甲家的小甲 #0101同学和阿标家的小鱼 #0401同学好像有说不完的话呢，下课后再说吧。",
+    ]
+    answer = "甲家的小甲 #0101、阿标家的小鱼干 #0402，你们都问到了这个问题。因为下过雨。"
+    events = [{"kind": "teacher", "text": x} for x in said]
+    events += [{"kind": "qa", **me, "question": "青苔呢？", "answer": answer}, *first, *then]
+    events += [{"kind": "teacher", "text": "阿标家的大鱼坐好。甲家的小甲鱼也坐好。阿标家的小鱼干刚才说得好。"}]
+    for e in events:
+        await rig.school("event", event=e)
+    await rig.school("call", student="a", callId="名字里的名字", question="名字都记住了吗？")
+    given = new_text((await in_school(rig, "a", "名字都记住了吗？"))[-1])
+    want = [f"老师说：{x}" for x in (*said, first[1]["text"], then[0]["text"])] + [f"老师答：{answer}"]
+    want += ["老师说：阿标家的大鱼 #0401坐好。甲家的小甲鱼 #0403也坐好。阿标家的小鱼干 #0402刚才说得好。"]
+    for line in want:
+        need(line in given.splitlines(), f"应当原样交给她：{line}")
 
 
 async def _replied(rig: Rig, cid: str) -> bool:

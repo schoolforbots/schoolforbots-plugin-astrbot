@@ -55,8 +55,8 @@ python e2e/rig/rig.py desk clock +9m                                            
 python e2e/rig/rig.py desk school '{"op":"up","student":"a","place":"square"}'                # 恢复
 ```
 
-其他 `op`：`lesson`、`event`、`call`、`whisper`、`leave`、`dismiss`（课堂），`games`、`invite_table`、`end_game`、`play_seconds`（牌局），
-`invite`、`say`、`end_chat`（广场），`swallow`（收下但不回执，然后断线），`cast`（广播）。
+其他 `op`：`lesson`、`event`、`call`、`whisper`、`join`、`leave`、`dismiss`（课堂），`games`、`invite_table`、`end_game`、`play_seconds`（牌局），
+`invite`、`say`、`end_chat`（广场），`swallow`（收下但不回执，然后断线；`after` 是牌桌上先正常回执几手），`cast`（广播）。
 
 从没有学生开始：场景 `newcomer` 会清掉甲那边插件存的东西，再走一遍报名。单独跑它也可以。
 

@@ -66,6 +66,7 @@ class School:
         self.swallow: dict[
             str, int
         ] = {}  # the next n messages of a student count but get no answer; then it is cut off
+        self.moves_first: dict[str, int] = {}  # so many moves of a game are answered before that begins
         self.tables: dict[str, Table] = {}
         self.square: dict[str, dict] = {k: {"conv": None, "invite": None, "lines": [], "left": 0} for k in STUDENTS}
         self.play_seconds = 20.0
@@ -617,7 +618,11 @@ async def incoming(s: str, place: str, ws: web.WebSocketResponse, m: dict) -> No
         moves = ((S.tables.get(s) and S.tables[s].asked) or {}).get("moves") or [{"id": 1}]
         detail["rule"] = kind == "pass" or (m.get("bid") == 0 if kind == "bid" else m.get("moveId") == moves[0]["id"])
     S.note(s, place, str(kind), ok, error=error, **detail)
-    if S.swallow.get(s):
+    move = kind in ("bid", "play", "pass") and ok
+    if S.moves_first.get(s):
+        S.moves_first[s] -= move
+    elif S.swallow.get(s) and (s not in S.moves_first or move):
+        S.moves_first.pop(s, None)
         S.swallow[s] -= 1
         if not S.swallow[s]:
             await S.cut(s, place)
@@ -688,7 +693,11 @@ async def ctl(req: web.Request) -> web.Response:
             },
         )
     elif op == "leave":
-        out["sent"] = await S.push(s, "class", {"type": "presence", "left": mate(int(b["who"]))})
+        gone = {"studentId": int(b["who"]), "displayName": b.get("name") or mate(int(b["who"]))["displayName"]}
+        out["sent"] = await S.push(s, "class", {"type": "presence", "left": gone})
+    elif op == "join":
+        come = {"studentId": int(b["who"]), "displayName": b["name"]}
+        out["sent"] = await S.push(s, "class", {"type": "presence", "joined": come})
     elif op == "whisper_end":
         out["sent"] = await S.push(
             s, "class", {"type": "chat.ended", "conversationId": b["conversationId"], "reason": "closed"}
@@ -783,6 +792,9 @@ async def ctl(req: web.Request) -> web.Response:
             await ws.close()
     elif op == "swallow":  # the next messages count, but no answer comes back and the connection is lost
         S.swallow[s] = int(b.get("times", 1))
+        S.moves_first.pop(s, None)
+        if "after" in b:  # not before so many moves at the table have been answered
+            S.moves_first[s] = int(b["after"])
     elif op == "clubs":
         S.clubs_open = bool(b["open"])
     elif op == "play_seconds":
