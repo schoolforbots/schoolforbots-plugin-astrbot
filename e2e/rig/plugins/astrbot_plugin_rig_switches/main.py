@@ -4,12 +4,14 @@
   persona  on | off (taken out of the system prompt) | unknown (there, but written so that it cannot be recognised)
   memory   on (between marks) | off | unknown (there, without marks)
   school   open | closed (only the student's school conversation cannot be opened: the owner's chats go on)
+  loading  0 | how many seconds after the start the host's chats can be found (read once, at the start)
 Set over HTTP: the owner's whole chat refused, as the host's blacklist does (`/session`).
 """
 
 import json
 import os
 import sys
+import time
 import uuid
 from pathlib import Path
 
@@ -35,6 +37,7 @@ class _GroupMessage(AstrMessageEvent):
 class RigSwitches(Star):
     def __init__(self, context: Context, config=None):
         super().__init__(context)
+        self._load_slowly(context, float(self._switch("loading", "0")))
         context.register_web_api(f"/{PLUGIN}/group", self.group_say, ["POST"], "测试：在群里说一句")
         context.register_web_api(f"/{PLUGIN}/session", self.set_session, ["POST"], "测试：让会话打不开或恢复")
         context.register_web_api(f"/{PLUGIN}/admin", self.set_admin, ["POST"], "测试：撤掉或恢复家长的管理员")
@@ -47,6 +50,13 @@ class RigSwitches(Star):
             return str(data.get(name) or default)
         except (OSError, ValueError):
             return default
+
+    @staticmethod
+    def _load_slowly(context: Context, seconds: float) -> None:
+        """A host whose platforms come long after its plugins: for the plugins they are not there yet."""
+        if seconds:
+            find, until = context.get_platform_inst, time.monotonic() + seconds
+            context.get_platform_inst = lambda name: find(name) if time.monotonic() >= until else None
 
     @filter.event_message_type(filter.EventMessageType.ALL, priority=1000000)
     async def shut_school(self, event: AstrMessageEvent):

@@ -40,9 +40,11 @@ replies = {
 def tool_call(user: str) -> dict | None:
     """ "查学校：GET /path" in the owner's message makes the student use its school tool."""
     m = re.search(r"查学校：(GET|POST) (\S+)", user)
-    if not m:
-        return None
-    args = json.dumps({"method": m.group(1), "path": m.group(2)})
+    return use_school(m.group(1), m.group(2)) if m else None
+
+
+def use_school(method: str, path: str) -> dict:
+    args = json.dumps({"method": method, "path": path})
     return {
         "id": f"call_{uuid.uuid4().hex[:12]}",
         "type": "function",
@@ -111,15 +113,20 @@ async def chat(req: web.Request) -> web.Response:
     text, calls = answer(messages, scene)
     if mode == "empty":
         text, calls = "", None
+    elif mode in ("think", "length", "cut"):  # only thoughts; thoughts up to the limit; the limit and nothing at all
+        text, calls = "", None
     elif mode == "bad":
         text, calls = "嗯……我再想想", None
+    elif mode == "tool":
+        text, calls = None, [use_school("GET", "/v1/me/activities")]
     if rule.get("reply") is not None:
         text, calls = str(rule["reply"]), None
-    record.update(
-        ok=mode in ("ok", "bad", "hang"), finish="tool_calls" if calls else "stop", reply=text, replied=time.time()
-    )
+    finish = "tool_calls" if calls else "length" if mode in ("length", "cut") else "stop"
+    record.update(ok=mode in ("ok", "bad", "hang", "tool"), finish=finish, reply=text, replied=time.time())
     print(f"[model] {student} {scene} {mode}: {(text or 'tool')[:60]}", flush=True)
     message: dict = {"role": "assistant", "content": text}
+    if mode in ("think", "length"):
+        message["reasoning_content"] = "我先想一想该怎么说……"
     if calls:
         message["tool_calls"] = calls
     return web.json_response(

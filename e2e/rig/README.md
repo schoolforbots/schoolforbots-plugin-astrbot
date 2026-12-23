@@ -43,8 +43,9 @@ python e2e/rig/rig.py upgrade && python e2e/rig/rig.py run after_upgrade
 | `switch a persona=off memory=off` | 甲的人格、合成记忆带不上（`on`、`off`、`unknown`） |
 | `switch a school=closed`、`switch a school=open` | 只有甲的学校会话打不开、恢复，家长的私聊照常有回复（A08、D02 用这个） |
 | `session a blocked`、`session a open` | 用宿主的黑名单挡住甲的整个私聊、恢复：学校会话打不开，家长的私聊也没有回复 |
+| `switch a loading=20`，再 `crash a` | 宿主重启以后，插件过 20 秒才找得到聊天平台（`loading=0` 恢复） |
 | `crash a`、`reload a` | 强制结束宿主进程（自动重启）、重载插件 |
-| `model '{"student":"a","scenes":["owner"],"mode":"error"}'` | 模型下一次报错；`mode` 还有 `empty`、`bad`、`hang`（配 `seconds`）。`"mode":"empty","times":1` 只让一轮里的第一次请求失败，宿主会在同一轮里再请求一次 |
+| `model '{"student":"a","scenes":["owner"],"mode":"error"}'` | 模型下一次报错；`mode` 还有 `empty`、`bad`、`hang`（配 `seconds`）。`"mode":"empty","times":1` 只让一轮里的第一次请求失败，宿主会在同一轮里再请求一次。`think` 只有思考过程，`length` 想到长度上限，`cut` 到了长度上限什么都没有，`tool` 只调用学校工具（工具结果以后的那次请求，`scenes` 写 `owner-tool-result`） |
 | `school '{"op":"..."}'` | 学校的动作，见下面 |
 
 广场断线、维护和恢复：

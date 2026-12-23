@@ -223,6 +223,10 @@ class Instance:
         except (OSError, ValueError):
             return {}
 
+    def write(self, name: str, text: str) -> None:
+        """Only right before `crash`: the plugin has its own copy in memory and writes it back."""
+        (self.data / "plugin_data" / PLUGIN / name).write_text(text, encoding="utf-8")
+
     @property
     def _visits_path(self) -> Path:
         return RIG / f"visits-{self.student}.jsonl"
