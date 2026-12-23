@@ -263,6 +263,28 @@ async def test_maintenance_and_break_calendar():
     assert att.status.phase == "on-break" and att.status.message == "放寒假中，开学时间另行通知。"
 
 
+async def test_goes_by_itself_once_the_conversation_opens_again():
+    """Its conversation cannot be opened: it looks again every ten minutes, and nobody has to tell it to."""
+    entered = asyncio.Event()
+
+    async def on_run():
+        entered.set()
+        await asyncio.Event().wait()  # in class until it is stopped
+
+    link = FakeLink(LinkEnd(closing={"type": "closing", "reason": "session_over", "message": "x"}), on_run=on_run)
+    att, _, _, made, _ = make(links=[link], now=STARTS + 60)
+    whys = ["打不开", "打不开", None]
+
+    async def can_open():
+        return whys.pop(0)
+
+    att._can_open = can_open
+    run = asyncio.ensure_future(att.run())
+    await asyncio.wait_for(entered.wait(), 5)
+    run.cancel()
+    assert made["naps"][:2] == [600, 600] and whys == []
+
+
 async def test_replaced_closing_holds_alerts_and_saves_resume():
     store = FakeStore()
     store.student.resume = {"date": "2026-12-05", "session_id": 7, "last_seq": 30}

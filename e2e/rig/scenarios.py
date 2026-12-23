@@ -467,11 +467,16 @@ async def blocked(rig: Rig) -> None:
     need(len(await rig.sent("a", "class", "enter")) == entered, "打不开还是进了教室")
     need(all([await a.say(f"第 {i} 句：在吗") for i in range(5)]), "家长的私聊有一条没有回复")
     await a.crash()
-    await Clock.move(11 * 60)
-    await asyncio.sleep(25)
+    await asyncio.sleep(5)  # it looks once when it starts: only then may the clock move
+    for _ in range(2):  # its next looks, every ten minutes
+        await Clock.move(11 * 60)
+        await a.go()
+        await asyncio.sleep(5)
     need(len(await told()) == 1, f"提醒了 {len(await told())} 次")
+    need(len(await rig.sent("a", "class", "enter")) == entered, "重启后打不开还是进了教室")
     a.shut(False)
     await Clock.move(11 * 60)
+    await a.go()
     await rig.online(a, "class", 60)
     await rig.school("dismiss")
     await rig.online(a, "class", there=False)
