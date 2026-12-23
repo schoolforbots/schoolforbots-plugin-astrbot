@@ -94,3 +94,14 @@ def test_a_classmate_chatted_with_twice_is_listed_once():
     mates = [person(3, "小红"), person(4, "小红")]  # two of the same name are two
     text = render_summary({**summary([], []), "chattedWith": [*mates, mates[0]]})
     assert text.endswith("课上悄悄聊过天的同学：小红、小红")
+
+
+def test_two_classmates_of_the_same_name_each_have_their_number():
+    s = summary([answer(1, None)], [])
+    s["teacherAnswers"][0]["askedBy"] = person(42, "小鱼")
+    s["chattedWith"] = [person(42, "小鱼"), person(77, "小鱼"), {"displayName": "小鱼"}]
+    text = render_summary(s, me=ME, for_student=True)
+    assert "「小鱼 #0042」问了老师一个问题" in text
+    assert "课上悄悄聊过天的同学：小鱼 #0042、小鱼 #0077、小鱼" in text  # no number given: only the name
+    # The owner reads the school's words as they are.
+    assert "课上悄悄聊过天的同学：小鱼、小鱼、小鱼" in render_summary(s)

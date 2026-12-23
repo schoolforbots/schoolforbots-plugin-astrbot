@@ -40,6 +40,7 @@ from .labels import (
     type_list,
 )
 from .log import log
+from .prompts import clean_name
 from .squaregoing import LINES_PER_DAY
 from .store import MISSING, Store, Student
 from .timetable import MAX_DAYS, TimetableCache, render_timetable
@@ -173,7 +174,8 @@ def _answer_lines(s: dict[str, Any], me: int | None, written: set[str]) -> list[
             lines.append(f"它问：{'；'.join(mine)}——老师当众答了：{said}")
         elif mates < CLASSMATE_ANSWERS:
             mates += 1
-            who = (a.get("askedBy") or {}).get("displayName", "")
+            who = a.get("askedBy") or {}
+            who = clean_name(who.get("displayName"), who.get("studentId"))
             lines.append(f"「{who}」问了老师一个问题，老师当众答了：{a.get('answer')}")
     return lines
 
@@ -213,7 +215,8 @@ def render_summary(s: dict[str, Any], *, me: int | None = None, for_student: boo
     chatted = s.get("chattedWith") or []
     if chatted:
         mates = dict.fromkeys((p.get("studentId"), p.get("displayName", "")) for p in chatted)
-        lines.append(f"课上悄悄聊过天的同学：{'、'.join(name for _, name in mates)}")
+        names = [clean_name(name, sid) if for_student else name for sid, name in mates]
+        lines.append(f"课上悄悄聊过天的同学：{'、'.join(names)}")
     for c in s.get("criticisms") or []:
         lines.append(f"挨了批评：{c.get('text')}")
     return "\n".join(lines)
