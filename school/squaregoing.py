@@ -470,7 +470,7 @@ class SquareGoing:
             text = answer(await self._think("square-recap", prompt, self._clock() + RECAP_THINK_S))
         except Exception as e:  # noqa: BLE001 - no recap: what is told of the visit is the counts
             _log.warning("square recap: %s", type(e).__name__)
-        names = [m["name"] for m in item["facts"]["mates"]]
+        names = [*(m["name"] for m in item["facts"]["mates"]), *self._diary.names(item["id"])]
         text = cut_text(" ".join((text or "").split()), RECAP_MAX_CHARS, names)
         if self._stopped:
             return

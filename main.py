@@ -534,9 +534,9 @@ class SchoolForBots(Star):
                 facts=upgrade.lesson_facts(summary),
                 back=now,
             )
-        for name in people_in(summary, me) if act in self.diary.words else ():
-            self.diary.heard(act, name=name)
-        names = (self.diary.words.get(act) or {}).get("names", [])
+        if act in self.diary.words:
+            self.diary.met(act, people_in(summary, me))
+        names = self.diary.names(act)
         text = render_summary(summary, me=me, for_student=True, names=names)
         self.diary.summary(sid, number_names(text, [(None, n) for n in names]))
 

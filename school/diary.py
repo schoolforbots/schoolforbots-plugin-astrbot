@@ -298,12 +298,14 @@ class Diary:
         """What the student wrote about an experience, without classmates' words. None: nothing of it is left."""
         it = self.item(item_id)
         clean = self.clean(item_id, text) if it is not None else None
-        names = self._names_in(item_id, clean or "")
+        met, names = self.names(item_id), self._names_in(item_id, clean or "")
         self.forget_words(item_id)
         if it is None or not clean:
             return None
         if it["kind"] == "square":
-            clean = number_names(clean, [(m["sid"], m["name"]) for m in it["facts"]["mates"]])
+            clean = number_names(
+                clean, [*((m["sid"], m["name"]) for m in it["facts"]["mates"]), *((None, n) for n in met)]
+            )
         it["body"], it["names"] = clean, names
         self.save()
         return clean
@@ -465,6 +467,18 @@ class Diary:
             w["lesson"].append(lesson)
         self._save_words()
 
+    def met(self, act: str, names: Iterable[str]) -> None:
+        """Who was there, in full: only to know the names again in what is written about the activity."""
+        w = self.words.setdefault(act, {"at": self._clock(), "said": [], "names": [], "lesson": []})
+        new = [n for n in dict.fromkeys(names) if n and n not in w["names"]]
+        if new:
+            w["names"] += new
+            self._save_words()
+
+    def names(self, act: str) -> list[str]:
+        """The names known from an activity, until something has been written about it."""
+        return list((self.words.get(act) or {}).get("names", []))
+
     def has_heard(self, act: str, text: str) -> bool:
         return text in (self.words.get(act) or {}).get("said", [])
 
@@ -477,7 +491,7 @@ class Diary:
 
     def _names_in(self, act: str, text: str) -> list[str]:
         """The classmates of an activity a text about it names, in full: kept with it, so it is not cut inside one."""
-        return [n for n in (self.words.get(act) or {}).get("names", []) if any(f in text for f in name_forms([n]))]
+        return [n for n in self.names(act) if any(f in text for f in name_forms([n]))]
 
     def forget_words(self, act: str) -> None:
         if self.words.pop(act, None) is not None:

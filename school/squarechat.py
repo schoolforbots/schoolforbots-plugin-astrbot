@@ -39,7 +39,7 @@ from .calendar import parse_time
 from .clock import now
 from .log import log as _log
 from .outcome import NOT_HANDED, Line, Unsaid, answer, handed
-from .prompts import SILENT, clean_name, clean_reply, fence, full_name
+from .prompts import SILENT, clean_name, clean_reply, fence, full_name, name_only
 
 Think = Callable[[str, str, float], Awaitable[Any]]  # the text, or a falsy outcome (see outcome.py)
 Send = Callable[[dict], Awaitable[dict]]
@@ -561,6 +561,7 @@ class SquareChat:
                 if _sid(p) is not None:
                     conv.members[_sid(p)] = p
                     self.m.seen[_sid(p)] = _full(p)
+                    self._saw(p)
                     self._tell(f"「{clean_name(_name(p))}」加入了你们的聊天。")
         elif kind == "chat.member_left":
             if mine:
@@ -592,6 +593,7 @@ class SquareChat:
         if self._diary is not None:
             self._act = self._diary.square_enter()
             self.m.framed = self._diary.square_framed(None)
+            self._diary.met(self._act, [name_only(_full(self.me))])
         c = w.get("conversation") if isinstance(w.get("conversation"), dict) else None
         kept = self.conv
         if kept is not None and (c is None or c.get("conversationId") != kept.id):
@@ -645,6 +647,7 @@ class SquareChat:
         people = {_sid(p): p for p in members if _sid(p) is not None}
         self.m.conv = Conv(id=cid, members=people, started_at=self._clock(), rounds=rounds)
         self.m.seen = {sid: _full(p) for sid, p in people.items()}
+        self._saw(*members)
         self._arm_idle()
 
     def _incoming(self, cid: str, frm: dict, text: str, msg: Mapping[str, Any]) -> None:
@@ -671,6 +674,11 @@ class SquareChat:
             name = _full(frm)
             self._diary.square_line(_sid(frm), name)
             self._diary.heard(self._act, text, name=name)
+
+    def _saw(self, *people: Any) -> None:
+        """Classmates the student is told of, chatted with or not: known by name in what it writes later."""
+        if self._diary is not None and self._act:
+            self._diary.met(self._act, [_full(p) for p in people])
 
     def _aliases(self) -> list[str]:
         """How classmates may call the student: the full name, without "#0037", the part after "家的"."""
@@ -853,6 +861,7 @@ class SquareChat:
         (declined when it comes up too late)."""
         if self.stopped:
             return
+        self._saw(frm)
 
         async def decline() -> None:
             await self._do_send({"type": "chat.decline", "inviteId": invite_id})
@@ -909,6 +918,7 @@ class SquareChat:
         """Someone knocks on our chat: ask whether to let them in (not when another member answered first)."""
         if self.stopped:
             return
+        self._saw(frm)
         exp = expires if expires is not None else self._clock() + DECIDE_S + LATE_S
 
         async def job() -> None:
@@ -986,6 +996,7 @@ class SquareChat:
             if not people and not open_:
                 return
             groups = [(GROUP_KEYS[i], c) for i, c in enumerate(open_)]
+            self._saw(*people, *(p for c in open_ for p in c.get("members") or []))
             prompt = invite_prompt(
                 [(_sid(p), _name(p)) for p in people],
                 [(k, [_name(p) for p in c.get("members") or []]) for k, c in groups],

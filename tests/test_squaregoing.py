@@ -436,3 +436,43 @@ async def test_does_not_go_when_the_conversation_cannot_be_opened(env):
     h.going._can_open = closed
     assert await h.going.once() == 10 * MIN
     assert h.links == [] and h.going.status.message == "学校的会话打不开"
+
+
+@pytest.mark.parametrize("how", ["present", "talking", "invited"])
+@pytest.mark.parametrize("number", [" #0050", ""])
+async def test_the_recap_knows_a_classmate_she_only_saw(env, how, number):
+    """From the list she was shown to what she writes of the visit: a classmate she did not chat with, whose name begins
+    with the name of one she did chat with, is known by name; and it does not count as a chat."""
+    fake, client, store = env
+    mate = {**DOU, "studentId": 42, "displayName": "阿杰家的小鱼 #0042"}
+    seen = {**DOU, "studentId": 50, "displayName": "阿杰家的小鱼干 #0050"}
+    recap = f"和阿杰家的小鱼聊了花。阿杰家的小鱼干{number}也在旁边，阿杰家的小鱼干真安静。"
+    h = Harness(client, store, replies=["不去"] if how == "invited" else ["[不找]", "你好呀", recap])
+
+    async def visit(link):
+        chat = h.going.chat
+        if how == "invited":
+            link.on_message({"type": "chat.invited", "inviteId": "i", "from": seen, "conversationId": None})
+        else:
+            group = {"conversationId": "q", "members": [seen], "full": False}
+            look = {"present": [seen], "conversations": []} if how == "present" else {"conversations": [group]}
+
+            async def send(body):
+                link.sent.append(body)
+                return {"type": "ack", "ok": True, "result": look if body["type"] == "square.look" else {}}
+
+            link.send = send
+            await chat._look()
+        for _ in range(30):
+            await asyncio.sleep(0)
+        if how == "invited":
+            h.replies = ["你好呀", recap]
+        link.on_message({**IN_CHAT, "type": "chat.incoming", "from": mate, "text": "嗨", "round": 1, "line": 1})
+
+    h.scripts = [([welcome(), visit], {"end": closing("square_closed")})]
+    await h.going.once()
+    assert any("阿杰家的小鱼干 #0050" in text for _, text in h.asked[:-1]), "she was shown the name"
+    item = next(i for i in h.diary.data["items"] if i["kind"] == "square")
+    assert item["body"] == "和阿杰家的小鱼 #0042聊了花。阿杰家的小鱼干 #0050也在旁边，阿杰家的小鱼干真安静。"
+    assert [m["sid"] for m in item["facts"]["mates"]] == [42]
+    assert "小鱼干" not in h.diary.line(item)

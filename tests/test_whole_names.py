@@ -207,3 +207,28 @@ async def test_a_long_name_on_the_square_after_the_student_spoke(book):  # noqa:
     visit = book.square_over()
     recap = book.write(visit["id"], f"今天认识了{LONG}，很开心。")
     assert recap == f"今天认识了{LONG} #0052，很开心。"
+
+
+@pytest.mark.parametrize("n", [48, 49, 50])
+def test_a_number_that_is_no_students_is_cut_like_any_word(n):
+    said = "老师我想了很久，我觉得春天最好的地方是可以去河边看小鱼和石头还有很多很多的花今天在课本里看到第 #12 页的画"
+    assert clean_reply(said, n) == said[:n]
+
+
+def test_a_short_number_is_not_a_students():
+    people = [(42, "小鱼 #0042")]
+    assert number_names("小鱼 #12 页说得好，小鱼笑了", people) == "小鱼 #0042 #12 页说得好，小鱼笑了"
+    assert number_names("第 #12 页，小鱼读得好", people) == "第 #12 页，小鱼 #0042读得好"
+    assert number_names("小鱼 #42来了，小鱼笑了", people) == "小鱼 #42来了，小鱼笑了"
+
+
+def test_a_cut_name_that_is_somebody_s_whole_name():
+    """She has the beginning of a longer name for her own: without a number nobody knows whose it is."""
+    people = [(None, LONG[:30]), (203, f"{LONG} #0203")]
+    assert number_names(f"{LONG[:30]}说得好，{LONG}也是", people) == f"{LONG[:30]}说得好，{LONG} #0203也是"
+
+
+def test_a_long_number_is_a_number_too():
+    said = "春" * 40 + "阿杰家的小鱼 #12345你好"
+    assert ["#" in clean_reply(said, n) for n in (46, 48, 51, 53, 54)] == [False, False, False, True, True]
+    assert number_names("小鱼 #12345和小鱼干 #123456", [(12345, "小鱼 #12345")]) == "小鱼 #12345和小鱼干 #123456"

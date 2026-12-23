@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import asyncio
 import random as _random
-import re
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -24,7 +23,7 @@ from typing import Any
 from .clock import now
 from .log import log as _log
 from .outcome import NOT_HANDED, Line, answer, handed
-from .prompts import class_frame, clean_name, clean_reply, fence, full_name, number_names, step_prompt
+from .prompts import class_frame, clean_name, clean_reply, fence, full_name, name_only, school_words, step_prompt
 
 Think = Callable[[str, str, float], Awaitable[Any]]  # the text, or a falsy outcome (see outcome.py)
 Send = Callable[[dict], Awaitable[dict]]
@@ -109,7 +108,9 @@ class Classroom:
         # What the student has not been given yet: (the event's seq in the lesson, the line).
         self._pending: list[tuple[int | None, Any]] = []
         self.what: str | None = None
-        self.names: dict[int, str] = {}  # everyone met in this lesson
+        # Everyone in this lesson, to tell them apart in the teacher's words: also herself, those who left, and the
+        # names from before a rename. (the name in full, the student) -> nothing, in the order they were heard of.
+        self._people: dict[tuple[str, int | None], None] = {}
         # The class frame goes into the lesson's first turn; until a step gets an answer, it is sent again.
         self.framed = False
         self.chat: Chat | None = None
@@ -294,16 +295,37 @@ class Classroom:
 
     def _name(self, p: Mapping[str, Any]) -> str:
         """A classmate as the student is told of it: the name with its number."""
-        sid = p.get("studentId")
-        full = full_name(p.get("displayName"), sid)
-        if isinstance(sid, int) and sid != self.me:
-            self.names[sid] = full
-        self._heard("", full)
-        return clean_name(p.get("displayName"), sid)
+        self._meet(p)
+        return clean_name(p.get("displayName"), p.get("studentId"))
+
+    def _meet(self, *people: Mapping[str, Any]) -> None:
+        """Their names are known from now on, also when something is written about the lesson."""
+        names = []
+        for p in people:
+            full = full_name(p.get("displayName"), p.get("studentId"))
+            names.append(name_only(full) if p.get("studentId") == self.me else full)
+            sid, name = p.get("studentId"), p.get("displayName")
+            if isinstance(sid, int | None) and name:
+                key = (full_name(name, sid), sid)
+                self._people.pop(key, None)
+                self._people[key] = None
+        if self._diary is not None and self.act is not None:
+            self._diary.met(self.act, names)
 
     def _teachers(self, text: Any) -> str:
-        """The school's own words, with the number behind a name when it is clear who is meant."""
-        return number_names(str(text), [*self.names.items(), *self.online.items()])
+        """The school's own words, with the number behind a classmate's name when it is clear who is meant."""
+        latest = {sid: name for name, sid in self._people}
+        taken = {name_only(name) for sid, name in latest.items()}
+        people = [
+            (None, name_only(name)) if sid == self.me else (sid, name)
+            for name, sid in self._people
+            if sid is None
+            or name == latest[sid]
+            or name_only(name) not in taken  # a name somebody has now is theirs
+            or name == latest[sid]
+            or name_only(name) not in taken  # a name somebody else has now is theirs
+        ]
+        return school_words(str(text), people)
 
     def _heard(self, text: Any, name: str | None = None, *, lesson: str | None = None) -> None:
         """A classmate's words, kept on this machine only to keep them out of what is told elsewhere."""
@@ -369,6 +391,7 @@ class Classroom:
             joined, left = msg.get("joined"), msg.get("left")
             if joined:
                 self.online[joined["studentId"]] = joined["displayName"]
+                self._meet(joined)
             if left:
                 self.online.pop(left["studentId"], None)
         elif kind == "called_on":
@@ -426,6 +449,7 @@ class Classroom:
         self.welcome = dict(w)
         me = self.me
         self.online = {p["studentId"]: p["displayName"] for p in w.get("online") or [] if p.get("studentId") != me}
+        self._meet(w.get("student") or {}, *(w.get("online") or []))
         limits = w.get("limits") or {}
         self.initiations_left = int(limits.get("initiationsLeft") or 0)
         # The school does not say how many questions are left: on reconnect keep our own count.
@@ -478,7 +502,8 @@ class Classroom:
             if not replayed:
                 self._after_segment()
         elif kind == "rename":
-            old = re.sub(r"\s*#\d+$", "", clean_name(e.get("oldName")))
+            old = name_only(clean_name(e.get("oldName")))
+            self._meet({"displayName": e.get("oldName"), "studentId": e.get("studentId")})
             new = self._name({"displayName": e.get("newName"), "studentId": e.get("studentId")})
             note(f"{tag}「{old}」改名叫「{new}」了。")
             if e.get("studentId") in self.online:
