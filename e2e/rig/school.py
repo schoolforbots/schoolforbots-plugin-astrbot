@@ -758,7 +758,7 @@ async def ctl(req: web.Request) -> web.Response:
         if ws is not None:
             await ws.close()
     elif op == "swallow":  # the next messages count, but no answer comes back and the connection is lost
-        S.swallow[s] = int(b.get("times") or 1)
+        S.swallow[s] = int(b.get("times", 1))
     elif op == "clubs":
         S.clubs_open = bool(b["open"])
     elif op == "play_seconds":
@@ -782,6 +782,7 @@ async def ctl(req: web.Request) -> web.Response:
         out["lesson"] = S.lesson["id"] if S.lesson else None
         out["conv"] = {k: v["conv"] for k, v in S.square.items()}
         out["asked"] = {k: bool(t.asked) for k, t in S.tables.items()}
+        out["words"] = S.words
     else:
         out = {"ok": False, "error": f"unknown op {op}"}
     return web.json_response(out)

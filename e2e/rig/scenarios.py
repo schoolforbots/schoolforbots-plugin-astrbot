@@ -168,10 +168,11 @@ async def silences(rig: Rig) -> None:
     await whisper("s1", "第一句悄悄话")
     await in_school(rig, "a", "第一句悄悄话")
     await rig.school("whisper_end", student="a", conversationId="s1")
-    await rig.model(student="a", scenes=["class"], mode="empty", times=1)
+    await rig.model(student="a", scenes=["class"], mode="empty", times=9)  # the host asks again by itself
     await whisper("s2", "第二句悄悄话")
     await in_school(rig, "a", "第二句悄悄话")
-    await asyncio.sleep(1)
+    await asyncio.sleep(3)
+    await rig.model("clear")
     await rig.school("whisper_end", student="a", conversationId="s2")
     await rig.model(student="a", scenes=["class"], mode="error", times=1)
     await rig.school("call", student="a", callId="s3", question="这题会不会？")
@@ -382,7 +383,7 @@ async def checks(rig: Rig) -> None:
         need([x for x in await rig.sent("a", "class", "answer") if x.get("callId") == title], "学生没有照常发言")
 
     async def alerted(n: int) -> list[str]:
-        await asyncio.sleep(1)
+        await asyncio.sleep(3)  # a message to the owner waits two seconds
         got = a.alerts()[before:]
         need(len(got) == n, f"应当共 {n} 条提醒，收到 {len(got)} 条")
         return got
@@ -402,12 +403,13 @@ async def checks(rig: Rig) -> None:
     need("人格" not in (await alerted(2))[1].split("。")[0], "只缺记忆，却写了人格")
     a.switch(persona="unknown", memory="unknown")
     await activity("认不出来")
+    await a.say("学校那边怎么样")
     status = await a.say("/school")
     need("查不出" in status and "上课：人格" in status and "和你的私聊：" in status, "状态里没有核对结果")
     a.switch(persona="on", memory="on")
     await activity("又好了")
     need(len(b.alerts()) == before_b, "乙收到了甲的提醒")
-    await a.say("学校那边怎么样")
+    await a.say("现在呢")
     await no_parent_words(rig)
     await a.say("/school square on")
 
@@ -418,6 +420,7 @@ async def blocked(rig: Rig) -> None:
     await Clock.move(61)
     before = len(a.alerts())
     await a.session(True)
+    entered = len(await rig.sent("a", "class", "enter"))
     await rig.school("lesson", id=900001, title="打不开的课", minutes=90, gist=None)
     await a.say("/school off", "home2")
     await a.say("/school on", "home2")
@@ -426,7 +429,7 @@ async def blocked(rig: Rig) -> None:
         return [x for x in a.sent()[before:] if "打不开" in x["text"]]
 
     await until("提醒家长", told, 90)
-    need(not [x for x in await rig.sent("a", "class") if x["kind"] == "enter"], "打不开还是进了教室")
+    need(len(await rig.sent("a", "class", "enter")) == entered, "打不开还是进了教室")
     await a.crash()
     await a.session(True)
     await Clock.move(11 * 60)
@@ -473,8 +476,11 @@ async def notes_off(rig: Rig) -> None:
     await rig.lesson(a, title="关着时的课")
     await rig.school("dismiss")
     await in_school(rig, "a", "下课了")
+    await rig.school("cast", id="c-off", title="关着时的重要通知", body="照常转告。")
+    await a.go()
     off = [await rig.told(a, f"关着第 {i} 句") for i in range(2)]
-    need(not any("《关着时的课》" in t for t in off), "关着还是附了")
+    need(not any("《关着时的课》" in t or LEFT_CLASS in t for t in off), "关着还是附了")
+    need(sum("关着时的重要通知" in t for t in off) == 1, "关着时，重要广播应当照常告知 1 次")
     await a.page("notes", on=True)
     on = [await rig.told(a, f"打开第 {i} 句") for i in range(3)]
     need(["《关着时的课》" in t for t in on] == [True, False, False], "重新打开以后应当补 1 次")

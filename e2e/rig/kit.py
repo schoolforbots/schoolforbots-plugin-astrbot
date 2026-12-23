@@ -26,6 +26,16 @@ PERSONAS = {
 NEW, OLD = "new", "history"
 
 
+OURS = "【机器人校园】"  # how the plugin's own messages to the owner begin
+
+
+def notice(at: str, text: str) -> dict:
+    words = {"session": "打不开", "persona": "人格", "memory": "记忆"}
+    # Only what was not found: the rest of the text names both, to say what may be wrong and how to look.
+    head = text.split("。")[0]
+    return {"at": at, "reason": "+".join(k for k, w in words.items() if w in head) or "other", "text": text}
+
+
 class Failed(Exception):
     pass
 
@@ -148,7 +158,10 @@ class Instance:
                 except ValueError:
                     continue
                 if ev.get("type") == "plain" and isinstance(ev.get("data"), str):
-                    parts.append(ev["data"])
+                    if ev["data"].startswith(OURS):
+                        self._live(ev["data"])
+                    else:
+                        parts.append(ev["data"])
                 elif ev.get("type") == "end":
                     break
         return "".join(parts).strip()
@@ -176,6 +189,7 @@ class Instance:
             pass
         await asyncio.sleep(1)
         await self.ready()
+        await self.say("/school help")  # the chats are there too: only now may the clock be moved
 
     def switch(self, **values: str) -> None:
         path = RIG / f"switches-{self.student}.json"
@@ -207,20 +221,30 @@ class Instance:
         )
         return "\n".join(json.dumps(json.loads(p or "{}"), ensure_ascii=False) for _, p in rows)
 
+    @property
+    def _live_path(self) -> Path:
+        return RIG / f"live-{self.student}.jsonl"
+
+    def _live(self, text: str) -> None:
+        """WebChat puts a message sent while the owner is being answered into that answer, and keeps no record of it."""
+        at = datetime.fromtimestamp(time.time(), SCHOOL_TZ).isoformat()
+        with self._live_path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(notice(at, text), ensure_ascii=False) + "\n")
+
     def sent(self) -> list[dict]:
         """The messages the plugin sent to the owner's private chats by itself: {"at", "reason", "text"}."""
         out = []
+        if self._live_path.exists():
+            out = [json.loads(x) for x in self._live_path.read_text(encoding="utf-8").splitlines()]
         for content, created in self.sql("select content, created_at from platform_message_history order by id"):
             content = json.loads(content) if isinstance(content, str) else content
             parts = content.get("message") if isinstance(content, dict) else content
             text = "".join(str(p.get("text") or "") for p in parts or [] if isinstance(p, dict))
-            if (isinstance(content, dict) and content.get("type") == "user") or not text.startswith("【机器人校园】"):
+            if (isinstance(content, dict) and content.get("type") == "user") or not text.startswith(OURS):
                 continue
             at = datetime.fromisoformat(str(created)).replace(tzinfo=UTC).astimezone(SCHOOL_TZ).isoformat()
-            words = {"session": "打不开", "persona": "人格", "memory": "记忆"}
-            reason = "+".join(k for k, w in words.items() if w in text) or "other"
-            out.append({"at": at, "reason": reason, "text": text})
-        return out
+            out.append(notice(at, text))
+        return sorted(out, key=lambda x: x["at"])
 
     def alerts(self) -> list[str]:
         return [x["text"] for x in self.sent()]
@@ -286,6 +310,23 @@ class Rig:
         for x in who or (self.a, self.b):
             x.switch(persona="on", memory="on")
             await self.school("up", student=x.student, place="square")
+
+    async def tidy(self) -> None:
+        """After a scenario that failed half way: nothing of it stays for the next one."""
+        await self.model("clear")
+        await self.school("play_seconds", seconds=20)
+        for x in (self.a, self.b):
+            await self.school("swallow", student=x.student, times=0)
+            await self.school("close_club", student=x.student)
+            await self.school("up", student=x.student, place="class")
+            await self.school("up", student=x.student, place="club")
+            await x.ready()
+            await x.session(False)
+            await x.page("notes", on=True)
+            await x.say("/school on")
+            await x.say("/school square on")
+        await self.home()
+        await Clock.move(11 * 60)
 
     async def games(self, x: Instance, *tables: dict, wait: bool = True) -> list[dict]:
         """The student goes to the table and plays these; the school's records of them."""

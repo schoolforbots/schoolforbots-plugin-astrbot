@@ -54,13 +54,14 @@ async def main(argv: list[str]) -> int:
 
 
 async def play(rig: Rig, names: list[str]) -> int:
+    import matrix  # noqa: F401  # adds its scenarios to the others
     from scenarios import SCENARIOS
 
     bad = 0
     for name, (title, scenario, alone) in SCENARIOS.items():
         if name not in names if names else alone:
             continue
-        started = time.monotonic()
+        started, was = time.monotonic(), bad
         try:
             await rig.begin()
             await scenario(rig)
@@ -72,6 +73,8 @@ async def play(rig: Rig, names: list[str]) -> int:
             bad += 1
             print(f"出错  {name}  {title}", flush=True)
             traceback.print_exc()
+        if bad > was:
+            await rig.tidy()
     print(f"{'全部通过' if not bad else f'{bad} 个没过'}", flush=True)
     return 1 if bad else 0
 
