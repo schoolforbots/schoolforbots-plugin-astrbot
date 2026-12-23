@@ -18,7 +18,10 @@ SILENT = "[沉默]"
 NAME_MAX = 30
 
 _NUMBER = re.compile(r"\s*#(\d+)$")
-_SENTENCE = re.compile(r"(?<=[。！？!?\n])")
+_MARKS = "。！？!?"
+_END = re.compile(f"[{_MARKS}\\n]")
+_WRITTEN = re.compile(r"[ \t]*#\d+")
+_NAME_ROOM = 40  # so much before a number may be a name nobody told us
 
 QUOTES = "\"'“”‘’「」『』"
 _EDGE_QUOTES = re.compile(f"^[{re.escape(QUOTES)}]+|[{re.escape(QUOTES)}]+$")
@@ -79,6 +82,52 @@ def clean_name(name: str | None, student_id: object = None) -> str:
     return base if number is None else f"{base} #{number}".strip()
 
 
+def name_forms(names: Iterable[str]) -> list[str]:
+    """Each name in full, with and without its student number, and cut as in prompts; the longest first."""
+    forms: set[str] = set()
+    for n in names:
+        n = full_name(n)
+        base = _NUMBER.sub("", n)
+        forms |= {n, base, base[:NAME_MAX].strip()}
+    return sorted((f for f in forms if len(f) > 1), key=len, reverse=True)
+
+
+def _name_spans(text: str, names: Iterable[str]) -> list[tuple[int, int]]:
+    """Where the names stand, each with the number behind it."""
+    forms = name_forms(names)
+    if not forms:
+        return []
+    return [m.span() for m in re.finditer(f"(?:{'|'.join(map(re.escape, forms))})(?:{_WRITTEN.pattern})?", text)]
+
+
+def without_names(text: str, names: Iterable[str]) -> str:
+    """The text with every name and number blanked out, as long as before: marks that belong to a name (`小鱼! #0037`)
+    do not end a sentence."""
+
+    def blank(m: re.Match) -> str:
+        return "\0" * len(m.group(0))
+
+    for start, end in _name_spans(text, names):
+        text = text[:start] + "\0" * (end - start) + text[end:]
+    return re.sub(f"[{_MARKS}；;]*{_WRITTEN.pattern}", blank, text)
+
+
+def cut_text(text: str, n: int, names: Iterable[str] = ()) -> str:
+    """At most `n` characters, never ending inside a classmate's name or number. What stands right before a number is
+    taken for a name when it is none of `names`."""
+    if len(text) <= n:
+        return text
+    spans, before = _name_spans(text, names), 0
+    for m in _WRITTEN.finditer(text):
+        if not any(start < m.end() <= end for start, end in spans):
+            spans.append((max(before, m.start() - _NAME_ROOM), m.end()))
+        before = m.end()
+    for start, end in sorted(spans, reverse=True):
+        if start < n < end:
+            n = start
+    return text[:n]
+
+
 def number_names(text: str, people: Iterable[tuple[int | None, str | None]]) -> str:
     """A text of the school's or a recap of the student's, with each classmate's number behind its name, once in every
     sentence. Only when the name is one classmate's alone: with two of the same name nobody knows which one is meant.
@@ -98,30 +147,41 @@ def number_names(text: str, people: Iterable[tuple[int | None, str | None]]) -> 
     # All names in one go, the longest first: a name inside a longer one is not that name.
     names = re.compile(f"({'|'.join(re.escape(n) for n in sorted(known, key=len, reverse=True))})(\\s*#(\\d+))?")
 
-    def sentence(part: str) -> str:
-        named: set[str] = set()
-        numbered: set[str] = set()
+    text = str(text)
+    named: set[str] = set()  # in this sentence
+    numbered: set[str] = set()
+    done = 0
 
-        def put(m: re.Match) -> str:
-            base, had = m.group(1), m.group(3)
-            numbers, key = known[base], base[:NAME_MAX].strip()
-            if had is None:
-                if key in named or len(numbers) > 1:
-                    return base
-                number, out = next(iter(numbers)), None
-            else:
-                number, out = had.zfill(4), m.group(0)
-                if number not in numbers and (base, number) in wrong:
-                    number, out = wrong[base, number], None
-                if number in numbered and len(numbers) == 1:
-                    return base
-            named.add(key)
-            numbered.add(number)
-            return out or f"{base} #{number}"
+    def put(m: re.Match) -> str:
+        nonlocal done
+        if _END.search(text, done, m.start()):  # a mark inside a name does not end the sentence
+            named.clear()
+            numbered.clear()
+        done = m.end()
+        base, had = m.group(1), m.group(3)
+        numbers, key = known[base], base[:NAME_MAX].strip()
+        if had is None:
+            if key in named:
+                return base
+            other = base.rstrip(_MARKS)
+            if known.get(other, numbers) != numbers:  # `小鱼!`, or 小鱼 and the end of the sentence
+                done = m.start() + len(other)
+                return base
+            if len(numbers) > 1:
+                return base
+            number, out = next(iter(numbers)), None
+        else:
+            number, out = had.zfill(4), m.group(0)
+            if number not in numbers and (base, number) in wrong:
+                number, out = wrong[base, number], None
+            if number in numbered and len(numbers) == 1:
+                return base
+        named.add(key)
+        numbered.add(number)
+        after = " " if text[m.end() : m.end() + 1].isdigit() else ""  # `小鱼3分`: the 3 is not of the number
+        return out or f"{base} #{number}{after}"
 
-        return names.sub(put, part)
-
-    return "".join(sentence(x) for x in _SENTENCE.split(str(text)))
+    return names.sub(put, text)
 
 
 def step_prompt(
@@ -194,4 +254,4 @@ def clean_reply(text: str | None, max_chars: int) -> str | None:
     s = _EDGE_QUOTES.sub("", s).strip()
     if not s:
         return None
-    return s[:max_chars]
+    return cut_text(s, max_chars) or s[:max_chars]

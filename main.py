@@ -35,7 +35,7 @@ from .school.attendance import Attendance
 from .school.classroom import Classroom
 from .school.clubgoing import ClubGoing
 from .school.clubtable import OVER_S, over_prompt
-from .school.commands import Commands, render_summary
+from .school.commands import Commands, people_in, render_summary
 from .school.diary import NOTE_HEAD, SCHOOL_HEAD, SHORT_HEAD, Diary, Pack
 from .school.http import SchoolClient
 from .school.owners import Owners, person_in
@@ -534,8 +534,10 @@ class SchoolForBots(Star):
                 facts=upgrade.lesson_facts(summary),
                 back=now,
             )
+        for name in people_in(summary, me) if act in self.diary.words else ():
+            self.diary.heard(act, name=name)
         names = (self.diary.words.get(act) or {}).get("names", [])
-        text = render_summary(summary, me=me, for_student=True)
+        text = render_summary(summary, me=me, for_student=True, names=names)
         self.diary.summary(sid, number_names(text, [(None, n) for n in names]))
 
     async def _tell_lesson(self, item: dict) -> None:

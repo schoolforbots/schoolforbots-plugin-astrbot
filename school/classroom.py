@@ -476,6 +476,8 @@ class Classroom:
             note(f"{tag}「{old}」改名叫「{new}」了。")
             if e.get("studentId") in self.online:
                 self.online[e["studentId"]] = e.get("newName")
+            if self.chat and self.chat.peer.get("studentId") == e.get("studentId"):
+                self.chat.peer = {**self.chat.peer, "displayName": e.get("newName")}
         elif kind == "called_on":
             if e.get("studentId") != me:
                 note(f"{tag}老师点名让「{self._name(e)}」回答问题。")
@@ -592,7 +594,8 @@ class Classroom:
         if not pool:
             return
         peer_id, peer_name = pool[min(len(pool) - 1, int(self._rand() * len(pool)))]
-        peer_name = self._name({"displayName": peer_name, "studentId": peer_id})
+        peer = {"displayName": peer_name, "studentId": peer_id}  # the name in full, as in every chat
+        peer_name = self._name(peer)
         text, _ = await self._speak("chat-open", deadline, peer=peer_name)
         if not text or self._busy_chatting():
             return
@@ -602,7 +605,7 @@ class Classroom:
         self.initiations_left -= 1
         cid = (ack.get("result") or {}).get("conversationId")
         if isinstance(cid, str) and cid:
-            self.chat = Chat(cid, {"studentId": peer_id, "displayName": peer_name}, False, self._clock())
+            self.chat = Chat(cid, peer, False, self._clock())
         self._note(f"你悄悄对「{peer_name}」说：{text}")
 
     async def _on_incoming(

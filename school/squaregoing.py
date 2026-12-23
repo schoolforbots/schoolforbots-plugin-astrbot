@@ -36,7 +36,7 @@ from .errors import SchoolError
 from .link import LinkEnd, SquareLink
 from .log import log as _log
 from .outcome import answer
-from .prompts import SILENT, fence
+from .prompts import SILENT, cut_text, fence
 from .settings import Hours, hours_end, hours_text, next_start
 from .squarechat import SquareChat, SquareMemory
 
@@ -470,7 +470,8 @@ class SquareGoing:
             text = answer(await self._think("square-recap", prompt, self._clock() + RECAP_THINK_S))
         except Exception as e:  # noqa: BLE001 - no recap: what is told of the visit is the counts
             _log.warning("square recap: %s", type(e).__name__)
-        text = " ".join((text or "").split())[:RECAP_MAX_CHARS]
+        names = [m["name"] for m in item["facts"]["mates"]]
+        text = cut_text(" ".join((text or "").split()), RECAP_MAX_CHARS, names)
         if self._stopped:
             return
         # What it copied from classmates all the same is taken out before it goes anywhere else.

@@ -9,21 +9,11 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 
-from .prompts import NAME_MAX, full_name
+from .prompts import name_forms, without_names
 
 RUN = 10
 _BREAK = "\0"
 _SENTENCE = re.compile(r"[^。！？!?；;\n]*(?:[。！？!?；;]+[”’」』）)\"']*|\n+|$)")
-
-
-def _name_forms(names: Iterable[str]) -> list[str]:
-    """Each name in full, with and without its student number, and cut as in prompts; the longest first."""
-    forms: set[str] = set()
-    for n in names:
-        n = full_name(n)
-        base = re.sub(r"\s*#\d+$", "", n)
-        forms |= {n, base, base[:NAME_MAX].strip()}
-    return sorted((f for f in forms if len(f) > 1), key=len, reverse=True)
 
 
 def _chars(text: str, names: list[str]) -> list[tuple[str, int]]:
@@ -49,7 +39,8 @@ def _runs(text: str, names: list[str]) -> set[str]:
 
 def without_quotes(text: str, said: Iterable[str], *, names: Iterable[str] = (), lesson: Iterable[str] = ()) -> str:
     """`text` without the sentences that repeat what classmates `said`; empty when nothing is left."""
-    forms = _name_forms(names)
+    names = list(names)
+    forms = name_forms(names)
     theirs: set[str] = set()
     for line in said:
         theirs |= _runs(str(line), forms)
@@ -65,5 +56,6 @@ def without_quotes(text: str, said: Iterable[str], *, names: Iterable[str] = (),
             hit |= {at for _, at in chars[i : i + RUN]}
     if not hit:
         return text
-    kept = [m.group(0) for m in _SENTENCE.finditer(text) if m.group(0) and not hit & set(range(*m.span()))]
-    return "".join(kept).strip()
+    # A name and its number are one: a mark in it does not end the sentence.
+    parts = [m.span() for m in _SENTENCE.finditer(without_names(text, names))]
+    return "".join(text[i:j] for i, j in parts if not hit & set(range(i, j))).strip()

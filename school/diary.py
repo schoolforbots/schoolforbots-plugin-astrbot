@@ -26,7 +26,7 @@ from typing import Any
 from .calendar import school_tz
 from .clock import now
 from .log import log as _log
-from .prompts import clean_name, number_names
+from .prompts import clean_name, cut_text, name_forms, number_names, without_names
 from .quotes import without_quotes
 from .store import _write_atomic
 
@@ -298,12 +298,13 @@ class Diary:
         """What the student wrote about an experience, without classmates' words. None: nothing of it is left."""
         it = self.item(item_id)
         clean = self.clean(item_id, text) if it is not None else None
+        names = self._names_in(item_id, clean or "")
         self.forget_words(item_id)
         if it is None or not clean:
             return None
         if it["kind"] == "square":
             clean = number_names(clean, [(m["sid"], m["name"]) for m in it["facts"]["mates"]])
-        it["body"] = clean
+        it["body"], it["names"] = clean, names
         self.save()
         return clean
 
@@ -314,7 +315,7 @@ class Diary:
         if it is None or it["body"] is not None:
             return None
         clean = self.clean(it["id"], text)
-        it["body"] = clean or ""
+        it["body"], it["names"] = clean or "", self._names_in(it["id"], clean or "")
         if it["back"] and not it["back"].get("done"):
             it["back"]["next"] = self._clock()
         self.save()
@@ -473,6 +474,10 @@ class Diary:
         if w is None:
             return None
         return without_quotes(text, w["said"], names=w["names"], lesson=w["lesson"])
+
+    def _names_in(self, act: str, text: str) -> list[str]:
+        """The classmates of an activity a text about it names, in full: kept with it, so it is not cut inside one."""
+        return [n for n in (self.words.get(act) or {}).get("names", []) if any(f in text for f in name_forms([n]))]
 
     def forget_words(self, act: str) -> None:
         if self.words.pop(act, None) is not None:
@@ -671,6 +676,15 @@ class Diary:
         left = f"{self._local(s['left']):%H:%M}"
         return f"【你已经离开{place}】（{at}）你在 {left} 离开了，之前说过还在{place}的话已经过时了。"
 
+    @staticmethod
+    def _gist(i: dict, body: str) -> str:
+        """The beginning of a text about an experience: whole sentences if there are any, and whole names."""
+        mates = [m["name"] for m in i["facts"].get("mates") or [] if isinstance(m, dict)]
+        names = [*mates, *(i.get("names") or [])]
+        body = cut_text(body, GIST, names)
+        end = without_names(body, names).rfind("。")
+        return (body if end < 0 else body[:end]) + "……"
+
     def lines(self, pack: Pack, conv: str, *, detailed: bool = True) -> list[str]:
         """What to tell, oldest first; the latest DETAILED experiences with what the student or the school wrote."""
         items = sorted(pack.items, key=lambda i: i["end"])
@@ -685,7 +699,7 @@ class Diary:
             out.append(f"- {self.line(i)}")
             body = i["body"] or ""
             if not detailed and len(body) > GIST:  # what stays in the conversation: the gist
-                body = body[:GIST].rsplit("。", 1)[0] + "……"
+                body = self._gist(i, body)
             out += [f"  {x.strip()}" for x in body.splitlines() if x.strip()]
         out += [f"- {self._state_line(s, w)}" for s, w in pack.states]
         return out

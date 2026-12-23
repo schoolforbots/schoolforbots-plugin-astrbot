@@ -291,6 +291,24 @@ async def test_after_a_visit_the_student_writes_a_recap_kept_for_the_day(env):
     assert h.diary.words == {}  # classmates' words are not kept any longer
 
 
+@pytest.mark.parametrize("before", [*range(184, 202, 3), 199])
+@pytest.mark.parametrize("number", [" #0052", ""])
+async def test_a_long_recap_is_not_cut_inside_a_name_or_number(env, before, number):
+    fake, client, store = env
+    recap = "春" * before + f"小林家的豆豆{number}很有意思，" + "秋" * 40
+    h = Harness(client, store, replies=["你好呀豆豆", recap])
+
+    async def chat(link):
+        line = {"type": "chat.incoming", "conversationId": "c1", "from": DOU, "text": "嗨，小鱼", "round": 1, "line": 1}
+        link.on_message(line)
+
+    h.scripts = [([welcome(IN_CHAT), chat], {"end": closing("square_closed")})]
+    await h.going.once()
+    kept = h.going.recap_on("2026-12-05")
+    rest = kept.replace("小林家的豆豆 #0052", "")
+    assert kept.startswith("春" * before) and not set("小林家的豆豆#") & set(rest)
+
+
 async def test_no_recap_when_nothing_was_said(env):
     fake, client, store = env
     h = Harness(client, store, replies=["不该被问到"], scripts=[([welcome()], {"end": closing("square_closed")})])

@@ -94,6 +94,11 @@ def _name(p: Any) -> str:
     return clean_name(str(p.get("displayName") or ""), _sid(p)) if isinstance(p, Mapping) else ""
 
 
+def _full(p: Any) -> str:
+    """The name as it is kept; it is only cut where it is written for the student."""
+    return full_name(str(p.get("displayName") or ""), _sid(p)) if isinstance(p, Mapping) else ""
+
+
 # ---- what the student is told
 
 
@@ -555,7 +560,7 @@ class SquareChat:
                 p = msg.get("student") or {}
                 if _sid(p) is not None:
                     conv.members[_sid(p)] = p
-                    self.m.seen[_sid(p)] = _name(p)
+                    self.m.seen[_sid(p)] = _full(p)
                     self._tell(f"「{clean_name(_name(p))}」加入了你们的聊天。")
         elif kind == "chat.member_left":
             if mine:
@@ -639,7 +644,7 @@ class SquareChat:
     def _enter(self, cid: str, members: list[dict], rounds: int = 0) -> None:
         people = {_sid(p): p for p in members if _sid(p) is not None}
         self.m.conv = Conv(id=cid, members=people, started_at=self._clock(), rounds=rounds)
-        self.m.seen = {sid: _name(p) for sid, p in people.items()}
+        self.m.seen = {sid: _full(p) for sid, p in people.items()}
         self._arm_idle()
 
     def _incoming(self, cid: str, frm: dict, text: str, msg: Mapping[str, Any]) -> None:
@@ -653,7 +658,7 @@ class SquareChat:
         sid = _sid(frm)
         if sid is not None:
             conv.members.setdefault(sid, frm)
-            self.m.seen[sid] = _name(frm)
+            self.m.seen[sid] = _full(frm)
         if isinstance(msg.get("round"), int):
             conv.rounds = msg["round"]
         self._said_by(conv, frm, text)
@@ -661,9 +666,9 @@ class SquareChat:
 
     def _said_by(self, conv: Conv, frm: Mapping[str, Any], text: str, missed: bool = False) -> None:
         """A classmate's line. `missed`: given again after a reconnect, perhaps counted before a restart."""
-        conv.lines.append({"me": False, "name": _name(frm), "text": text, "at": self._clock()})
+        conv.lines.append({"me": False, "name": _full(frm), "text": text, "at": self._clock()})
         if self._diary is not None and self._act and not (missed and self._diary.has_heard(self._act, text)):
-            name = full_name(frm.get("displayName"), _sid(frm))
+            name = _full(frm)
             self._diary.square_line(_sid(frm), name)
             self._diary.heard(self._act, text, name=name)
 
@@ -804,7 +809,7 @@ class SquareChat:
                         conv.shown = len(conv.lines)
                     if self._diary is not None:
                         for sid, p in conv.members.items():
-                            self._diary.square_line(sid, _name(p), heard=False)
+                            self._diary.square_line(sid, _full(p), heard=False)
                         self._diary.square_line(None, None, me=True)
                     try:
                         self._said()
@@ -1077,7 +1082,7 @@ class SquareChat:
         if conv.lines and self._on_chat is not None:
             seen = dict(self.m.seen)
             for sid, p in conv.members.items():
-                seen[sid] = _name(p)
+                seen[sid] = _full(p)
             try:
                 self._on_chat(
                     {
