@@ -357,9 +357,9 @@ class SchoolSession:
         """The moves made for the student that went along with a step whose end nobody heard (the plugin was stopped
         meanwhile): told if the student did answer it, else told again. A step of now is settled at the table."""
         c = self.diary.data["carried"]
-        if c is None or c["turn"] in self.turns:
+        if c is None or c["turn"] is None or c["turn"] in self.turns:  # None: just on its way into the host
             return
-        answered = bool(c["turn"]) and await self.host.said(c["conv"], c["turn"])
+        answered = await self.host.said(c["conv"], c["turn"])
         if self.diary.data["carried"] is c:
             self.diary.carried_settled(answered)
 

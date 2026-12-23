@@ -910,7 +910,12 @@ class ClubTable:
                 made = [*plays.values()]
                 return turn_prompt(yt, self.rules, retry_reason=reason, with_rules=with_rules, played_for=made)
 
-            reply = await self._ask("turn", words, deadline)
+            try:
+                reply = await self._ask("turn", words, deadline)
+            except asyncio.CancelledError:
+                if self._diary is not None:
+                    self._diary.plays_not_carried()
+                raise
             text = answer(reply)
             if plays:  # any words in time count, usable or not; without them it is told again
                 self._diary.carried_settled(text is not None)

@@ -159,6 +159,7 @@ class Diary:
             self.data.setdefault(k, v)
         # A trial version wrote moves without their turn: whose they were cannot be told any more.
         self.data["plays"] = [p for p in self.data["plays"] if isinstance(p, dict) and "turn" in p]
+        self.plays_not_carried()
         self.words: dict[str, dict] = self._read(self.words_path, {})
 
     # ---- files
@@ -480,6 +481,11 @@ class Diary:
     def plays_carried(self, given: dict[str, str]) -> None:
         """These are about to go out with a step; `carried_by` then says with which turn."""
         self.data["carried"] = {"plays": given, "conv": None, "turn": None} if given else None
+
+    def plays_not_carried(self) -> None:
+        """The step they were to go out with never got as far as a turn: no later step takes them for its own."""
+        if self.data["carried"] is not None and self.data["carried"].get("turn") is None:
+            self.data["carried"] = None
 
     def carried_by(self, conv: str, turn: str) -> None:
         c = self.data["carried"]

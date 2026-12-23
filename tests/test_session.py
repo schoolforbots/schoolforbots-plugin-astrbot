@@ -3,6 +3,7 @@
 import asyncio
 
 import pytest
+from test_clubtable import Fake, make, room, welcome, your_turn
 
 from school import session as ss
 from school.diary import Diary
@@ -96,6 +97,19 @@ def host(tmp_path, monkeypatch):
     h.session = SchoolSession(h, diary, alert=h.alerts.append, clock=lambda: now() + h.skip)
     h.diary = diary
     return h
+
+
+def table(h):
+    """A table whose steps go to the student through this session."""
+    t = make(Fake())
+    t._clock, t._diary, t._settle_plays = h.session._clock, h.diary, h.session.settle_plays
+
+    async def think(purpose, text, deadline):
+        return await h.session.think("在斗地主社", purpose, text, h.session._clock() + 5)
+
+    t._think = think
+    t.handle(welcome(room()))
+    return t
 
 
 def ask(h, text="在吗", seconds=2.05):
@@ -419,3 +433,60 @@ async def test_only_the_step_at_the_table_carries_its_moves(host):
     assert book.data["carried"]["turn"] is None
     await host.session.think("在斗地主社", "turn", "轮到你", host.session._clock() + 5)
     assert book.data["carried"]["turn"] == host.turns[-1].id
+
+
+@pytest.mark.parametrize("tick", [False, True])
+async def test_moves_are_told_once_when_an_older_result_goes_out_meanwhile(host, tick):
+    """The tick sends an earlier game's result back while a step of the next game is on its way into the host: that this
+    step has moves with it is not forgotten."""
+    book, find = host.diary, host.conversation
+    book.play_seen(2, 1, "叫 0 分（不叫）", by_school=True)
+
+    def answered(t):
+        host.session.first(t.id)
+        host.session.done(t.id, "completed", "1. 单牌（3）")
+
+    async def slowly():  # the host looks the conversation up in its database
+        await asyncio.sleep(0.05)
+        return await find()
+
+    host.begin, host.conversation = answered, slowly
+    t = table(host)
+    t.handle(your_turn(4, "play", gameId=2))
+    await asyncio.sleep(0.02)
+    assert book.data["carried"]["turn"] is None
+    if tick:
+        await host.session.settle_plays()  # what `main._tell_game` begins with
+    await asyncio.sleep(0.2)
+    t.handle(your_turn(7, "play", gameId=2))
+    await asyncio.sleep(0.2)
+    assert [x.text.count("代出：") for x in host.turns] == [1, 0]
+
+
+@pytest.mark.parametrize("killed", [False, True])
+async def test_moves_that_never_went_out_are_nobody_elses(host, tmp_path, killed):
+    """The step was called off, or the plugin killed, before the host had it: the next step of another kind, which does
+    not have them, does not count as having told them."""
+    book, find = host.diary, host.conversation
+    book.play_seen(2, 1, "叫 0 分（不叫）", by_school=True)
+
+    async def slowly():
+        await asyncio.sleep(5)
+
+    host.conversation = slowly
+    t = table(host)
+    t.handle(your_turn(4, "play", gameId=2))
+    await asyncio.sleep(0.02)
+    assert book.data["carried"]["turn"] is None
+    if killed:
+        book.save()
+        book = host.diary = Diary(tmp_path)
+        host.session = SchoolSession(host, book, alert=host.alerts.append)
+    t.stop()
+    await asyncio.sleep(0.02)
+    host.conversation = find
+    assert await host.session.think("在斗地主社", "seat", "去不去", host.session._clock() + 5) == "好的"
+    host.answered.add(host.turns[-1].id)
+    host.session.turns.clear()
+    await host.session.settle_plays()
+    assert list(book.plays(2)) == ["2:1"]
