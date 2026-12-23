@@ -282,3 +282,27 @@ async def test_a_step_cut_off_by_the_end_of_the_lesson_was_given_or_not(host, ho
     await asyncio.gather(step, return_exceptions=True)
     assert await host.session.given("7") is given
     assert await host.session.given("8") is False  # another lesson
+
+
+@pytest.mark.parametrize("before", [True, False])
+async def test_an_answer_after_the_lesson_ended_is_told_once(host, before):
+    """The step could not be stopped and was answered, before or after the plugin looked: not again as a correction."""
+    host.obeys = False
+    place = host.diary.position(7)
+    host.session.follow(place)
+    place.sending(3)
+    host.plan = ["slow"]
+    step = asyncio.ensure_future(ask(host, seconds=60))
+    await asyncio.sleep(0.05)
+    step.cancel()
+    await asyncio.gather(step, return_exceptions=True)
+    turn = host.turns[-1]
+    if before:
+        host.session.done(turn.id, "completed", "春天")
+    assert await host.session.given("7") is True and host.session.unsaid("8") is None
+    line = Line(host.session.unsaid("7"), lambda why: why)
+    if not before:
+        host.session.done(turn.id, "completed", "春天")
+    assert str(line) == "你答得太晚，没有发出去"
+    await ask(host)
+    assert "更正" not in host.turns[-1].text

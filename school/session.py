@@ -40,6 +40,7 @@ NOT_BEGUN = (
     "学生的学校会话打不开：AstrBot 连着两次没有让学校的消息进到学生的会话（可能是黑名单、白名单，或者别的插件拦下了）。"
     "学生先不去学校，插件每 10 分钟再试一次，能打开就自动继续。看看你的私聊在不在 AstrBot 的黑名单里、白名单有没有漏。"
 )
+CORRECTION = f"（更正：上一步{TOO_LATE}，学校没有收到。）"
 
 
 class CannotOpen(Exception):
@@ -228,7 +229,7 @@ class SchoolSession:
         written = u.noted and u.told is None
         u.late = u.handed = True
         if not written:
-            self._late.append(f"（更正：上一步{TOO_LATE}，学校没有收到。）")
+            self._late.append(CORRECTION)
 
     # ---- thinking
 
@@ -299,6 +300,20 @@ class SchoolSession:
             return False
         await asyncio.wait({t.done}, timeout=STOP_WAIT_S)
         return await self.host.handed(t.conv, t.id)
+
+    def unsaid(self, session: str) -> Unsaid | None:
+        """What came of that step, once it is known to stand there: not answered, or answered too late to be used."""
+        p = self.diary.data["position"]
+        t = self.turns.get(p.get("turn")) if isinstance(p, dict) and str(p.get("session")) == session else None
+        if t is None:
+            return None
+        if t.unsaid is None:
+            t.unsaid = Unsaid(True)
+        if t.done.done() and t.done.result()[0] in ("completed", "max_steps") and t.done.result()[1].strip():
+            t.unsaid.late = True
+        if CORRECTION in self._late and t.unsaid.late:  # it is told with the question instead
+            self._late.remove(CORRECTION)
+        return t.unsaid
 
     def follow(self, position: Any) -> None:
         """The lesson's place in its events, to be kept with the turns that write them into the conversation."""

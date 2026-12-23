@@ -548,7 +548,9 @@ class SchoolForBots(Star):
             if room.busy:  # still saying its last words: at the next look
                 return
             if room.cut_off:
-                room.settle_cut_off(await self.session.given(item["id"].split(":", 1)[1]))
+                lesson = item["id"].split(":", 1)[1]
+                given, someone_asked = await self.session.given(lesson), room.cut_off[1].unanswered is not None
+                room.settle_cut_off(given, self.session.unsaid(lesson) if given and someone_asked else None)
         left = room.leftover() if room is not None else None
         parts = [self.diary.line(item), item["body"] or "", left or ""]
         text = summary_prompt("\n".join(p for p in parts if p))

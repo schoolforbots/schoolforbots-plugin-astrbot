@@ -1,4 +1,5 @@
 import asyncio
+import re
 
 import pytest
 
@@ -618,9 +619,68 @@ async def test_what_still_waits_when_the_lesson_ends_goes_with_its_last_message(
     left = room.leftover().splitlines()
     waited = ["下课了。", "「小鱼 #0042」悄悄对你说：你好呀（插件没有转交）"]
     if given:
-        assert left == waited
+        assert left == ["老师点名让你回答问题（没有回答）", *waited]
     else:
         assert left[0].startswith("上课了：") and left[1:] == [
             "老师点名让你回答问题：第一问？（插件没有转交）",
             *waited,
         ]
+
+
+@pytest.mark.parametrize(
+    ("message", "line"),
+    [
+        (CALL, r"老师点名让你回答问题.*（没有回答）"),
+        (whisper("x", "小鱼", 42), r"「小鱼 #0042」悄悄对你.*（没有回答）"),
+    ],
+)
+async def test_what_she_was_thinking_about_when_the_lesson_ended(message, line):
+    room = make(Fake(rand=1.0))
+
+    async def think(*_):
+        await asyncio.Event().wait()
+
+    room._think = think
+    room.handle(welcome())
+    room.handle(message)
+    await settle()
+    room.handle(event(9, {"kind": "dismissal"}))
+    room.stop()
+    await settle()
+    room.settle_cut_off(True)
+    left = room.leftover() or ""
+    assert len(re.findall(line, left)) == 1 and "没有转交" not in left
+
+
+async def test_an_answer_that_came_when_the_lesson_was_over_is_told_as_late():
+    room = make(Fake(rand=1.0))
+
+    async def think(*_):
+        await asyncio.Event().wait()
+
+    room._think = think
+    room.handle(welcome())
+    room.handle(CALL)
+    await settle()
+    room.stop()
+    await settle()
+    late = Unsaid(True)
+    late.late = True
+    room.settle_cut_off(True, late)
+    assert room.leftover() == "老师点名让你回答问题（你答得太晚，没有发出去）"
+
+
+async def test_an_answer_on_its_way_when_the_lesson_ended_may_have_arrived():
+    room = make(Fake(replies=["春天"], rand=1.0))
+
+    async def send(_):
+        await asyncio.Event().wait()
+
+    room._send = send
+    room.handle(welcome())
+    room.handle(CALL)
+    await settle()
+    room.stop()
+    await settle()
+    assert room.cut_off is None
+    assert room.leftover() == "（你刚才回答点名的话，不确定有没有发出去）"

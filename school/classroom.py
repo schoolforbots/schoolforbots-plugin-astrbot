@@ -8,7 +8,8 @@ conversation), so each step only carries what is new; the lesson's first step al
 Thinking happens one job at a time (one conversation can think about one thing at once), by priority: being called
 on, replying to a classmate and the last line come first; questions and opening a chat come last. Deadlines are
 fixed when the message arrives; a job whose deadline is too close when its turn comes is dropped. When it was someone
-asking the student (called on, a whisper), it is told so with the next step; the same when the lesson ends before.
+asking the student (called on, a whisper), it is told so with the next step; the same when the lesson ends before, also
+when it was still thinking about it.
 """
 
 from __future__ import annotations
@@ -64,6 +65,7 @@ class _Job:
     deadline: float = field(compare=False)
     run: Callable[[float], Awaitable[None]] = field(compare=False)
     missed: Callable[[], None] | None = field(compare=False, default=None)  # its turn never came
+    unanswered: Callable[[Any], None] | None = field(compare=False, default=None)  # the lesson ended before the answer
 
 
 class Classroom:
@@ -202,10 +204,11 @@ class Classroom:
         deadline: float,
         run: Callable[[float], Awaitable[None]],
         missed: Callable[[], None] | None = None,
+        unanswered: Callable[[Any], None] | None = None,
     ) -> None:
         if self.stopped:
             return
-        self._jobs.append(_Job((-PRIORITY[purpose], self._seq), deadline, run, missed))
+        self._jobs.append(_Job((-PRIORITY[purpose], self._seq), deadline, run, missed, unanswered))
         self._seq += 1
         if not self._busy:
             self._busy = True
@@ -265,7 +268,9 @@ class Classroom:
         try:
             ack = await self._send(body)
         except asyncio.CancelledError:
-            raise
+            if not self.stopped:
+                raise
+            return _disconnected()  # the lesson ended while it was on its way: the school may have it
         except Exception:
             return _disconnected()
         return ack if isinstance(ack, dict) else _disconnected()
@@ -373,6 +378,7 @@ class Classroom:
                 at + ANSWER_S,
                 lambda d: self._answer_call(call_id, question, d),
                 lambda: self._note(f"老师点名让你回答问题：{question}（{NOT_HANDED}）"),
+                lambda reply: self._no_answer(reply, question),
             )
         elif kind == "chat.incoming":
             last = bool(msg.get("lastLine"))
@@ -393,6 +399,7 @@ class Classroom:
                 at + REPLY_S,
                 lambda d: self._on_incoming(cid, sender, name, text, last, d),
                 missed,
+                lambda reply: self._no_reply(reply, name, text),
             )
         elif kind == "chat.ended":
             if self.chat and self.chat.id == msg.get("conversationId"):
@@ -567,12 +574,18 @@ class Classroom:
     async def _answer_call(self, call_id: Any, question: str, deadline: float) -> None:
         text, reply = await self._speak("answer", deadline, question=question)
         if not text:
-            what = "" if handed(reply) else f"：{question}"
-            self._note(Line(reply, lambda why: f"老师点名让你回答问题{what}（{why}）"))
-            return
+            return self._no_answer(reply, question)
         ack = await self._do_send({"type": "answer", "callId": call_id, "text": text})
         if not self._failed(ack, "回答点名"):
             self._note(f"你回答了老师的点名：{text}")
+
+    def _no_answer(self, reply: Any, question: str) -> None:
+        what = "" if handed(reply) else f"：{question}"
+        self._note(Line(reply, lambda why: f"老师点名让你回答问题{what}（{why}）"))
+
+    def _no_reply(self, reply: Any, name: str, text: str) -> None:
+        what = "说的那句" if handed(reply) else f"说：{text}"
+        self._note(Line(reply, lambda why: f"「{name}」悄悄对你{what}（{why}）"))
 
     def _can_initiate(self) -> bool:
         return not (
@@ -623,9 +636,7 @@ class Classroom:
             # Silence ends a chat only just begun: free for the next classmate.
             if self.chat and self.chat.id == cid:
                 self.chat = None
-            what = "说的那句" if handed(reply) else f"说：{text}"
-            self._note(Line(reply, lambda why: f"「{name}」悄悄对你{what}（{why}）"))
-            return
+            return self._no_reply(reply, name, text)
         reply = said
         ack = await self._do_send({"type": "chat.reply", "conversationId": cid, "text": reply})
         self._note(f"「{name}」悄悄对你说：{text}")
@@ -655,16 +666,17 @@ class Classroom:
         """Something is still being said, or waits for its turn."""
         return not self.stopped and (self._busy or bool(self._jobs))
 
-    def settle_cut_off(self, given: bool) -> None:
+    def settle_cut_off(self, given: bool, reply: Any = None) -> None:
         """Whether the step under way when the lesson ended stands in the student's conversation. If not, what went
-        along with it is still to be told, and so is who asked."""
+        along with it is still to be told, and so is who asked. If it does: that it did not answer (`reply`: the
+        Unsaid of that step; it may have answered too late)."""
         if self.cut_off is None:
             return
         (happened, job), self.cut_off = self.cut_off, None
-        if given:
-            return
-        after, self._pending = self._pending, happened
-        if job.missed is not None:
+        after, self._pending = self._pending, [] if given else happened
+        if given and job.unanswered is not None:
+            job.unanswered(reply)
+        elif not given and job.missed is not None:
             job.missed()
         self._pending += after
 
