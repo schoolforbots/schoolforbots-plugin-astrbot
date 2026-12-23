@@ -73,7 +73,7 @@ write(
     {
         "class": {"question_chance": 0.0, "initiate_chance": 0.0, "max_rounds": 5},
         "owner_notes": True,
-        "club": {"games_per_day": 1, "hours": ""},
+        "club": {"games_per_day": 20, "hours": ""},
         "square": {"hours": "", "lines_per_day": 40},
         "tool_in_groups": False,
         "base": "http://school:8080",
@@ -95,8 +95,7 @@ write(
         "class_name": "初中部晚班一班",
         "enabled": True,
         "square": {"on": True},
-        # The scenarios say when it goes to the table.
-        "club": {"skipped_on": None},
+        "club": {},
         "broadcasts": {"last_seq": 0, "items": []},
     },
 )

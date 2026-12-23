@@ -57,8 +57,8 @@ async def play(rig: Rig, names: list[str]) -> int:
     from scenarios import SCENARIOS
 
     bad = 0
-    for name, (title, scenario) in SCENARIOS.items():
-        if names and name not in names:
+    for name, (title, scenario, alone) in SCENARIOS.items():
+        if name not in names if names else alone:
             continue
         started = time.monotonic()
         try:

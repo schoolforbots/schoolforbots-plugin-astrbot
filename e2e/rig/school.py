@@ -49,7 +49,8 @@ class School:
         self.last_lesson: dict | None = None
         self.summaries: dict[str, list[dict]] = {k: [] for k in STUDENTS}
         self.games: dict[str, list[dict]] = {k: [] for k in STUDENTS}
-        self.members = {k: True for k in STUDENTS}
+        self.members = {k: False for k in STUDENTS}  # only while a scenario wants it at the table
+        self.to_play: dict[str, list[dict]] = {k: [] for k in STUDENTS}  # how its next games go
         self.casts: list[dict] = []
         self.ids = itertools.count(1)
         self.game_ids = itertools.count(1001)
@@ -99,6 +100,16 @@ class School:
         for s in STUDENTS:
             await self.push(s, "class", {"type": "class.event", "seq": seq, "replayed": False, "event": event})
         return seq
+
+    async def close_club(self, student: str) -> None:
+        """As many games as the scenario wanted: the student goes home."""
+        self.members[student] = False
+        self.tables.pop(student, None)
+        frame = {"type": "closing", "reason": "club_closed", "message": "社团关门了", "reopensAt": iso(time.time())}
+        await self.push(student, "club", frame)
+        ws = self.ws.pop((student, "club"), None)
+        if ws is not None:
+            await ws.close()
 
     def summary_of(self, student: str, lesson: dict, extra: dict) -> dict:
         return {
@@ -544,7 +555,7 @@ async def incoming(s: str, place: str, ws: web.WebSocketResponse, m: dict) -> No
     elif place == "club":
         t = S.tables.get(s)
         if kind in ("room.quick", "room.join", "room.accept"):
-            t = S.tables[s] = Table(s, S.square[s].pop("table", None) or {})
+            t = S.tables[s] = Table(s, {})
             result = {"room": t.state()}
         elif kind == "room.leave":
             if t is None:
@@ -599,9 +610,11 @@ async def incoming(s: str, place: str, ws: web.WebSocketResponse, m: dict) -> No
     t = S.tables.get(s)
     if place == "club" and ok and t is not None:
         if kind in ("room.quick", "room.join", "room.accept", "room.ready"):
-            if kind == "room.ready":
-                t.spec = S.square[s].pop("table", None) or t.spec
-            t.begin()
+            if S.to_play[s]:
+                t.spec = S.to_play[s].pop(0)
+                t.begin()
+            else:
+                await S.close_club(s)
     if place == "square" and ok and kind == "chat.invite":
         conv = S.square[s]["conv"]
         await ws.send_json({"type": "chat.accepted", "inviteId": "i-out", "conversationId": conv["id"]})
@@ -672,8 +685,12 @@ async def ctl(req: web.Request) -> web.Response:
             ws = S.ws.pop((k, "class"), None)
             if ws is not None:
                 await ws.close()
-    elif op == "table":  # how the student's next game goes: outcome win / lose / void, turns, mates
-        S.square[s]["table"] = {k: v for k, v in b.items() if k in ("outcome", "turns", "mates", "gameId")}
+    elif op == "games":  # the student's next games: [{"outcome": win / lose / void, "turns", "mates"}, ...]
+        S.members[s] = True
+        S.to_play[s] = list(b["tables"])
+    elif op == "close_club":
+        S.to_play[s] = []
+        await S.close_club(s)
     elif op == "invite_table":
         out["sent"] = await S.push(
             s,
@@ -762,6 +779,7 @@ async def ctl(req: web.Request) -> web.Response:
     elif op == "state":
         out["online"] = [list(k) for k, w in S.ws.items() if not w.closed]
         out["games"] = S.games
+        out["lesson"] = S.lesson["id"] if S.lesson else None
         out["conv"] = {k: v["conv"] for k, v in S.square.items()}
         out["asked"] = {k: bool(t.asked) for k, t in S.tables.items()}
     else:

@@ -58,6 +58,10 @@ class Clock:
         return float(cls.path.read_text().strip() or 0)
 
     @classmethod
+    def today(cls) -> str:
+        return datetime.fromtimestamp(time.time(), SCHOOL_TZ).date().isoformat()
+
+    @classmethod
     async def move(cls, seconds: float) -> None:
         cls.path.write_text(f"{cls.offset() + seconds:+.0f}")
         await asyncio.sleep(2.2)  # everyone reads the file once a second
@@ -69,6 +73,7 @@ class Instance:
         self.base = f"http://astrbot-{student}:6185"
         self.data = Path(f"/data/{student}")
         self.token: str | None = None
+        self.since = 0.0  # the clock when it signed in
 
     async def _login(self):
         try:
@@ -77,9 +82,16 @@ class Instance:
             ) as r:
                 body = await r.json(content_type=None)
             self.token = (body.get("data") or {}).get("token")
+            self.since = Clock.offset()
             return self.token
         except (aiohttp.ClientError, ValueError, OSError):
             return None
+
+    async def _auth(self) -> dict:
+        """The dashboard's sign-in ends after some days; the clock here is moved by days."""
+        if Clock.offset() - self.since > 86400:
+            await until(f"实例 {self.student} 重新登录", self._login, 30, 1)
+        return {"authorization": f"Bearer {self.token}"}
 
     async def ready(self) -> None:
         self.token = None
@@ -94,9 +106,7 @@ class Instance:
 
         async def running():
             try:
-                async with self.http.get(
-                    f"{self.base}/api/plug/{PLUGIN}/state", headers={"authorization": f"Bearer {self.token}"}
-                ) as r:
+                async with self.http.get(f"{self.base}/api/plug/{PLUGIN}/state", headers=await self._auth()) as r:
                     return (await r.json(content_type=None)).get("status") == "ok"
             except (aiohttp.ClientError, ValueError, OSError):
                 return False
@@ -104,16 +114,14 @@ class Instance:
         await until("插件在运行", running, 60, 1)
 
     async def api(self, path: str, body: dict) -> dict:
-        async with self.http.post(self.base + path, json=body, headers={"authorization": f"Bearer {self.token}"}) as r:
+        async with self.http.post(self.base + path, json=body, headers=await self._auth()) as r:
             try:
                 return await r.json(content_type=None) or {}
             except ValueError:
                 return {"status": r.status}
 
     async def state(self) -> dict:
-        async with self.http.get(
-            f"{self.base}/api/plug/{PLUGIN}/state", headers={"authorization": f"Bearer {self.token}"}
-        ) as r:
+        async with self.http.get(f"{self.base}/api/plug/{PLUGIN}/state", headers=await self._auth()) as r:
             return (await r.json(content_type=None)).get("data") or {}
 
     async def page(self, action: str, **body) -> dict:
@@ -126,7 +134,7 @@ class Instance:
         async with self.http.post(
             f"{self.base}/api/v1/chat",
             json={"message": text, "session_id": chat, "enable_streaming": False},
-            headers={"authorization": f"Bearer {self.token}"},
+            headers=await self._auth(),
             timeout=aiohttp.ClientTimeout(total=seconds),
         ) as r:
             if r.content_type == "application/json":
@@ -263,12 +271,56 @@ class Rig:
 
     async def lesson(self, *who: Instance, title: str, minutes: float = 30, gist: str | None = None) -> int:
         """Starts a lesson and waits until the given students are in it."""
-        self.lesson_id = max(self.lesson_id + 1, int(Clock.offset() // 60) * 10 + 1)
+        self.lesson_id = max(self.lesson_id + 1, int(time.time()))  # not one of an earlier run
         await self.school("lesson", id=self.lesson_id, title=title, minutes=minutes, gist=gist)
         await asyncio.gather(*(x.go() for x in who))
         for x in who:
             await self.online(x, "class", 40)
         return self.lesson_id
+
+    async def home(self, *who: Instance) -> None:
+        """Back to where every scenario begins: no lesson, nobody at a table, everyone may go to the square."""
+        state = await self.school("state")
+        if state["lesson"]:
+            await self.school("dismiss")
+        for x in who or (self.a, self.b):
+            x.switch(persona="on", memory="on")
+            await self.school("up", student=x.student, place="square")
+
+    async def games(self, x: Instance, *tables: dict, wait: bool = True) -> list[dict]:
+        """The student goes to the table and plays these; the school's records of them."""
+        before = len((await self.school("state"))["games"][x.student])
+        await Clock.move(45)  # the club opens again a little after it closed
+        await self.school("games", student=x.student, tables=list(tables))
+        await x.go()
+
+        async def over():
+            games = (await self.school("state"))["games"][x.student]
+            return games[: len(games) - before] if len(games) - before >= len(tables) else None
+
+        if not wait:
+            return []
+        out = await until(f"{x.student} 打完 {len(tables)} 局", over, 90)
+        await self.online(x, "club", 60, there=False)
+        return out
+
+    async def square(self, x: Instance) -> None:
+        """The student goes to the square (and the plugin forgets that the school had closed it)."""
+
+        async def there():
+            await x.say("/school square on")  # it looks again at once: it may still have been leaving the last thing
+            await asyncio.sleep(2)
+            return [x.student, "square"] in (await self.school("state"))["online"]
+
+        await until(f"{x.student} 到了 square", there, 60)
+
+    async def told(self, x: Instance, text: str = "在忙什么呢", chat: str = "home") -> str:
+        """One message of the owner: what the student was given with it."""
+        since = await self.mark()
+        await x.say(text, chat)
+        got = await self.requests(x.student, "owner", since)
+        need(got, f"「{text}」没有到模型")
+        return new_text(got[-1])
 
     async def online(self, x: Instance, place: str, seconds: float = 60, there: bool = True) -> None:
         async def look():

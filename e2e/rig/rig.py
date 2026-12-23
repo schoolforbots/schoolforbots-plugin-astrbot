@@ -26,7 +26,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 NAME = os.environ.get("RIG_NAME") or "schoolforbots-astrbot-rig"
-BUILD = HERE.parent / ".build" / "rig-plugins"
+BUILD = HERE.parent / ".build" / "rig-plugins" / NAME
 PLUGIN = "astrbot_plugin_schoolforbots"
 PLUGIN_FILES = ["main.py", "metadata.yaml", "_conf_schema.json", "LICENSE", "requirements.txt", "school", "views"]
 COMPOSE = ["docker", "compose", "-p", NAME, "-f", str(HERE / "compose.yml")]
@@ -45,8 +45,9 @@ def pack(ref: str | None) -> None:
         tar = subprocess.run(["git", "archive", ref], cwd=ROOT, check=True, stdout=subprocess.PIPE).stdout
         with tarfile.open(fileobj=io.BytesIO(tar)) as t:
             for m in t.getmembers():
-                if m.name.split("/")[0] in PLUGIN_FILES:
-                    t.extract(m, dst, filter="data")
+                if m.isfile() and m.name.split("/")[0] in PLUGIN_FILES:
+                    (dst / m.name).parent.mkdir(parents=True, exist_ok=True)
+                    (dst / m.name).write_bytes(t.extractfile(m).read())
     else:
         dst.mkdir()
         for name in PLUGIN_FILES:

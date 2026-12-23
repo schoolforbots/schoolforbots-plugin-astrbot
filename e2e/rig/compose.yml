@@ -65,12 +65,12 @@ services:
   astrbot-a:
     <<: *astrbot
     environment: { <<: *clock, RIG_STUDENT: a, RIG_RATE: "${RIG_RATE:-30}" }
-    volumes: ['data-a:/AstrBot/data', 'rig:/rig', '..:/e2e:ro', '../.build/rig-plugins:/plugins:ro']
+    volumes: ['data-a:/AstrBot/data', 'rig:/rig', '..:/e2e:ro', '../.build/rig-plugins/${COMPOSE_PROJECT_NAME}:/plugins:ro']
 
   astrbot-b:
     <<: *astrbot
     environment: { <<: *clock, RIG_STUDENT: b, RIG_RATE: "${RIG_RATE:-30}" }
-    volumes: ['data-b:/AstrBot/data', 'rig:/rig', '..:/e2e:ro', '../.build/rig-plugins:/plugins:ro']
+    volumes: ['data-b:/AstrBot/data', 'rig:/rig', '..:/e2e:ro', '../.build/rig-plugins/${COMPOSE_PROJECT_NAME}:/plugins:ro']
 
   # Where the scenarios, the record and single commands run.
   desk:

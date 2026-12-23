@@ -48,7 +48,7 @@ python e2e/rig/rig.py desk clock +9m                                            
 python e2e/rig/rig.py desk school '{"op":"up","student":"a","place":"square"}'                # 恢复
 ```
 
-其他 `op`：`lesson`、`event`、`call`、`whisper`、`dismiss`（课堂），`table`、`invite_table`、`end_game`、`play_seconds`（牌局），
+其他 `op`：`lesson`、`event`、`call`、`whisper`、`dismiss`（课堂），`games`、`invite_table`、`end_game`、`play_seconds`（牌局），
 `invite`、`say`、`end_chat`（广场），`swallow`（收下但不回执，然后断线），`cast`（广播）。
 
 ## 记录
