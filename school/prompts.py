@@ -12,8 +12,11 @@ from __future__ import annotations
 
 import re
 import secrets
+from collections.abc import Iterable
 
 SILENT = "[沉默]"
+
+_NUMBER = re.compile(r"\s*#(\d+)$")
 
 QUOTES = "\"'“”‘’「」『』"
 _EDGE_QUOTES = re.compile(f"^[{re.escape(QUOTES)}]+|[{re.escape(QUOTES)}]+$")
@@ -50,9 +53,42 @@ def fence(text: object) -> str:
     return f"【材料 {tag} 开始】\n{body}\n【材料 {tag} 结束】"
 
 
-def clean_name(name: str | None) -> str:
-    """A name put into a prompt: no line breaks or 【】, at most 30 characters."""
-    return re.sub(r"[\r\n【】]+", " ", name or "").strip()[:30]
+def clean_name(name: str | None, student_id: object = None) -> str:
+    """A name put into a prompt: no line breaks or 【】, at most 30 characters, then the student number (`小鱼 #0042`):
+    the one the school wrote behind the name, else `student_id`; without either, only the name."""
+    s = re.sub(r"[\r\n【】]+", " ", name or "").strip()
+    m = _NUMBER.search(s)
+    number = m.group(1) if m else (str(student_id) if type(student_id) is int and student_id > 0 else None)
+    s = (s[: m.start()] if m else s).strip()[:30].strip()
+    if number is None:
+        return s
+    return f"{s} #{number.zfill(4)}".strip()
+
+
+def number_names(text: str, people: Iterable[tuple[int | None, str | None]]) -> str:
+    """The school's own text with each classmate's number behind its name, once per line. Only when the name is one
+    classmate's alone: with two of the same name nobody knows which one is meant."""
+    known: dict[str, set[str]] = {}
+    for sid, name in people:
+        full = clean_name(name, sid)
+        base = _NUMBER.sub("", full)
+        if len(base) > 1 and base != full:
+            known.setdefault(base, set()).add(full)
+    lines = []
+    for line in str(text).split("\n"):
+        for base, fulls in sorted(known.items(), key=lambda x: -len(x[0])):
+            first = True
+
+            def put(m: re.Match, fulls: set[str] = fulls, base: str = base) -> str:
+                nonlocal first
+                had, was, first = m.group(1), first, False
+                if not was:
+                    return base if had is None or len(fulls) == 1 else m.group(0)
+                return m.group(0) if had is not None or len(fulls) > 1 else next(iter(fulls))
+
+            line = re.sub(rf"{re.escape(base)}(\s*#\d+)?", put, line)
+        lines.append(line)
+    return "\n".join(lines)
 
 
 def step_prompt(

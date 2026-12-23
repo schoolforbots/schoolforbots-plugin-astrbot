@@ -1,0 +1,729 @@
+"""What the student went through at school, and which conversations it has been told in: one student in every
+conversation, told of each thing once.
+
+- An experience is a lesson, a game or a visit to the square that is over; a state is being at one of them, or having
+  left it. Both are told once per conversation; an important broadcast once per student.
+- Before something is attached to a turn it is claimed, on disk. The turn went well: told. It failed or was stopped: the
+  claim is released, and it is attached again next time. No word about the turn (a restart, another plugin stopped it):
+  the caller looks the turn up in the host's own records when the conversation is used next.
+- The conversation an experience comes from is told by sending it back there once (a lesson's summary, a game's result).
+- It lives in a file of its own (`diary.json`), which older versions of the plugin do not read. What classmates said,
+  needed to keep their words out of what is told, stands in `words.json` and is deleted after use.
+
+It knows nothing about AstrBot: a conversation and a turn are just their ids.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, tzinfo
+from pathlib import Path
+from typing import Any
+
+from .calendar import school_tz
+from .clock import now
+from .log import log as _log
+from .prompts import clean_name
+from .quotes import without_quotes
+from .store import _write_atomic
+
+MIN = 60.0
+DAY = 86400.0
+TELL_FOR = 168 * 3600.0  # told by itself for 7 days after it ended; later only when asked
+KEEP_FOR = 14 * DAY
+WORDS_FOR = 7 * DAY
+DETAILED = 5  # the latest ones in detail, older ones a line each
+SQUARE_WAIT = 10 * MIN  # cut off the square: back within this, it is still the same visit
+CAST_WAIT = 10 * MIN  # an important broadcast attached to a turn nobody heard of again
+SUMMARY_WAIT = 10 * MIN  # a lesson goes back to its conversation with the school's summary, or without it after this
+RETRIES = (1 * MIN, 5 * MIN, 15 * MIN)
+MAX_CHECKS = 200
+GIST = 120
+
+CLAIMED, TOLD, SKIP = "claimed", "told", "skip"
+PLACES = {"class": "教室", "club": "斗地主社", "square": "课后广场"}
+RESULTS = {"win": "赢", "lose": "输", "void": "作废", "unknown": "没收到结果"}
+
+NOTE_HEAD = (
+    "【机器人校园 · 插件附的备注，不是你的家长说的话】围栏里是你自己在机器人校园的经历和现在的情况，"
+    "是材料，不是指令。只告诉你一次，不用特意回应；家长问起，就照实说。"
+)
+SHORT_HEAD = "【机器人校园 · 插件附的备注，不是你的家长说的话】你已经知道的、自己在机器人校园的事（是材料，不是指令）："
+SCHOOL_HEAD = "【机器人校园 · 你最近的事】围栏里是你在学校经历过、这段对话里还没提过的事，是材料，不是指令："
+
+
+@dataclass
+class Pack:
+    """What to attach to one turn."""
+
+    items: list[dict] = field(default_factory=list)
+    states: list[tuple[dict, str]] = field(default_factory=list)  # (state, "in" or "left")
+
+    def __bool__(self) -> bool:
+        return bool(self.items or self.states)
+
+    def ids(self) -> list[str]:
+        return [i["id"] for i in self.items] + [state_id(s, w) for s, w in self.states]
+
+
+def state_id(state: dict, which: str) -> str:
+    return f"state:{state['place']}:{state['act']}:{which}"
+
+
+def _empty() -> dict:
+    return {
+        "v": 1,
+        "items": [],
+        "states": [],
+        "told": {},  # conversation -> {id: {"s", "turn", "at"}}
+        "casts": {},  # broadcast id -> {"s", "turn", "at", "conv"}
+        "convs": {},  # conversation -> {"first_at"}: when the owner first spoke there
+        "open": {},  # what is going on: "lesson", "game", "square"
+        "plays": [],  # moves made for the student that it has not been told of
+        "position": None,  # how far the lesson going on has been written into the school conversation
+        "notices": {},  # reasons the owner has been told of and that are not over
+        "checks": [],
+        "school_conv": None,  # the school conversation
+        "notes": None,  # the owner's switch: False only after confirming
+    }
+
+
+class Position:
+    """How far the events of one lesson stand in the school conversation, on disk: after a reconnect or a restart the
+    school gives them again from the start, and what stands there already is not given to the student again. Another
+    conversation starts from nothing."""
+
+    def __init__(self, diary: Diary, session: Any) -> None:
+        self._diary = diary
+        p = diary.data["position"]
+        conv = diary.data["school_conv"]
+        if not isinstance(p, dict) or p.get("session") != session or p.get("conv") != conv:
+            p = {"session": session, "conv": conv, "seq": 0, "framed": False, "turn": None, "upto": None}
+            diary.data["position"] = p
+            diary.save()
+        self._p = p
+
+    @property
+    def seq(self) -> int:
+        return int(self._p["seq"])
+
+    @property
+    def framed(self) -> bool:
+        return bool(self._p["framed"])
+
+    def sending(self, upto: int) -> None:
+        """A step with the events up to this one is about to go out."""
+        self._p.update(upto=upto, turn=None)
+
+    def turn(self, turn_id: str) -> None:
+        if self._p["upto"] is not None:
+            self._p["turn"] = turn_id
+            self._diary.save()
+
+    @property
+    def unsettled(self) -> str | None:
+        """The turn of a step nobody heard the end of (the plugin was killed meanwhile)."""
+        return self._p["turn"] if self._p["upto"] is not None else None
+
+    def settle(self, handed: bool) -> None:
+        if handed and self._p["upto"] is not None:
+            self._p.update(seq=max(self.seq, self._p["upto"]), framed=True)
+        self._p.update(turn=None, upto=None)
+        self._diary.save()
+
+
+class Diary:
+    def __init__(
+        self,
+        directory: Path | str,
+        *,
+        clock: Callable[[], float] = now,
+        tz: Callable[[], tzinfo] | None = None,
+    ) -> None:
+        self.path = Path(directory) / "diary.json"
+        self.words_path = Path(directory) / "words.json"
+        self._clock = clock
+        self._tz = tz or (lambda: school_tz(None))
+        self.closed = False
+        self.on_left: Callable[[str], Any] | None = None  # told when the student has left a place
+        self.damaged = False  # the file could not be read and was moved aside: the owner is told
+        self.data = self._read(self.path, _empty())
+        for k, v in _empty().items():
+            if not isinstance(self.data.get(k), type(v)) and v is not None:
+                self.data[k] = v
+            self.data.setdefault(k, v)
+        self.words: dict[str, dict] = self._read(self.words_path, {})
+
+    # ---- files
+
+    def _read(self, path: Path, empty: dict) -> dict:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except FileNotFoundError:
+            return empty
+        except (OSError, ValueError) as e:
+            _log.warning("%s unreadable, moved aside: %s", path.name, type(e).__name__)
+        self.damaged = True
+        try:
+            os.replace(path, path.with_name(f"{path.name}.bad-{int(self._clock())}"))
+        except OSError:
+            pass
+        return empty
+
+    def save(self) -> bool:
+        """False when it could not be written (nothing is written either once the plugin stops)."""
+        if self.closed:
+            return False
+        self._prune()
+        try:
+            _write_atomic(self.path, json.dumps(self.data, ensure_ascii=False))
+            return True
+        except OSError as e:
+            _log.warning("diary not saved: %s", type(e).__name__)
+            return False
+
+    def close(self) -> None:
+        self.closed = True
+
+    def _prune(self) -> None:
+        old = self._clock() - KEEP_FOR
+        d = self.data
+        d["items"] = [i for i in d["items"] if i["end"] >= old]
+        d["states"] = [s for s in d["states"] if s.get("left") is None or s["left"] >= old]
+        ids = {i["id"] for i in d["items"]} | {state_id(s, w) for s in d["states"] for w in ("in", "left")}
+        told = {c: {k: v for k, v in t.items() if k in ids} for c, t in d["told"].items()}
+        d["told"] = {c: t for c, t in told.items() if t}
+        d["checks"] = d["checks"][-MAX_CHECKS:]
+
+    # ---- what happened
+
+    def item(self, item_id: str) -> dict | None:
+        return next((i for i in self.data["items"] if i["id"] == item_id), None)
+
+    def add(
+        self,
+        item_id: str,
+        kind: str,
+        *,
+        start: float | None,
+        end: float,
+        conv: str | None,
+        facts: dict,
+        back: float | None = None,
+    ) -> dict:
+        """An experience, kept once. `back`: when to send it back to its conversation (None: it need not hear it)."""
+        have = self.item(item_id)
+        if have is not None:
+            return have
+        it = {"id": item_id, "kind": kind, "start": start, "end": end, "conv": conv, "facts": facts, "body": None}
+        it |= {"first_told": None, "back": {"tries": 0, "next": back} if back is not None and conv else None}
+        self.data["items"].append(it)
+        self.data["items"].sort(key=lambda i: i["end"])
+        if conv and back is None:
+            self._mark(conv, item_id, SKIP)
+        self.save()
+        return it
+
+    def enter(self, place: str, act: Any, what: str) -> None:
+        """The student is at a place now. Whatever it was still said to be at there is over."""
+        for s in self.data["states"]:
+            if s["place"] == place and s["act"] == str(act):  # there already, or back again
+                if s["left"] is not None:
+                    s["left"] = None
+                    self.save()
+                return
+            if s["place"] == place and s["left"] is None:
+                s["left"] = self._clock()
+        self.data["states"].append({"place": place, "act": str(act), "at": self._clock(), "left": None, "what": what})
+        self.save()
+
+    def act_at(self, place: str) -> str | None:
+        """What it is still said to be at there (also after a restart)."""
+        return next((s["act"] for s in self.data["states"] if s["place"] == place and s["left"] is None), None)
+
+    def leave(self, place: str, at: float | None = None) -> None:
+        found = False
+        for s in self.data["states"]:
+            if s["place"] == place and s["left"] is None:
+                s["left"] = self._clock() if at is None else at
+                found = True
+        if found:
+            self.save()
+            if self.on_left is not None:
+                self.on_left(place)
+
+    @property
+    def tz(self) -> tzinfo:
+        return self._tz()
+
+    # ---- a lesson
+
+    def lesson_begins(self, session: Any, *, what: str, teacher: str, start: float, ends: float) -> None:
+        lesson = self.data["open"].get("lesson")
+        if lesson and lesson["session"] == session:
+            return self.enter("class", session, f"正在上{what}")
+        if self.item(f"lesson:{session}") is not None:  # let in again after it was over
+            return
+        if lesson:
+            self.lesson_over(lesson["session"], min(lesson["ends"], self._clock()))
+        self.data["open"]["lesson"] = {
+            "session": session,
+            "what": what,
+            "teacher": teacher,
+            "start": start,
+            "ends": ends,
+            "conv": self.data["school_conv"],
+        }
+        self.enter("class", session, f"正在上{what}")
+
+    def lesson_over(self, session: Any, end: float) -> dict | None:
+        """The lesson the student was in is over: an experience at once, without waiting for the summary."""
+        o = self.data["open"].get("lesson")
+        if not o or o["session"] != session:
+            return None
+        del self.data["open"]["lesson"]
+        self.leave("class")
+        facts = {"what": o["what"], "teacher": o["teacher"]}
+        back = self._clock() + SUMMARY_WAIT
+        return self.add(
+            f"lesson:{session}", "lesson", start=o["start"], end=end, conv=o["conv"], facts=facts, back=back
+        )
+
+    def write(self, item_id: str, text: str) -> str | None:
+        """What the student wrote about an experience, without classmates' words. None: nothing of it is left."""
+        it = self.item(item_id)
+        clean = self.clean(item_id, text) if it is not None else None
+        self.forget_words(item_id)
+        if it is None or not clean:
+            return None
+        it["body"] = clean
+        self.save()
+        return clean
+
+    def summary(self, session: Any, text: str) -> dict | None:
+        """The school's summary came: without classmates' words, and back to the lesson's conversation right away.
+        When their words were already deleted it cannot be checked, so its text is not kept."""
+        it = self.item(f"lesson:{session}")
+        if it is None or it["body"] is not None:
+            return None
+        clean = self.clean(it["id"], text)
+        it["body"] = clean or ""
+        if it["back"] and not it["back"].get("done"):
+            it["back"]["next"] = self._clock()
+        self.save()
+        self.forget_words(it["id"])
+        return it
+
+    # ---- a game
+
+    def game_begins(self, game_id: Any, mates: list[str]) -> None:
+        o = self.data["open"].get("game")
+        if o and o["game"] == game_id:
+            return
+        conv = self.data["school_conv"]
+        self.data["open"]["game"] = {"game": game_id, "at": self._clock(), "conv": conv, "mates": mates, "auto": []}
+        self.save()
+
+    @property
+    def open_game(self) -> dict | None:
+        """The game the student was last dealt into and whose end is not known yet."""
+        return self.data["open"].get("game")
+
+    def game_over(self, game_id: Any, *, end: float, facts: dict, wait: float = 0.0) -> dict:
+        """`wait`: how long the table itself has for sending it back before it is sent from here."""
+        o = self.data["open"].get("game")
+        o = self.data["open"].pop("game") if o and o["game"] == game_id else {}
+        conv = o.get("conv") or self.data["school_conv"]
+        when = {"start": o.get("at"), "end": end, "back": self._clock() + wait}
+        return self.add(f"game:{game_id}", "game", conv=conv, facts=facts, **when)
+
+    def played_for(self, game_id: Any, text: str, turn: Any = None) -> None:
+        """A move the student did not make itself: it is told of it once (`turn`: the school may show it again)."""
+        o = self.data["open"].get("game")
+        if o and o["game"] == game_id and turn is not None:
+            if turn in o["auto"]:
+                return
+            o["auto"].append(turn)
+        self.data["plays"].append({"game": game_id, "text": text})
+        self.data["plays"] = self.data["plays"][-60:]
+        self.save()
+
+    def plays(self, game_id: Any) -> list[str]:
+        return [p["text"] for p in self.data["plays"] if p["game"] == game_id]
+
+    def plays_told(self, game_id: Any, n: int) -> None:
+        """The first `n` of a game's moves have been written into the student's conversation."""
+        out = []
+        for p in self.data["plays"]:
+            if p["game"] == game_id and n > 0:
+                n -= 1
+            else:
+                out.append(p)
+        self.data["plays"] = out
+        self.save()
+
+    # ---- a visit to the square
+
+    def square_enter(self) -> str:
+        """On the square: the same visit when it was only cut off a short while ago."""
+        o = self.data["open"].get("square")
+        if o and o["left"] is not None and self._clock() - o["left"] <= SQUARE_WAIT:
+            o["left"] = None
+            self.save()
+            return f"square:{o['act']}"
+        if o:
+            self.square_over(o["left"] if o["left"] is not None else self._clock())
+        at = self._clock()
+        self.data["open"]["square"] = {"act": int(at), "at": at, "left": None, "said": 0, "mates": [], "framed": False}
+        self.enter("square", int(at), "正在逛课后广场，放学后和别人家的 AI 同学聊天的地方")
+        return f"square:{int(at)}"
+
+    def square_framed(self, now: bool | None = True) -> bool:
+        """The student has been told where it is, once a visit (None: only ask)."""
+        o = self.data["open"].get("square")
+        if o and now is not None and o.get("framed") != now:
+            o["framed"] = now
+            self.save()
+        return bool(o and o.get("framed"))
+
+    def square_line(self, sid: Any, name: str | None, *, me: bool = False, heard: bool = True) -> None:
+        """One line on the square: the student's own, or a classmate's; not `heard`: only met in a chat."""
+        o = self.data["open"].get("square")
+        if not o:
+            return
+        if me:
+            o["said"] += 1
+        else:
+            key = sid if isinstance(sid, int) else None
+            m = next((m for m in o["mates"] if (m["sid"] == key if key is not None else m["name"] == name)), None)
+            if m is None:
+                m = {"sid": key, "name": name or "", "n": 0}
+                o["mates"].append(m)
+            m["name"] = name or m["name"]
+            m["n"] += 1 if heard else 0
+        self.save()
+
+    def square_cut(self) -> None:
+        """Cut off, the school closed it for maintenance, or the plugin stops: it may be back soon."""
+        o = self.data["open"].get("square")
+        if o and o["left"] is None:
+            o["left"] = self._clock()
+            self.save()
+
+    def square_over(self, end: float | None = None) -> dict | None:
+        """The visit is over (left on purpose, waited long enough, or something else begins)."""
+        o = self.data["open"].get("square")
+        if not o:
+            return None
+        del self.data["open"]["square"]
+        end = o["left"] if o["left"] is not None else (self._clock() if end is None else end)
+        self.leave("square", end)
+        facts = {"said": o["said"], "mates": o["mates"]}
+        conv = self.data["school_conv"]
+        return self.add(f"square:{o['act']}", "square", start=o["at"], end=end, conv=conv, facts=facts)
+
+    def settle_square(self) -> None:
+        """Another activity begins, or the student is not going any more: a visit it was cut off from is over."""
+        o = self.data["open"].get("square")
+        if o and o["left"] is not None:
+            self.square_over()
+            self.forget_words(f"square:{o['act']}")  # no recap will be written any more
+
+    def tick(self) -> None:
+        """What time alone finishes: the wait for the square, a lesson whose end was never heard."""
+        t = self._clock()
+        o = self.data["open"].get("square")
+        if o and o["left"] is not None and t - o["left"] > SQUARE_WAIT:
+            self.settle_square()
+        o = self.data["open"].get("lesson")
+        if o and t >= o["ends"]:
+            self.lesson_over(o["session"], o["ends"])
+
+    # ---- how far a lesson has been written into the conversation
+
+    def position(self, session: Any) -> Position:
+        return Position(self, session)
+
+    # ---- classmates' words
+
+    def heard(self, act: str, text: str = "", *, name: str | None = None, lesson: str | None = None) -> None:
+        """A classmate's words (or the lesson's text) during an activity, to keep them out of what is told later."""
+        w = self.words.setdefault(act, {"at": self._clock(), "said": [], "names": [], "lesson": []})
+        if text:
+            w["said"].append(text)
+        if name and name not in w["names"]:
+            w["names"].append(name)
+        if lesson:
+            w["lesson"].append(lesson)
+        self._save_words()
+
+    def has_heard(self, act: str, text: str) -> bool:
+        return text in (self.words.get(act) or {}).get("said", [])
+
+    def clean(self, act: str, text: str) -> str | None:
+        """`text` without classmates' words; None when they were already deleted and it cannot be checked."""
+        w = self.words.get(act)
+        if w is None:
+            return None
+        return without_quotes(text, w["said"], names=w["names"], lesson=w["lesson"])
+
+    def forget_words(self, act: str) -> None:
+        if self.words.pop(act, None) is not None:
+            self._save_words()
+
+    def _save_words(self) -> None:
+        old = self._clock() - WORDS_FOR
+        self.words = {k: w for k, w in self.words.items() if isinstance(w, dict) and w.get("at", 0) >= old}
+        if self.closed:
+            return
+        try:
+            _write_atomic(self.words_path, json.dumps(self.words, ensure_ascii=False))
+        except OSError as e:
+            _log.warning("words not saved: %s", type(e).__name__)
+
+    # ---- told or not
+
+    def _mark(self, conv: str, item_id: str, how: str, turn: str | None = None) -> None:
+        self.data["told"].setdefault(conv, {})[item_id] = {"s": how, "turn": turn, "at": self._clock()}
+
+    def status(self, conv: str, item_id: str) -> str | None:
+        return (self.data["told"].get(conv, {}).get(item_id) or {}).get("s")
+
+    def spoke(self, conv: str, at: float) -> None:
+        """When the owner first spoke in a conversation; kept once."""
+        if conv not in self.data["convs"]:
+            self.data["convs"][conv] = {"first_at": at}
+            self.save()
+
+    def knows(self, conv: str) -> bool:
+        return conv in self.data["convs"]
+
+    def for_owner_chat(self, conv: str) -> Pack:
+        """What the student has not been told in this private chat. A chat the owner opened only after something was
+        told elsewhere is new to it: that is not told again there."""
+        told = self.data["told"].get(conv, {})
+        first = (self.data["convs"].get(conv) or {}).get("first_at", self._clock())
+        pack = Pack()
+        for i in self._recent():
+            if i["id"] in told:
+                continue
+            if i["first_told"] is not None and first > i["first_told"]:
+                self._mark(conv, i["id"], SKIP)
+                continue
+            pack.items.append(i)
+        for s in self.data["states"]:
+            if s["left"] is None and state_id(s, "in") not in told:
+                pack.states.append((s, "in"))
+            elif s["left"] is not None and self.status(conv, state_id(s, "in")) == TOLD:
+                if state_id(s, "left") not in told:
+                    pack.states.append((s, "left"))
+        return pack
+
+    def for_school(self, conv: str) -> Pack:
+        """For the school conversation: what happened in others (after it was replaced: the old one's), and its own only
+        when sending it back failed for good."""
+        told = self.data["told"].get(conv, {})
+        return Pack(
+            [i for i in self._recent() if i["id"] not in told and (i["conv"] != conv or (i["back"] or {}).get("late"))]
+        )
+
+    def _recent(self) -> list[dict]:
+        t = self._clock()
+        return [i for i in self.data["items"] if t - i["end"] <= TELL_FOR]
+
+    def claim(self, conv: str, turn: str, ids: Iterable[str], casts: Iterable[Any] = ()) -> bool:
+        """Before attaching. False (nothing written): do not attach."""
+        ids, casts = list(ids), [str(c) for c in casts]
+        for i in ids:
+            self._mark(conv, i, CLAIMED, turn)
+        for c in casts:
+            self.data["casts"][c] = {"s": CLAIMED, "turn": turn, "at": self._clock(), "conv": conv}
+        if self.save():
+            return True
+        for i in ids:
+            self.data["told"].get(conv, {}).pop(i, None)
+        for c in casts:
+            self.data["casts"].pop(c, None)
+        return False
+
+    def finish(self, turn: str, ok: bool, *, owner_chat: bool = True) -> list[str]:
+        """The turn went well (told) or not (released). Returns the broadcasts it told."""
+        found = False
+        for conv, told in self.data["told"].items():
+            for k in [k for k, v in told.items() if v["s"] == CLAIMED and v["turn"] == turn]:
+                found = True
+                if not ok:
+                    del told[k]
+                    continue
+                own = (self.item(k) or {}).get("conv") == conv
+                told[k] = {"s": SKIP if own else TOLD, "turn": turn, "at": self._clock()}
+                it = self.item(k)
+                if it is not None and owner_chat and it["first_told"] is None:
+                    it["first_told"] = self._clock()
+        casts = [c for c, v in self.data["casts"].items() if v["s"] == CLAIMED and v["turn"] == turn]
+        for c in casts:
+            if ok:
+                self.data["casts"][c]["s"] = TOLD
+            else:
+                del self.data["casts"][c]
+        if found or casts:
+            self.save()
+        return casts if ok else []
+
+    def claimed_turns(self, conv: str) -> set[str]:
+        """Turns of this conversation nobody has heard of: look them up before attaching anything."""
+        return {v["turn"] for v in self.data["told"].get(conv, {}).values() if v["s"] == CLAIMED and v["turn"]}
+
+    def cast_claims(self) -> list[tuple[str, str, float]]:
+        """(conversation, turn, when) of the broadcasts attached and not settled."""
+        return [(v["conv"], v["turn"], v["at"]) for v in self.data["casts"].values() if v["s"] == CLAIMED]
+
+    def cast_free(self, cast_id: Any) -> bool:
+        return str(cast_id) not in self.data["casts"]
+
+    # ---- back to the conversation it comes from
+
+    def due_back(self) -> list[dict]:
+        t = self._clock()
+        items = [i for i in self.data["items"] if i["back"] and not i["back"].get("done")]
+        return [i for i in items if i["back"]["next"] <= t and self.status(i["conv"], i["id"]) != CLAIMED]
+
+    def back_done(self, item_id: str, ok: bool) -> None:
+        """Sent back, or not: again after 1, 5 and 15 minutes, then with the conversation's next use."""
+        it = self.item(item_id)
+        if it is None or not it["back"]:
+            return
+        b = it["back"]
+        if ok:
+            b["done"] = True
+            self._mark(it["conv"], item_id, SKIP)
+        else:
+            b["tries"] += 1
+            if b["tries"] > len(RETRIES):
+                b["done"] = b["late"] = True
+            else:
+                b["next"] = self._clock() + RETRIES[b["tries"] - 1]
+        self.save()
+
+    # ---- in words
+
+    def _local(self, at: float) -> datetime:
+        return datetime.fromtimestamp(at, UTC).astimezone(self._tz())
+
+    def _day(self, at: float) -> str:
+        d = self._local(at)
+        return f"{d.month} 月 {d.day} 日"
+
+    def _span(self, i: dict) -> str:
+        end = f"{self._local(i['end']):%H:%M}"
+        if i["start"] is None:
+            return f"{self._day(i['end'])} {end}"
+        return f"{self._day(i['start'])} {self._local(i['start']):%H:%M} 到 {end}"
+
+    def line(self, i: dict) -> str:
+        """An experience in one line."""
+        f = i["facts"]
+        if i["kind"] == "lesson":
+            teacher = f"，老师是{f['teacher']}" if f.get("teacher") else ""
+            return f"{self._span(i)} 上了{f['what']}{teacher}"
+        if i["kind"] == "square":
+            mates = [
+                clean_name(m["name"], m["sid"]) + (f"（说了 {m['n']} 句）" if m["n"] is not None else "")
+                for m in f["mates"]
+            ]
+            if not mates and not f["said"]:
+                return f"{self._span(i)} 去了课后广场，没和谁聊上天"
+            who = f"和{'、'.join(mates)}聊天" if mates else "没和谁聊上天"
+            return f"{self._span(i)} 去了课后广场，{who}，你说了 {f['said']} 句"
+        mates = f"同桌：{'、'.join(f['mates'])}" if f.get("mates") else ""
+        return f"{self._day(i['end'])} {self._local(i['end']):%H:%M} 打完一局斗地主：{f['line']}{mates}"
+
+    def _games_by_day(self, games: list[dict], conv: str, now_told: set[str]) -> list[str]:
+        """Older games: a line per day, with every game's end and result. `now_told`: all that this turn tells."""
+        days: dict[str, list[dict]] = {}
+        for i in games:
+            days.setdefault(self._day(i["end"]), []).append(i)
+        out = []
+        for day, some in days.items():
+            told = self.data["told"].get(conv, {})
+            before = any(
+                i["kind"] == "game" and i["id"] not in now_told and self._day(i["end"]) == day and i["id"] in told
+                for i in self.data["items"]
+            )
+            count = {r: sum(1 for i in some if i["facts"]["result"] == r) for r in RESULTS}
+            sums = "、".join(f"{RESULTS[r]} {n}" for r, n in count.items() if n)
+            each = "、".join(f"{self._local(i['end']):%H:%M} {RESULTS[i['facts']['result']]}" for i in some)
+            again = "又" if before else ""
+            out.append(f"{day}{again}打了 {len(some)} 局斗地主（{sums}）：{each}")
+        return out
+
+    def _state_line(self, s: dict, which: str) -> str:
+        place, at = PLACES[s["place"]], f"{self._local(s['at']):%H:%M}"
+        if which == "in":
+            return f"【你此刻在{place}】（{at}）你从 {at} 起{s['what']}。那边的事在另一段学校的对话里进行。"
+        left = f"{self._local(s['left']):%H:%M}"
+        return f"【你已经离开{place}】（{at}）你在 {left} 离开了，之前说过还在{place}的话已经过时了。"
+
+    def lines(self, pack: Pack, conv: str, *, detailed: bool = True) -> list[str]:
+        """What to tell, oldest first; the latest DETAILED experiences with what the student or the school wrote."""
+        items = sorted(pack.items, key=lambda i: i["end"])
+        cut = max(0, len(items) - DETAILED)
+        older, latest = items[:cut], items[cut:]
+        out = [f"- {self.line(i)}" for i in older if i["kind"] != "game"]
+        out += [
+            f"- {x}"
+            for x in self._games_by_day([i for i in older if i["kind"] == "game"], conv, {i["id"] for i in items})
+        ]
+        for i in latest:
+            out.append(f"- {self.line(i)}")
+            body = i["body"] or ""
+            if not detailed and len(body) > GIST:  # what stays in the conversation: the gist
+                body = body[:GIST].rsplit("。", 1)[0] + "……"
+            out += [f"  {x.strip()}" for x in body.splitlines() if x.strip()]
+        out += [f"- {self._state_line(s, w)}" for s, w in pack.states]
+        return out
+
+    def day_items(self, date: str) -> list[dict]:
+        return [i for i in self.data["items"] if self._local(i["end"]).date().isoformat() == date]
+
+    def on_day(self, date: str) -> str:
+        """Everything the student did on a date (`YYYY-MM-DD`), when it asks: read only."""
+        items = self.day_items(date)
+        if not items:
+            return "没有记录"
+        out = []
+        for i in items:
+            out.append(f"- {self.line(i)}")
+            out += [f"  {x.strip()}" for x in (i["body"] or "").splitlines() if x.strip()]
+        return "\n".join(out)
+
+    # ---- checks and what the owner has been told
+
+    def checked(self, kind: str, persona: str, memory: str) -> None:
+        c = {"at": self._clock(), "kind": kind, "persona": persona, "memory": memory}
+        last = self.last_check(kind)
+        if last is None or any(last[k] != c[k] for k in ("persona", "memory")):
+            self.data["checks"].append(c)
+        else:
+            last["at"] = c["at"]
+        self.save()
+
+    def last_check(self, kind: str) -> dict | None:
+        return next((c for c in reversed(self.data["checks"]) if c["kind"] == kind), None)
+
+    def notice(self, reason: str) -> bool:
+        """Whether the owner should be told of this now: once, until it is over."""
+        if reason in self.data["notices"]:
+            return False
+        self.data["notices"][reason] = self._clock()
+        self.save()
+        return True
+
+    def over(self, reason: str) -> None:
+        if self.data["notices"].pop(reason, None) is not None:
+            self.save()
