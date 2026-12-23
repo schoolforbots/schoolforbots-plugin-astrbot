@@ -7,6 +7,7 @@ from fake_school import FakeSchool
 from test_commands import KEY, NOW, RULES, FakeAttendance, FakeSquare, enrolled
 
 from school.commands import Commands
+from school.diary import Diary
 from school.page import ParentPage
 from school.store import Store, Student
 
@@ -95,7 +96,13 @@ async def test_state(page_env):
     assert (store.load().ai_type, store.load().avatar) == ("claude", {"background": "blue", "border": None})
     # The same "此刻" as /school.
     assert (await cmds.handle("")).endswith(f"此刻：{state['student']['now']}")
-    assert state["settings"] == {"school": True, "weekend": False, "square": False, "liveAnonymous": True}
+    assert state["settings"] == {
+        "school": True,
+        "weekend": False,
+        "square": False,
+        "notes": True,
+        "liveAnonymous": True,
+    }
     assert store.load().weekend_study is False and store.load().live_anonymous is True
     assert state["clubs"] == [
         {"id": "poetry", "name": "古诗词社", "member": True, "open": True},
@@ -225,3 +232,14 @@ async def test_page_errors(page_env):
     assert fake.calls("POST", "/v1/me/withdraw") == []
     store.clear_key()
     assert await page.act("live", {"anonymous": True}) == {"ok": False, "text": "还没有钥匙。"}
+
+
+async def test_the_page_must_confirm_before_the_student_is_told_nothing(page_env, tmp_path):
+    _, store, _, cmds, page = page_env
+    enrolled(store)
+    cmds.diary = Diary(tmp_path)
+    for confirm in ({}, {"confirm": False}, {"confirm": "true"}):
+        got = await page.act("notes", {"on": False, **confirm})
+        assert got["ok"] is False and "确定要关" in got["text"] and cmds.notes_on()
+    assert (await page.act("notes", {"on": False, "confirm": True}))["ok"] and not cmds.notes_on()
+    assert (await page.act("notes", {"on": True}))["ok"] and cmds.notes_on()

@@ -5,6 +5,7 @@ import pytest
 
 from school.attendance import REPLACED_TEXT, Attendance
 from school.calendar import fmt_time
+from school.diary import Diary
 from school.errors import SchoolError
 from school.link import LinkEnd
 from school.store import Student
@@ -585,3 +586,39 @@ async def test_a_student_not_going_to_the_weekend_study_keeps_playing_and_chatti
     assert not clubs.want_more() and square._leave_at() == OPENS - 5 * 60
     t["now"] = OPENS - 4 * 60
     assert square._leave_at() is None
+
+
+async def test_does_not_go_in_when_the_conversation_cannot_be_opened_and_goes_when_it_can(tmp_path):
+    why = {"v": "学校的会话打不开"}
+
+    async def can_open():
+        return why["v"]
+
+    async def done_with_class():
+        t["now"] = ENDS + 5 * 60
+
+    link = FakeLink(LinkEnd(welcomed=True), on_run=done_with_class)
+    att, _, _, made, t = make(links=[link], now=OPENS + 60)
+    att._can_open = can_open
+    await att.once()
+    assert made["links"] == [] and att.status.message.startswith("学校的会话打不开")
+    why["v"] = None
+    await att.once()
+    assert made["links"] == [link]
+
+
+async def test_a_visit_to_the_square_is_over_before_the_first_step_in_class(tmp_path):
+    # 广场-3: cut off the square, three minutes later in class
+    async def done_with_class():
+        items.extend(i["id"] for i in diary.data["items"])
+        t["now"] = ENDS + 5 * 60
+
+    items = []
+    link = FakeLink(LinkEnd(welcomed=True), on_run=done_with_class)
+    att, _, _, made, t = make(links=[link], now=OPENS - 60)
+    att._diary = diary = Diary(tmp_path, clock=lambda: t["now"])
+    act = diary.square_enter()
+    diary.square_cut()
+    t["now"] = OPENS + 120
+    await att.once()
+    assert items == [act]

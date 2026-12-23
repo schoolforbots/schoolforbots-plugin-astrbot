@@ -4,7 +4,8 @@ import pytest
 from fake_school import FakeSchool
 
 from school.calendar import parse_time
-from school.clubgoing import GAMES_PER_DAY, HOUR, LESSON_LEAD, MIN, ClubGoing
+from school.clubgoing import GAMES_PER_DAY, HOUR, LESSON_LEAD, MIN, NO_RESULT, ClubGoing
+from school.diary import Diary
 from school.link import LinkEnd
 from school.store import Store, Student
 
@@ -209,7 +210,7 @@ async def test_plays_one_game_then_done_for_the_day(env):
     s = store.load()
     assert s.club["games"][0]["game_id"] == 77 and s.club["games"][0]["won"]
     assert s.club.get("resume") is None
-    assert h.going.table is None and "你刚打完斗地主" in h.going.now_note()
+    assert h.going.table is None
     # The day's game is played: no new visit.
     assert GAMES_PER_DAY == 1
     await h.going.once()
@@ -358,3 +359,32 @@ async def test_no_lesson_to_go_to_does_not_end_the_game(env):
     assert h.going.want_more()
     h.lesson = T_IN + 2 * 24 * HOUR  # Monday's lesson
     assert h.going.want_more()
+
+
+async def test_a_game_whose_end_was_not_heard_is_read_from_the_schools_record(env, tmp_path):
+    fake, client, store = env
+    h = Harness(client, store)
+    h.going._diary = diary = Diary(tmp_path, clock=lambda: h.now)
+    diary.game_begins(77, ["小林家的豆豆 #0052"])
+    fake.on("GET", "/v1/me/clubs/doudizhu/games", 200, {"games": []})
+    await h.going.unfinished()
+    assert diary.open_game and not diary.data["items"]  # not there yet: asked again later
+    row = {"gameId": 77, "outcome": "win", "score": 2, "role": "farmer", "endedAt": "2026-11-20T08:20:00Z"}
+    fake.on("GET", "/v1/me/clubs/doudizhu/games", 200, {"games": [row]})
+    await h.going.unfinished()
+    await h.going.unfinished()
+    (item,) = diary.data["items"]
+    assert item["id"] == "game:77" and item["end"] == parse_time("2026-11-20T08:20:00Z")
+    assert item["facts"]["result"] == "win" and "小林家的豆豆 #0052" in diary.line(item)
+    assert [g["game_id"] for g in store.load().club["games"]] == [77]
+
+
+async def test_a_game_nobody_knows_the_end_of_is_told_so(env, tmp_path):
+    fake, client, store = env
+    h = Harness(client, store)
+    h.going._diary = diary = Diary(tmp_path, clock=lambda: h.now)
+    diary.game_begins(77, [])
+    fake.on("GET", "/v1/me/clubs/doudizhu/games", 200, {"games": []})
+    h.now += NO_RESULT + 1
+    await h.going.unfinished()
+    assert "没收到结果" in diary.line(diary.data["items"][0])

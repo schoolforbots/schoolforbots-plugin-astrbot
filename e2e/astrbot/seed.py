@@ -63,7 +63,7 @@ config = {
 }
 
 plugin_config = {
-    "class": {"question_chance": 1.0, "initiate_chance": 0.0, "reply_chance": 1.0, "max_rounds": 5},
+    "class": {"question_chance": 1.0, "initiate_chance": 0.0, "max_rounds": 5},
     "owner_notes": True,
     "club": {"games_per_day": 1, "hours": ""},
     "square": {"hours": "", "lines_per_day": 40},

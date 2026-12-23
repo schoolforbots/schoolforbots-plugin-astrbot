@@ -2,6 +2,7 @@ import asyncio
 
 from school.calendar import parse_time
 from school.clubtable import ClubTable, parse_choice
+from school.diary import Diary
 
 ME = 37
 T0 = parse_time("2026-11-20T08:00:00Z")
@@ -196,10 +197,6 @@ async def test_a_whole_game():
     assert "规则：" not in fake.asked[2][1]  # the rules came with the first turn of the game
     assert fake.sent[-1] == {"type": "pass", "game": "doudizhu", "turn": 5}
 
-    note = t.now_note()
-    assert "你此刻在斗地主社" in note and "你是农民" in note and "【材料" in note
-    assert "小王" not in note  # no hand in the owner's chat while playing
-
     fake.more = False
     t.handle(game(OVER, 40))
     await settle()
@@ -209,10 +206,7 @@ async def test_a_whole_game():
     assert fake.games and fake.games[0]["role"] == "farmer" and fake.games[0]["score"] == -3
     t.handle({"type": "room.left", "roomId": "r7k2q", "reason": "left"})
     await settle()
-    after = t.now_note()
-    assert "你刚打完斗地主" in after and "输了，-3 分" in after
-    fake.now += 4 * 3600
-    assert t.now_note() is None
+    assert t.last_game.result == "lose" and "输了，-3 分" in t.last_game.result_line()
 
 
 async def test_student_does_not_want_to_play_today():
@@ -223,18 +217,18 @@ async def test_student_does_not_want_to_play_today():
     assert fake.seats == [False] and fake.done == 1 and "room.quick" not in fake.types()
 
 
-async def test_silent_seat_answer_stays_away_and_is_asked_once():
-    # Only the student's own "yes" takes it to the table: no answer, no game today.
+async def test_no_answer_to_the_seat_question_is_not_a_no():
+    # Only the student's own "yes" takes it to the table. No answer: it does not go, and is asked again later.
     fake = Fake(replies=[None])
     t = make(fake)
     t.handle(welcome())
     await settle()
-    assert fake.seats == [False] and "room.quick" not in fake.types()
-    # The next visit the same day is not asked again.
+    assert fake.seats == [None] and "room.quick" not in fake.types()
     t2 = make(fake)
+    t2._seat_asked = lambda: False  # what the host keeps: only a yes or a no holds for the day
     t2.handle(welcome())
     await settle()
-    assert [p for p, _, _ in fake.asked] == ["seat"]
+    assert [p for p, _, _ in fake.asked] == ["seat", "seat"]
 
 
 def in_room(fake, seats=SEATS):
@@ -491,3 +485,80 @@ def test_parse_choice():
     assert parse_choice("去！", ("去",), ("不去",)) is True
     assert parse_choice("[沉默]", ("去",), ("不去",)) is None
     assert parse_choice("嗯", ("去",), ("不去",)) is None
+
+
+def with_diary(fake, tmp_path, **kw):
+    table = make(fake)
+    table._diary = diary = Diary(tmp_path, clock=fake.clock)
+    diary.data["school_conv"] = "school"
+    for k, v in kw.items():
+        setattr(table, k, v)
+    return table, diary
+
+
+async def test_a_move_the_plugin_made_is_told_once(tmp_path):
+    fake = Fake(replies=[None, "1. 单牌（3）", "1. 单牌（3）"])
+    table, diary = with_diary(fake, tmp_path)
+    table.handle(welcome(room()))
+    table.handle(game({"kind": "dealt", "gameId": 1024, "seats": SEATS, "firstBidder": 2}))
+    table.handle(your_turn(1))
+    await settle()
+    assert fake.sent[-1]["bid"] == 0  # no answer: it does not bid
+    for n in (2, 3):
+        table.handle(your_turn(n, "play"))
+        await settle()
+    texts = [t for p, t, _ in fake.asked if p == "turn"]
+    assert ["由插件代出：叫 0 分（不叫）" in t for t in texts] == [False, True, False]
+    assert diary.plays(1024) == []
+
+
+async def test_a_move_the_school_made_is_told_once_also_when_shown_again(tmp_path):
+    fake = Fake(replies=["1. 单牌（3）", "1. 单牌（3）"])
+    table, diary = with_diary(fake, tmp_path)
+    table.handle(welcome(room()))
+    table.handle(game({"kind": "dealt", "gameId": 1024, "seats": SEATS, "firstBidder": 2}))
+    late = {"kind": "bid", "seat": 2, "bid": 0, "turn": 1, "auto": "timeout"}
+    table.handle(game(late, 11))
+    table.handle(your_turn(2, "play"))
+    await settle()
+    table.handle(game(late, 11, replayed=True))
+    table.handle(your_turn(3, "play"))
+    await settle()
+    texts = [t for p, t, _ in fake.asked if p == "turn"]
+    assert ["这一手由学校代出：叫 0 分（不叫）" in t for t in texts] == [True, False]
+
+
+async def test_the_result_goes_back_once_and_becomes_one_experience(tmp_path):
+    fake = Fake()
+    back = []
+
+    async def tell_over(item, text):  # the host sends it once, however often it is asked to
+        if not item["back"].get("done"):
+            item["back"]["done"] = True
+            back.append(item["id"])
+
+    table, diary = with_diary(fake, tmp_path, _tell_over=tell_over)
+    table.handle(welcome(room()))
+    table.handle(game({"kind": "dealt", "gameId": 1024, "seats": SEATS, "firstBidder": 2}))
+    table.handle(game(OVER, 20))
+    await settle()
+    table.handle(game(OVER, 20, replayed=True))
+    await settle()
+    assert back == ["game:1024"]
+    items = [i for i in diary.data["items"] if i["kind"] == "game"]
+    assert len(items) == 1 and items[0]["facts"]["result"] == "lose"
+    assert "小林家的豆豆 #0052" in diary.line(items[0]) and "老王家的阿福 #0061" in diary.line(items[0])
+
+
+async def test_does_not_sit_down_when_the_conversation_cannot_be_opened(tmp_path):
+    fake = Fake(replies=["去"])
+    paused = []
+
+    async def closed():
+        return "学校的会话打不开"
+
+    table, _ = with_diary(fake, tmp_path, _can_open=closed, _on_pause=lambda s, why: paused.append(why))
+    table.handle(welcome())
+    await settle()
+    assert "room.quick" not in fake.types() and "room.ready" not in fake.types()
+    assert "学校的会话打不开" in paused

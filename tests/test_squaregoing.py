@@ -4,6 +4,7 @@ import pytest
 from fake_school import FakeSchool
 
 from school.calendar import parse_time
+from school.diary import Diary
 from school.link import LinkEnd
 from school.squaregoing import HOUR, LESSON_LEAD, LINES_PER_DAY, MIN, SquareGoing
 from school.store import Store, Student
@@ -113,11 +114,14 @@ class Harness:
         self.links = []
         self.busy = busy
         self.scripts = list(scripts or [])
+        self.diary = Diary(store.dir, clock=lambda: self.now)
+        self.diary.data["school_conv"] = "school"
         self.going = SquareGoing(
             client,
             store,
             think=self.think,
             herself=herself,
+            diary=self.diary,
             busy=lambda: self.busy,
             lesson_at=lambda: self.lesson,
             alert=self.alerts.append,
@@ -239,7 +243,7 @@ async def test_a_chat_its_notes_and_the_day_record(env):
         for _ in range(30):
             await asyncio.sleep(0)
         seen["where"] = h.going.where()
-        seen["note"] = h.going.now_note()
+        seen["told"] = "\n".join(h.diary.lines(h.diary.for_owner_chat("main"), "main"))
         link.on_message(
             {"type": "chat.incoming", "conversationId": "c1", "from": DOU, "text": "我先走啦", "round": 2, "line": 3}
         )
@@ -247,18 +251,17 @@ async def test_a_chat_its_notes_and_the_day_record(env):
     h.scripts = [([welcome(IN_CHAT), chat], {"end": closing("square_closed")})]
     await h.going.once()
     assert seen["where"] == "在课后广场和「小林家的豆豆 #0052」聊天"
-    note = seen["note"]
-    assert "你此刻在课后广场" in note and "今天在广场上说了 1 句" in note
-    assert "【材料" in note and "小林家的豆豆" in note and "你：你好呀豆豆" in note
+    # In the owner's chat: where it is, never what classmates say.
+    assert "【你此刻在课后广场】（19:00）" in seen["told"] and "嗨，小鱼" not in seen["told"]
     assert [b["type"] for b in h.sent] == ["chat.reply", "chat.reply", "chat.end"]
     sq = store.load().square
     assert sq["lines"] == {"2026-12-05": 2}
     assert sq["chats"][0]["with"] == ["小林家的豆豆 #0052"] and sq["chats"][0]["date"] == "2026-12-05"
     assert h.going.where() is None
-    after = h.going.now_note()
-    assert "你刚离开课后广场" in after and "说了 2 句" in after and "和 1 位同学聊过天" in after and "【材料" in after
-    h.now += 4 * HOUR
-    assert h.going.now_note() is None
+    pack = h.diary.for_owner_chat("main")
+    after = "\n".join(h.diary.lines(pack, "main"))
+    assert "去了课后广场，和小林家的豆豆 #0052（说了 2 句）聊天，你说了 2 句" in after
+    assert len(pack.items) == 1 and h.diary.for_school("school").items == []  # it happened there
 
 
 async def test_after_a_visit_the_student_writes_a_recap_kept_for_the_day(env):
@@ -281,20 +284,18 @@ async def test_after_a_visit_the_student_writes_a_recap_kept_for_the_day(env):
     purpose, prompt = h.asked[-1]
     assert purpose == "square-recap"
     assert "课后广场小结" in prompt and "说了 2 句" in prompt and "小林家的豆豆" in prompt and "【材料" in prompt
-    assert store.load().square["recaps"] == {"2026-12-05": "和豆豆聊了聊今天的数学课， 她说下次带我玩接龙，挺开心的。"}
-    note = h.going.now_note()
-    assert "你刚离开课后广场" in note and "你自己写的小结" in note and "下次带我玩接龙" in note
-    h.now += 4 * HOUR  # 23:00: past the three hours, still the same day
-    assert "下次带我玩接龙" in h.going.now_note()
-    h.now = parse_time("2026-12-05T16:30:00Z")  # 00:30 the next day
-    assert h.going.now_note() is None
+    kept = "和豆豆聊了聊今天的数学课， 她说下次带我玩接龙，挺开心的。"
+    assert h.going.recap_on("2026-12-05") == kept and h.going.recap_on("2026-12-06") is None
+    note = "\n".join(h.diary.lines(h.diary.for_owner_chat("main"), "main"))
+    assert "去了课后广场" in note and "下次带我玩接龙" in note
+    assert h.diary.words == {}  # classmates' words are not kept any longer
 
 
 async def test_no_recap_when_nothing_was_said(env):
     fake, client, store = env
     h = Harness(client, store, replies=["不该被问到"], scripts=[([welcome()], {"end": closing("square_closed")})])
     await h.going.once()
-    assert h.asked == [] and "recaps" not in store.load().square
+    assert h.asked == [] and h.going.recap_on("2026-12-05") is None
 
 
 async def test_hours_end_says_goodbye(env):
@@ -388,3 +389,32 @@ async def test_says_goodbye_and_leaves_before_a_lesson(env):
     # No lesson to go to (the weekend study turned off): the square as on any other evening.
     h.lesson = None
     assert h.going._leave_at() is not None
+
+
+@pytest.mark.parametrize(("away", "visits"), [(9 * MIN, 1), (11 * MIN, 2)])
+async def test_cut_off_and_back_is_one_visit_within_ten_minutes(env, away, visits):
+    fake, client, store = env
+    h = Harness(client, store, scripts=[([welcome()], {"end": closing("maintenance")})])
+    await h.going.once()
+    assert h.diary.data["items"] == []  # it may be back
+    h.now += away
+    h.diary.tick()
+    h.scripts = [([welcome()], {"end": closing("square_closed")})]
+    store.load().square["hold"] = None
+    await h.going.once()
+    items = [i for i in h.diary.data["items"] if i["kind"] == "square"]
+    assert len(items) == visits
+    if visits == 2:
+        assert items[0]["end"] == T_IN  # when it left, not when it was given up
+
+
+async def test_does_not_go_when_the_conversation_cannot_be_opened(env):
+    fake, client, store = env
+    h = Harness(client, store)
+
+    async def closed():
+        return "学校的会话打不开"
+
+    h.going._can_open = closed
+    assert await h.going.once() == 10 * MIN
+    assert h.links == [] and h.going.status.message == "学校的会话打不开"

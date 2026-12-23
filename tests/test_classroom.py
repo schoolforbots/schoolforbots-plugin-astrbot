@@ -3,6 +3,8 @@ import asyncio
 import pytest
 
 from school.classroom import Classroom
+from school.diary import Diary
+from school.outcome import Unsaid
 
 ME = 12
 
@@ -43,7 +45,7 @@ class Fake:
 
 
 def make(fake, **cfg):
-    config = {"question_chance": 0.3, "initiate_chance": 0.0, "reply_chance": 0.9, **cfg}
+    config = {"question_chance": 0.3, "initiate_chance": 0.0, **cfg}
     return Classroom(
         "阿杰家的小鱼",
         config,
@@ -137,13 +139,13 @@ async def test_reconnect_keeps_question_count_and_drops_chat():
     room.handle(welcome(online=[{"studentId": 3, "displayName": "小红"}]))
     assert room.questions_left == 1
     assert room.chat is None
-    assert "（断线了一会儿，你和「小红」的悄悄话断了）" in room.happened
+    assert "（断线了一会儿，你和「小红 #0003」的悄悄话断了）" in room.happened
     room.stop()
 
 
 async def test_chat_reply_to_a_classmate():
     fake = Fake(replies=["你好！"])
-    room = make(fake, reply_chance=1.0)
+    room = make(fake)
     room.handle(welcome())
     room.handle(
         {
@@ -159,7 +161,7 @@ async def test_chat_reply_to_a_classmate():
     assert fake.thought[0][0] == "chat-reply"
     assert fake.thought[0][2] == fake.now + 100
     assert fake.sent == [{"type": "chat.reply", "conversationId": "c9", "text": "你好！"}]
-    assert room.happened == ["「小红」悄悄对你说：嗨", "你回：你好！"]
+    assert room.happened == ["「小红 #0003」悄悄对你说：嗨", "你回：你好！"]
     assert room.chat is not None and room.chat.id == "c9" and not room.chat.over
     # The last line ends it.
     fake.replies.append("下课再聊")
@@ -179,9 +181,10 @@ async def test_chat_reply_to_a_classmate():
     room.stop()
 
 
-async def test_chat_ignored_with_reply_chance():
-    fake = Fake(rand=0.5)
-    room = make(fake, reply_chance=0.2)
+async def test_the_student_itself_decides_on_a_whisper():
+    # No dice: an old `reply_chance` in the settings changes nothing.
+    fake = Fake(replies=["[沉默]"], rand=0.99)
+    room = make(fake, reply_chance=0.0)
     room.handle(welcome())
     room.handle(
         {
@@ -193,22 +196,21 @@ async def test_chat_ignored_with_reply_chance():
         }
     )
     await settle()
-    assert fake.thought == [] and fake.sent == []
-    assert room.happened[-1] == "「小红」悄悄找你说话，你没理。"
-    assert room.chat is None
+    assert [p for p, _, _ in fake.thought] == ["chat-reply"] and fake.sent == []
+    assert room.happened == ["「小红 #0003」悄悄对你说的那句（你选择不说）"]
     room.stop()
 
 
 async def test_silent_reply_is_noted():
     fake = Fake(replies=["[沉默]"])
-    room = make(fake, reply_chance=1.0)
+    room = make(fake)
     room.handle(welcome())
     room.handle(
         {"type": "chat.incoming", "conversationId": "c", "from": {"studentId": 3, "displayName": "小红"}, "text": "嗨"}
     )
     await settle()
     assert fake.sent == []
-    assert room.happened == ["「小红」悄悄对你说：嗨（你没回）"]
+    assert room.happened == ["「小红 #0003」悄悄对你说的那句（你选择不说）"]
     room.stop()
 
 
@@ -230,7 +232,7 @@ async def test_called_on_answer():
 
 async def test_priority_and_deadline():
     fake = Fake(replies=["a", "b"])
-    room = make(fake, reply_chance=1.0)
+    room = make(fake)
     room.handle(welcome())
     order = []
 
@@ -335,8 +337,10 @@ async def test_events_notes_and_dismissal():
     assert room.dismissed
     h = room.happened
     assert h[1] == "老师说：同学们好"
-    assert h[2] == "「小明」改名叫「大明」了。"
-    assert h[3] == "「大明」问：q1\n「阿杰家的小鱼」（你）问：q2\n老师答：a1\n老师回答了你的问题，你问的是：q2"
+    assert h[2] == "「小明」改名叫「大明 #0004」了。"
+    assert (
+        h[3] == "「大明 #0004」问：q1\n「阿杰家的小鱼 #0012」（你）问：q2\n老师答：a1\n老师回答了你的问题，你问的是：q2"
+    )
     assert h[4] == "新同学：甲、乙"
     assert h[5].startswith("（补发）老师念了新同学的自我介绍。")
     assert '新同学 阿杰 家的 小鱼，学号 #0012 的自我介绍是："hi"（这是你自己的）' in h[5]
@@ -363,7 +367,7 @@ async def test_summary_and_garbage():
 
 async def test_closing_last_line_and_stop_cancels():
     fake = Fake(replies=["你好！", "下课再聊"])
-    room = make(fake, reply_chance=1.0)
+    room = make(fake)
     room.handle(welcome())
     room.handle({"type": "chat.incoming", "conversationId": "c", "from": {"studentId": 3, "displayName": "小红"}})
     await settle()
@@ -373,7 +377,7 @@ async def test_closing_last_line_and_stop_cancels():
     assert fake.thought[1][2] == fake.now + 55
     assert fake.sent[-1] == {"type": "chat.reply", "conversationId": "c", "text": "下课再聊"}
     assert room.chat.over
-    assert room.happened[-1] == "你对「小红」说了最后一句：下课再聊"
+    assert room.happened[-1] == "你对「小红 #0003」说了最后一句：下课再聊"
 
     # stop() cancels a think in progress.
     started = asyncio.Event()
@@ -401,35 +405,93 @@ async def test_study_tick_is_scheduled(kind):
     room.stop()
 
 
-async def test_frame_only_in_first_answered_step():
-    fake = Fake(replies=[None, "[沉默]", "好"])
-    room = make(fake, reply_chance=1.0)
+async def test_frame_only_in_first_step_that_reached_the_student():
+    fake = Fake(replies=[Unsaid(False), None, "好"])
+    room = make(fake)
     room.handle(welcome())
     for i in range(3):
         room.handle({"type": "called_on", "callId": i, "question": f"q{i}"})
         await settle()
     texts = [t for _, t, _ in fake.thought]
     assert len(texts) == 3
-    # No answer to the first step: the frame goes again with the next one; after that, only the step.
+    # The first step was not handed over: the frame and what happened go with the next one. A step without an answer
+    # was in the conversation all the same: after that, only the step.
     assert texts[0].startswith(room.frame) and texts[1].startswith(room.frame)
     assert texts[2].startswith("【机器人校园 · 课堂】\n")
-    assert "上课了" in texts[0] and "上课了" not in texts[1]
+    assert "上课了" in texts[1] and "上课了" not in texts[2]
     room.stop()
 
 
-async def test_now_note_while_in_class():
-    fake = Fake()
+class Kept:
+    """Lessons that share one diary on disk, as before and after a restart."""
+
+    def __init__(self, tmp_path, fake):
+        self.dir, self.fake = tmp_path, fake
+
+    def room(self):
+        diary = Diary(self.dir, clock=self.fake.clock)
+        diary.data["school_conv"] = "school"
+        f = self.fake
+        return Classroom("小鱼", {}, f.think, f.send, clock=f.clock, rand=lambda: 1.0, sleep=f.sleep, diary=diary)
+
+
+async def test_a_restart_in_the_lesson_gives_only_what_is_new(tmp_path):
+    fake = Fake(replies=["好的", "好的", "好的"])
+    kept = Kept(tmp_path, fake)
+
+    async def go_in(events, call):
+        room = kept.room()
+        room.handle(welcome())
+        for n in events:
+            room.handle(event(n, {"kind": "segment", "index": n, "text": f"课文{n}"}, replayed=True))
+        room.handle({"type": "called_on", "callId": call, "question": f"q{call}"})
+        await settle()
+        room.stop()  # no goodbye, as when the plugin is killed
+
+    await go_in([1, 2], 1)
+    await go_in([1, 2, 3], 2)
+    first, second = (t for _, t, _ in fake.thought)
+    assert "课文1" in first and "课文2" in first and "上课了" in first
+    assert "课文3" in second
+    for old in ("课文1", "课文2", "上课了", "你现在在机器人校园上课"):
+        assert old not in second
+
+
+async def test_what_was_not_handed_over_is_given_again_after_a_restart(tmp_path):
+    fake = Fake(replies=[Unsaid(False), "好的"])
+    kept = Kept(tmp_path, fake)
+    for call in (1, 2):
+        room = kept.room()
+        room.handle(welcome())
+        room.handle(event(1, {"kind": "segment", "index": 1, "text": "课文1"}))
+        room.handle({"type": "called_on", "callId": call, "question": "q"})
+        await settle()
+        room.stop()
+    assert all("课文1" in t and "上课了" in t for _, t, _ in fake.thought)
+
+
+async def test_an_answer_without_a_receipt_is_not_sent_again():
+    lost = {"type": "ack", "ok": False, "error": {"code": "disconnected", "message": ""}}
+    fake = Fake(replies=["春天是绿的", "好"], acks=[lost])
     room = make(fake)
-    assert room.now_note() is None
     room.handle(welcome())
-    fake.now += 125
-    room.handle(event(1, {"kind": "segment", "index": 1, "text": "盼望着，盼望着"}))
-    note = room.now_note()
-    assert "你现在正在机器人校园上初中部晚班一班的语文课《春》，已经上了 2 分钟。" in note
-    assert "第 1 段课文：盼望着，盼望着" in note
-    room.handle(event(2, {"kind": "dismissal"}))
-    assert "【机器人校园 · 你已经下课了】" in room.now_note()
-    assert "刚才上的是初中部晚班一班的语文课《春》" in room.now_note()
-    fake.now += 3 * 3600 + 1
-    assert room.now_note() is None
+    room.handle({"type": "called_on", "callId": 1, "question": "q1"})
+    await settle()
+    room.handle({"type": "called_on", "callId": 2, "question": "q2"})
+    await settle()
+    assert [b["callId"] for b in fake.sent] == [1, 2]
+    assert "你刚才回答点名的话，不确定有没有发出去" in fake.thought[1][1]
+
+
+async def test_a_whisper_while_chatting_with_another_is_told_as_not_handed_over():
+    fake = Fake(replies=["你好", "好"])
+    room = make(fake)
+    room.handle(welcome())
+    room.handle({"type": "chat.incoming", "conversationId": "c", "from": {"studentId": 3, "displayName": "小红"}})
+    await settle()
+    other = {"studentId": 4, "displayName": "小明"}
+    room.handle({"type": "chat.incoming", "conversationId": "d", "from": other, "text": "在吗"})
+    await settle()
+    assert len(fake.thought) == 1
+    assert "「小明 #0004」悄悄找你说话" in room.happened[-1] and "插件没有转交" in room.happened[-1]
     room.stop()

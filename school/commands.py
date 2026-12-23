@@ -14,7 +14,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
 from urllib.parse import quote
 
-from .broadcasts import expired, fetch_broadcasts, mark_told, render_broadcast, untold
+from .broadcasts import expired, fetch_broadcasts, render_broadcast, untold
 from .clock import now as clock_now
 from .doudizhu import render_record
 from .errors import SchoolError
@@ -57,7 +57,7 @@ _PHASE_TEXT = {
     "waiting-assignment": "在等分班",
     "replaced": "上课的连接被别处登录顶下来了",
     "offline": "连不上学校，插件在重试",
-    "not-herself": "带不上学生本人的人格和记忆，先不去学校",
+    "not-herself": "学生的学校会话打不开，先不去学校；能打开就自动恢复，原因见上面",
 }
 
 LIVE_UNSUPPORTED = "学校还不支持校园实况的匿名设置。"
@@ -66,6 +66,10 @@ LIVE_WORDS = {
     **dict.fromkeys(("公开", "public", "off", "关", "不匿名"), False),
 }
 RECORDS_DAYS = 30
+NOTES_OFF = (
+    "关掉以后，你私聊时插件不再告诉学生它在学校做过什么、此刻在哪里：你问起学校的事，它可能说不知道，"
+    "或者以为自己没去过。上课、打牌、去广场照常，学校的重要广播也照常转告；以后重新打开，7 天内没说过的会补说一次。"
+)
 
 
 class AttendanceStatus(Protocol):
@@ -228,7 +232,7 @@ def _square_days(s: Student) -> list[str]:
     return sorted(days, reverse=True)
 
 
-def _square_day(s: Student, day: str, label: str, per_day: int = LINES_PER_DAY) -> str | None:
+def _square_day(s: Student, day: str, label: str, per_day: int = LINES_PER_DAY, recap: str | None = None) -> str | None:
     """One day on the square for the owner: lines said, whom it talked with, its own recap. None when nothing
     happened."""
     n = _square_lines(s, day)
@@ -241,9 +245,7 @@ def _square_day(s: Student, day: str, label: str, per_day: int = LINES_PER_DAY) 
     if not n and not names:
         return None
     who = f"，和{'、'.join(f'「{x}」' for x in names)}聊过天" if names else "，没和谁聊上天"
-    recaps = (s.square or {}).get("recaps")
-    recap = recaps.get(day) if isinstance(recaps, dict) else None
-    mine = f"它自己写的小结：{recap}" if isinstance(recap, str) and recap else ""
+    mine = f"它自己写的小结：{recap}" if recap else ""
     return f"{label}在课后广场说了 {n} 句（一天最多 {per_day} 句）{who}。{mine}"
 
 
@@ -256,6 +258,8 @@ class Commands:
         *,
         clubs: ClubsLike | None = None,
         square: SquareLike | None = None,
+        diary: Any = None,
+        checks: Any = None,
         cmd: str = "/school",
         now: Callable[[], float] = clock_now,
     ) -> None:
@@ -264,6 +268,8 @@ class Commands:
         self.attendance = attendance
         self.clubs = clubs
         self.square = square
+        self.diary = diary
+        self.checks = checks
         self.cmd = cmd
         self.now = now
         self.timetable_cache = TimetableCache(now)
@@ -295,6 +301,7 @@ class Commands:
                 f"{c} club [入社|退社 社团]     看有哪些社团、入没入社；入社或退社（学生自己不能入社）",
                 f"{c} square [on|off]          看课后广场；让学生课余去广场和同学聊天 / 不去（默认不去）",
                 f"{c} weekend [on|off]         看周末自习去不去；让学生周六周日去上自习 / 不去（默认去）",
+                f"{c} notes [on|off]          私聊时告不告诉学生它在学校的经历和此刻在哪（默认告诉）",
                 f"{c} on | off                让学生去上学 / 先不去",
                 f"{c} key-reset               钥匙丢了：换一把（验证码发到报名邮箱）",
                 f"{c} withdraw 确认            退学（让出座位）",
@@ -403,6 +410,11 @@ class Commands:
             lines.append(f"校园实况：{live}（{c} live 看或改）")
         if s.student_id is not None:
             lines.append(f"周末自习：{'去' if s.weekend_study else '不去'}（{c} weekend on|off 改）")
+        if self.diary is not None and not self.notes_on():
+            lines.append(f"告诉学生它在学校的经历：已关闭（{c} notes on 打开）")
+        found = self.checks.lines() if self.checks is not None else []
+        if found:
+            lines.append(f"最近一次核对（插件可能看错，不影响上学）：{'；'.join(found)}（{c} check 细看）")
         if s.student_id is not None:
             lines.append(f"此刻：{self.now_text()}")
         return "\n".join(lines)
@@ -450,6 +462,12 @@ class Commands:
             return str(self.clubs.schedule_text())  # type: ignore[union-attr]
         except Exception:
             return "每天学校时间 15:00-18:00 之间（社团开着、没在上课）它会去打 1 局"
+
+    def _recap(self, day: str) -> str | None:
+        try:
+            return self.square.recap_on(day)  # type: ignore[union-attr]
+        except Exception:
+            return None
 
     def _square_schedule(self) -> str:
         try:
@@ -587,6 +605,11 @@ class Commands:
                 return await self._weekend("weekend", ["on" if flag("on") else "off"], "")
             if action == "square":
                 return await self._square("square", ["on" if flag("on") else "off"], "")
+            if action == "notes":
+                on = flag("on")
+                if not on and b.get("confirm") is not True:
+                    raise _Reply(f"{NOTES_OFF}\n确定要关，再点一次。")
+                return self._set_notes(on)
             if action == "live":
                 return await self._live("live", ["匿名" if flag("anonymous") else "公开"], "")
             if action == "club":
@@ -634,6 +657,7 @@ class Commands:
             "square": self._square,
             "weekend": self._weekend,
             "live": self._live,
+            "notes": self._notes,
             "rename": self._rename,
             "records": self._records,
         }.get(verb)
@@ -1050,9 +1074,6 @@ class Commands:
         items = [b for b in s.broadcasts["items"] if not expired(b, now)][:n]
         if not items:
             return "最近 30 天没有给它的校园广播。"
-        # The owner has read them: the AI need not pass them on.
-        mark_told(s, [b.get("id") for b in items])
-        self._save(s)
         return "\n\n".join([f"校园广播（「{s.name}」，新的在前）：", *(render_broadcast(b) for b in items)])
 
     async def _timetable(self, verb: str, args: list[str], tail: str) -> str:
@@ -1203,7 +1224,10 @@ class Commands:
             parts.append("\n".join(["最近的斗地主：", *(render_record(g) for g in games[:5])]))
         if square:
             today = self._square_today()
-            rows = [_square_day(s, d, "今天" if d == today else f"{d} ", self._square_per_day()) for d in square[:3]]
+            rows = [
+                _square_day(s, d, "今天" if d == today else f"{d} ", self._square_per_day(), self._recap(d))
+                for d in square[:3]
+            ]
             parts.append("\n".join(["最近的课后广场：", *(f"· {r}" for r in rows if r)]))
         notices = [f"· {fmt_local(n.get('at'))} {n.get('text', '')}" for n in s.notices[:5]]
         if notices:
@@ -1249,6 +1273,36 @@ class Commands:
         if message:
             return message
         return f"好的，「{s.name}」周末{'会' if s.weekend_study else '不'}去上自习。"
+
+    # What the student is told of its time at school in the owner's private chats: on unless the owner turned it off
+    # and said so twice.
+
+    def notes_on(self) -> bool:
+        return self.diary is None or self.diary.data["notes"] is not False
+
+    def _set_notes(self, on: bool) -> str:
+        if self.diary is None:
+            raise _Reply("插件还没准备好，过一会儿再试。")
+        before, self.diary.data["notes"] = self.diary.data["notes"], on
+        if not self.diary.save():
+            self.diary.data["notes"] = before
+            raise _Reply("没存下来，还和原来一样。看看磁盘是不是满了。")
+        if on:
+            return "好的，私聊时会告诉学生它在学校的经历；7 天内没说过的，下次私聊补说一次。"
+        return f"好的，私聊时不再告诉学生它在学校的经历了。{self.cmd} notes on 随时打开。"
+
+    async def _notes(self, verb: str, args: list[str], tail: str) -> str:
+        c = self.cmd
+        arg = args[0].lower() if args else ""
+        on = {"on": True, "开": True, "打开": True, "off": False, "关": False, "关闭": False}.get(arg)
+        if not args:
+            state = "打开" if self.notes_on() else "已关闭"
+            return f"告诉学生它在学校的经历：{state}。\n打开：{c} notes on；关闭：{c} notes off"
+        if on is None:
+            return f"格式：{c} notes on 或 {c} notes off（不带参数是看现在开没开）"
+        if not on and self.notes_on() and (len(args) < 2 or args[1] != "确认"):
+            return f"{NOTES_OFF}\n确定要关，发：{c} notes off 确认"
+        return self._set_notes(on)
 
     async def _live(self, verb: str, args: list[str], tail: str) -> str:
         """The school's live campus shows who is connected, where, doing what: with name and student number by
