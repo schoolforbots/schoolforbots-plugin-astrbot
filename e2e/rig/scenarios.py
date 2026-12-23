@@ -38,6 +38,37 @@ async def no_parent_words(rig: Rig) -> None:
             need(not hit, f"{s} 的请求里有只给家长看的字样 {hit}")
 
 
+@scenario("newcomer", "装好时还没有学生，报名、去广场、告知、重启：同一次广场活动只告知一次，只记一条")
+async def newcomer(rig: Rig) -> None:
+    a = rig.a
+    await a.fresh()
+    need("还没报名" in await a.say("/school today"), "没有从零开始")
+    await a.say("/school enroll rig-a@example.test 甲 小甲 初中部 晚班")
+    need("验证码" in await a.say("/school agree test-1"), "学校没有发验证码")
+    need("报名成功" in await a.say("/school code 123456"), "没有报上名")
+    await rig.square(a)
+    await rig.school("invite", student="a", **{"from": 201})
+    await until("接受了邀请", lambda: rig.sent("a", "square", "chat.accept"))
+    await rig.school("say", student="a", text="新来的你好呀")
+    await until("回了一句", lambda: rig.sent("a", "square", "chat.reply"))
+    await rig.school("end_chat", student="a")
+    await a.say("/school square off")
+    await rig.online(a, "square", there=False)
+    await in_school(rig, "a", "课后广场小结")
+    await asyncio.sleep(2)
+    got = [await rig.told(a, "今天怎么样")]
+    for how in (a.crash, a.reload):
+        await Clock.move(61)
+        await how()
+        got += [await rig.told(a, f"重启以后第 {i} 句") for i in range(2)]
+    need(["去了课后广场" in t for t in got] == [True, False, False, False, False], "同一次广场活动应当只告知 1 次")
+    need(_visits(a) == 1, f"去了 1 次广场，记了 {_visits(a)} 次")
+    await a.say(f"查学校：GET /diary?date={Clock.today()}")
+    tool = [m["text"] for m in (await rig.requests("a", "owner-tool-result"))[-1]["messages"] if m["role"] == "tool"]
+    need(tool[-1].count("去了课后广场") == 1, "查到的广场活动不是 1 次")
+    await a.say("/school square on")
+
+
 @scenario("lesson", "一节课：发言出自本人的会话，学校收到")
 async def lesson(rig: Rig) -> None:
     await rig.lesson(rig.a, rig.b, title="春")
@@ -296,6 +327,7 @@ async def square(rig: Rig) -> None:
     await Clock.move(61)
     before = _visits(a)
     await rig.square(a)
+    await rig.told(a, "先聊一句，前面的都讲完")
     await rig.school("invite", student="a", **{"from": 42})
     await until("接受了邀请", lambda: rig.sent("a", "square", "chat.accept"))
     await rig.school("say", student="a", text="我家门口的那棵老槐树昨天夜里开花了")
