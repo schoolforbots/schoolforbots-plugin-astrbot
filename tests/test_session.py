@@ -1,0 +1,255 @@
+"""Handing the student a step and what became of it: `school/session.py`."""
+
+import asyncio
+
+import pytest
+
+from school import session as ss
+from school.diary import Diary
+from school.outcome import Line, Unsaid
+from school.session import CannotOpen, SchoolSession
+
+
+class Host:
+    """A host that does with each turn what `plan` says: ok, error, empty, queue (never begins), refuse, slow (begins
+    and does not end), closed."""
+
+    def __init__(self):
+        self.plan = []
+        self.turns = []
+        self.history = set()
+        self.results = {}
+        self.stopped = []
+        self.why = None
+        self.obeys = True  # a turn asked to stop does stop
+        self.session = None
+
+    def closed(self):
+        return self.why
+
+    async def ready(self):
+        if self.why:
+            raise CannotOpen(self.why)
+
+    async def conversation(self):
+        return "school"
+
+    async def put(self, t):
+        if t.probe:
+            do = "refuse" if self.plan[:1] == ["refuse"] else "probe"
+            if do == "refuse":
+                self.plan.pop(0)
+        else:
+            do = self.plan.pop(0) if self.plan else "ok"
+        t.handle = do
+        self.turns.append(t)
+        if do in ("queue", "refuse"):
+            return
+        self.begin(t)
+        if do == "ok":
+            self.session.done(t.id, "completed", "好的")
+        elif do == "probe":
+            t.done.set_result(("probe", ""))
+        elif do in ("error", "empty"):
+            self.session.done(t.id, "error", "")
+
+    def begin(self, t):
+        if not self.session.first(t.id):
+            return False
+        if not t.probe:
+            self.history.add(t.id)
+        return True
+
+    def refused(self, t):
+        return t.handle == "refuse"
+
+    def stop(self, t):
+        self.stopped.append(t.id)
+        if self.obeys:
+            self.session.done(t.id, "cancelled", "")
+
+    async def handed(self, conv, turn_id):
+        return turn_id in self.history
+
+    async def result(self, conv, turn_id):
+        return self.results.get(turn_id)
+
+
+@pytest.fixture
+def host(tmp_path, monkeypatch):
+    monkeypatch.setattr(ss, "POLL_S", 0.01)
+    monkeypatch.setattr(ss, "STOP_WAIT_S", 0.02)
+    h = Host()
+    diary = Diary(tmp_path)
+    diary.data["school_conv"] = "school"
+    h.alerts = []
+    h.skip = 0.0
+    from school.clock import now
+
+    h.session = SchoolSession(h, diary, alert=h.alerts.append, clock=lambda: now() + h.skip)
+    h.diary = diary
+    return h
+
+
+def ask(h, text="在吗", seconds=2.05):
+    return h.session.think("课上", "answer", text, h.session._clock() + seconds)
+
+
+async def test_an_answer_comes_back(host):
+    assert await ask(host) == "好的"
+    assert await ask(host, seconds=1) is not None and len(host.turns) == 1  # too late to ask: not handed over
+
+
+async def test_no_answer_and_not_handed_over_are_told_apart(host, monkeypatch):
+    monkeypatch.setattr(ss, "MIN_LEFT", 0.0)
+    # 转交-2: it stands in the conversation, the model failed or was too slow
+    for how in ("error", "empty", "slow"):
+        host.plan = [how]
+        r = await ask(host, seconds=0.05)
+        assert not r and r.handed and str(r) == "没有回答", how
+    assert host.stopped == [host.turns[-1].id]  # a turn too slow is stopped at the host too
+    # 转交-1: still queued when the time was up
+    host.plan = ["queue"]
+    r = await ask(host, seconds=0.05)
+    assert not r.handed and str(r) == "插件没有转交"
+    # When its turn comes after all it is not asked any more.
+    assert host.begin(host.turns[-1]) is False
+
+
+async def test_a_late_answer_is_not_used_and_the_student_is_told(host, monkeypatch):
+    """The queued turn could not be stopped and was answered: the conversation has both, so it is told that the line
+    was not sent, and what was written about it no longer says the plugin did not hand it over."""
+    monkeypatch.setattr(ss, "MIN_LEFT", 0.0)
+    host.plan = ["queue"]
+    r = await ask(host, seconds=0.03)
+    line = Line(r, lambda why: f"豆豆悄悄对你说了一句（{why}）")
+    host.session.turns[host.turns[-1].id].reached = True
+    host.history.add(host.turns[-1].id)
+    host.session.done(host.turns[-1].id, "completed", "你好呀豆豆")
+    assert str(line) == "豆豆悄悄对你说了一句（你答得太晚，没有发出去）"
+    await ask(host)
+    assert "更正" not in host.turns[-1].text
+
+    # Already told that it was not handed over: corrected with the next step.
+    host.plan = ["queue"]
+    line = Line(await ask(host, seconds=0.03), lambda why: why)
+    late = host.turns[-1]
+    assert str(line) == "插件没有转交"
+    host.session.done(late.id, "completed", "你好呀豆豆")
+    await ask(host)
+    assert "上一步你答得太晚，没有发出去" in host.turns[-1].text
+    await ask(host)
+    assert "更正" not in host.turns[-1].text
+
+
+async def test_a_running_turn_that_does_not_stop_is_told_as_late(host, monkeypatch):
+    monkeypatch.setattr(ss, "MIN_LEFT", 0.0)
+    host.obeys = False
+    host.plan = ["slow"]
+    r = await ask(host, seconds=0.03)
+    assert str(r) == "没有回答"
+    host.session.done(host.turns[-1].id, "completed", "你好")
+    await ask(host)
+    assert "没有发出去" in host.turns[-1].text
+
+
+async def test_thrown_out_twice_means_it_cannot_be_opened(host):
+    host.plan = ["refuse", "refuse"]
+    r = await ask(host)
+    assert str(r) == "插件没有转交" and host.alerts == []
+    await ask(host)
+    assert len(host.alerts) == 1 and "打不开" in host.alerts[0]
+    n = len(host.turns)
+    assert not await ask(host) and len(host.turns) == n  # not tried for 10 minutes
+    host.skip += 601
+    assert await ask(host) == "好的"
+    assert await host.session.can_open() is None and "session" not in host.diary.data["notices"]
+
+
+async def test_opening_is_really_tried(host):
+    assert await host.session.can_open() is None
+    assert [t.probe for t in host.turns] == [True] and host.history == set()
+    assert await host.session.can_open() is None and len(host.turns) == 1  # just opened
+    host.skip += 120
+    host.plan = ["refuse", "refuse"]
+    assert "打不开" in await host.session.can_open()
+    assert "打不开" in await host.session.can_open() and len(host.alerts) == 1
+    host.skip += 601
+    assert await host.session.can_open() is None
+
+
+async def test_a_closed_conversation_is_the_owners_business_once(host):
+    host.why = "还不知道你的私聊会话"
+    assert await host.session.can_open() == host.why
+    assert not (await ask(host)).handed and host.turns == [] and host.alerts == [host.why]
+
+
+async def test_queueing_is_not_being_unable_to_open(host, monkeypatch):
+    monkeypatch.setattr(ss, "MIN_LEFT", 0.0)
+    for _ in range(3):
+        host.plan = ["queue"]
+        await ask(host, seconds=0.02)
+        host.begin(host.turns[-1])
+        host.skip += 130
+    assert host.alerts == []
+    # Never begun at all, twice: that is.
+    for _ in range(2):
+        host.plan = ["queue"]
+        await ask(host, seconds=0.02)
+        host.skip += 130
+    await ask(host)
+    assert len(host.alerts) == 1
+
+
+async def test_the_owner_hears_of_a_failing_model_once(host):
+    host.plan = ["error"] * 5
+    for _ in range(5):
+        await ask(host)
+    assert len(host.alerts) == 1 and "模型" in host.alerts[0]
+
+
+async def test_a_result_goes_back_once(host):
+    it = host.diary.game_over(1, end=host.session._clock(), facts={"result": "win", "line": "赢了", "mates": []})
+    host.plan = ["error"]
+    assert await host.session.send_back(it, "打完了", 5, kind="在斗地主社") is None
+    assert host.diary.due_back() == [] and host.diary.status("school", it["id"]) is None
+    assert await host.session.send_back(it, "打完了", 5, kind="在斗地主社") == "好的"
+    assert await host.session.send_back(it, "打完了", 5, kind="在斗地主社") is None
+    assert host.diary.status("school", it["id"]) == "skip" and len(host.turns) == 2
+
+
+async def test_a_claim_without_word_is_looked_up(host):
+    """The plugin was killed while a turn with experiences was under way."""
+    d = host.diary
+    d.add("lesson:1", "lesson", start=1, end=host.session._clock(), conv="x", facts={"what": "语文课《春》"})
+    for turn, result, told in (("t1", None, None), ("t2", True, "told")):
+        d.claim("home", turn, ["lesson:1"])
+        host.results[turn] = result
+        await host.session.settle("home")
+        assert d.status("home", "lesson:1") == told
+
+
+async def test_a_broadcast_without_word_is_free_after_ten_minutes(host):
+    host.diary.claim("home", "t1", [], [5])
+    host.diary.data["casts"]["5"]["at"] = host.session._clock()
+    await host.session.settle_casts()
+    assert not host.diary.cast_free(5)
+    host.skip += 601
+    await host.session.settle_casts()
+    assert host.diary.cast_free(5)
+
+
+async def test_what_happened_elsewhere_goes_along_once(host):
+    host.diary.add("lesson:1", "lesson", start=1, end=host.session._clock(), conv="old", facts={"what": "语文课《春》"})
+    got = []
+    put = host.put
+
+    async def with_pack(t):
+        got.append(await host.session.pack_for(t.id))
+        await put(t)
+
+    host.put = with_pack
+    await ask(host)
+    await ask(host)
+    assert "《春》" in got[0][1][0] and got[1][1] == []
+    assert isinstance(Unsaid(True), Unsaid) and asyncio.iscoroutinefunction(host.put)
