@@ -401,6 +401,9 @@ async def checks(rig: Rig) -> None:
     a.switch(persona="on", memory="off")
     await activity("只缺记忆")
     need("人格" not in (await alerted(2))[1].split("。")[0], "只缺记忆，却写了人格")
+    a.switch(persona="off", memory="on")
+    await activity("只缺人格")
+    need("记忆" not in (await alerted(3))[2].split("。")[0], "只缺人格，却写了记忆")
     a.switch(persona="unknown", memory="unknown")
     await activity("认不出来")
     await a.say("学校那边怎么样")
@@ -507,7 +510,7 @@ async def many(rig: Rig) -> None:
     await rig.home()
     await a.say("/school square off")
     await rig.told(a, "先聊一句，前面的都讲完")
-    for outcomes in (("win", "win", "lose", "void"), ("lose", "lose", "lose", "win")):
+    for outcomes in (("win", "win", "lose", "void", "win", "lose"), ("lose", "lose", "lose", "win", "win", "win")):
         for o in outcomes:
             await rig.games(a, {"outcome": o, "turns": 1})
             await Clock.move(200)
@@ -525,7 +528,7 @@ async def many(rig: Rig) -> None:
     need(not any(f"《{t}》" in second for t in titles), "又讲了一遍")
     import export
 
-    games = (await rig.school("state"))["games"]["a"][:8]
+    games = (await rig.school("state"))["games"]["a"][:12]
     seen = [x for x in export.experiences(first, {"games": {"a": games}, "lessons": []}, "a") if "game:" in x["id"]]
     got = sorted(x["matched"] or 0 for x in seen)
     need(got == sorted(g["gameId"] for g in games), f"牌局和学校的战绩对不上：{got}")

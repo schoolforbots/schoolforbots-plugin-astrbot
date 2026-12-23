@@ -347,6 +347,7 @@ class Rig:
 
     async def square(self, x: Instance) -> None:
         """The student goes to the square (and the plugin forgets that the school had closed it)."""
+        await x.go()  # days may have gone by since it read the timetable
 
         async def there():
             await x.say("/school square on")  # it looks again at once: it may still have been leaving the last thing

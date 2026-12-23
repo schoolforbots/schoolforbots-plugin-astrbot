@@ -506,7 +506,12 @@ async def everything(rig: Rig) -> None:
 
 
 def _names(line: str, where: str) -> None:
-    """In one place each classmate has the right number where it is named first, and no number twice."""
+    """In one sentence each classmate has the right number where it is named first, and no number twice."""
+    for part in re.split(r"(?<=[。！？!?])", line):
+        _names_in(part, where)
+
+
+def _names_in(line: str, where: str) -> None:
     met = set()
     for name, number in NAME.findall(line):
         digits = number.strip(" #")
