@@ -31,12 +31,12 @@ from __future__ import annotations
 import asyncio
 import random as _random
 import re
-import time as _time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 from .calendar import parse_time
+from .clock import now
 from .log import log as _log
 from .prompts import SILENT, clean_name, clean_reply, fence
 
@@ -276,7 +276,7 @@ class SquareChat:
         said: Callable[[], Any],
         on_leave: Callable[[], Any],
         on_chat: Callable[[dict], Any] | None = None,
-        clock: Callable[[], float] = _time.time,
+        clock: Callable[[], float] = now,
         rand: Callable[[], float] = _random.random,
         sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
         log: Callable[[str], Any] | None = None,

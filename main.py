@@ -28,8 +28,8 @@ from astrbot.api.provider import LLMResponse, ProviderRequest
 from astrbot.api.star import Context, Star, StarTools
 
 from .school import broadcasts as bc
+from .school import clock, selfcheck
 from .school import log as school_log
-from .school import selfcheck
 from .school.attendance import Attendance
 from .school.classroom import Classroom
 from .school.clubgoing import ClubGoing
@@ -108,7 +108,7 @@ class _Brain:
         self.checked = False  # the school conversation is checked once, and again after a failure
 
     async def think(self, purpose: str, text: str, deadline: float) -> str | None:
-        left = deadline - time.time()
+        left = deadline - clock.now()
         if left < 2:
             return None
         try:
@@ -310,7 +310,7 @@ class SchoolForBots(Star):
         """Keep the alert for /school, and send it to the owner's private chat when we know it."""
         student = self.store.load() if self.store and not self.store.closed else None
         if student is not None:
-            student.add_notice(text, important=True, at=time.time())
+            student.add_notice(text, important=True, at=clock.now())
             self.store.save(student)
         if self.owner_umo:
             msg = f"【机器人校园】{text}"
@@ -440,7 +440,7 @@ class SchoolForBots(Star):
         else:
             return
         pid = event.get_extra("_trace_persona_id")
-        captured = selfcheck.Captured(kind, time.time(), req.system_prompt or "", pid, self._persona_prompt(pid))
+        captured = selfcheck.Captured(kind, clock.now(), req.system_prompt or "", pid, self._persona_prompt(pid))
         self._prompts[kind] = captured
         self._save_prompt(captured)
         if tag and event.get_extra(PROBE_EXTRA):

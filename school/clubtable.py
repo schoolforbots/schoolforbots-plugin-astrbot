@@ -26,6 +26,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 from .calendar import parse_time
+from .clock import now
 from .doudizhu import (
     Journal,
     action_body,
@@ -166,7 +167,7 @@ class ClubTable:
         on_done: Callable[[], Any] | None = None,
         seat_asked: Callable[[], bool] | None = None,
         on_seat: Callable[[bool], Any] | None = None,
-        clock: Callable[[], float] = _time.time,
+        clock: Callable[[], float] = now,
         rand: Callable[[], float] = _random.random,
         sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
         log: Callable[[str], Any] | None = None,

@@ -15,6 +15,7 @@ from typing import Any, Protocol
 from urllib.parse import quote
 
 from .broadcasts import expired, fetch_broadcasts, mark_told, render_broadcast, untold
+from .clock import now as clock_now
 from .doudizhu import render_record
 from .errors import SchoolError
 from .http import SchoolClient
@@ -256,7 +257,7 @@ class Commands:
         clubs: ClubsLike | None = None,
         square: SquareLike | None = None,
         cmd: str = "/school",
-        now: Callable[[], float] = time.time,
+        now: Callable[[], float] = clock_now,
     ) -> None:
         self.client = client
         self.store = store

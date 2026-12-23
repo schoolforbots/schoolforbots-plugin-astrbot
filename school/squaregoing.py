@@ -32,6 +32,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from .calendar import backoff_ms, fmt_time, parse_time, school_midnight, school_tz
+from .clock import now
 from .errors import SchoolError
 from .link import LinkEnd, SquareLink
 from .log import log as _log
@@ -83,7 +84,7 @@ class SquareGoing:
         hours: Callable[[], Hours] | None = None,
         lines_per_day: Callable[[], int] | None = None,
         make_link: Callable[..., Any] | None = None,
-        clock: Callable[[], float] = _time.time,
+        clock: Callable[[], float] = now,
         rand: Callable[[], float] = _random.random,
         sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
     ) -> None:

@@ -18,13 +18,13 @@ import asyncio
 import contextlib
 import inspect
 import random as _random
-import time as _time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from .calendar import backoff_ms, fmt_time, maintenance_text, parse_time, school_midnight, school_tz
+from .clock import now
 from .clubtable import ClubTable
 from .doudizhu import GAME
 from .errors import SchoolError
@@ -72,7 +72,7 @@ class ClubGoing:
         games_per_day: Callable[[], int] | None = None,
         hours: Callable[[], Hours] | None = None,
         make_link: Callable[..., Any] | None = None,
-        clock: Callable[[], float] = _time.time,
+        clock: Callable[[], float] = now,
         rand: Callable[[], float] = _random.random,
         sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
     ) -> None:

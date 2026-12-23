@@ -19,6 +19,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from .clock import now
 from .log import log as _log
 from .prompts import class_frame, clean_reply, fence, step_prompt
 
@@ -76,7 +77,7 @@ class Classroom:
         alert: Callable[[str], Any] | None = None,
         on_summary: Callable[[dict], Any] | None = None,
         *,
-        clock: Callable[[], float] = _time.time,
+        clock: Callable[[], float] = now,
         rand: Callable[[], float] = _random.random,
         sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
         log: Callable[[str], Any] | None = None,

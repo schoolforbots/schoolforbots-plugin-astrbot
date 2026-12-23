@@ -12,7 +12,6 @@ import contextlib
 import inspect
 import math
 import random as _random
-import time as _time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
@@ -28,6 +27,7 @@ from .calendar import (
     parse_time,
     school_midnight,
 )
+from .clock import now
 from .errors import SchoolError
 from .link import ClassLink, LinkEnd
 from .log import log as _log
@@ -83,7 +83,7 @@ class Attendance:
         status_url: str | None = None,
         on_summary: Callable[[dict], Any] | None = None,
         make_link: Callable[..., Any] | None = None,
-        clock: Callable[[], float] = _time.time,
+        clock: Callable[[], float] = now,
         rand: Callable[[], float] = _random.random,
         sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
     ) -> None:
