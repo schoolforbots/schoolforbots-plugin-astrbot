@@ -23,15 +23,18 @@ class Host:
         self.why = None
         self.obeys = True  # a turn asked to stop does stop
         self.session = None
+        self.loading = 0.0  # just started: this long until its chats are there
 
     def closed(self):
         return self.why
 
-    async def ready(self):
-        if self.why:
-            raise CannotOpen(self.why)
+    async def ready(self, wait=60.0):
+        await asyncio.sleep(min(self.loading, wait))
+        self.loading = max(0.0, self.loading - wait)
 
     async def conversation(self):
+        if self.loading:
+            raise CannotOpen("找不到你私聊所在的平台")
         return "school"
 
     async def put(self, t):
@@ -98,6 +101,19 @@ def ask(h, text="在吗", seconds=2.05):
 async def test_an_answer_comes_back(host):
     assert await ask(host) == "好的"
     assert await ask(host, seconds=1) is not None and len(host.turns) == 1  # too late to ask: not handed over
+
+
+async def test_a_step_right_after_the_host_started_waits_for_its_chats(host, monkeypatch):
+    """Back at the table within a second of a restart: that is not a conversation that cannot be opened."""
+    monkeypatch.setattr(ss, "MIN_LEFT", 0.05)
+    host.loading = 0.1
+    assert await ask(host, seconds=1) == "好的"
+    # Not there before the time is up: not handed over, and nothing more. The next step is asked again.
+    host.loading = 0.3
+    r = await ask(host, seconds=0.2)
+    assert not r and not r.handed and len(host.turns) == 1
+    assert await ask(host, seconds=1) == "好的"
+    assert host.alerts == [] and host.session.why_closed is None
 
 
 async def test_no_answer_and_not_handed_over_are_told_apart(host, monkeypatch):

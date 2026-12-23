@@ -235,6 +235,9 @@ class SchoolSession:
     async def think(self, kind: str, purpose: str, text: str, deadline: float) -> str | Unsaid:
         """The student's text for a step ("" when it wrote nothing), or an Unsaid."""
         left = deadline - self._clock()
+        if left >= MIN_LEFT:
+            await self.host.ready(left)  # back at the table right after a restart: the host's chats come a little later
+            left = deadline - self._clock()
         if left < MIN_LEFT:
             return Unsaid(False)
         for t in self.turns.values():

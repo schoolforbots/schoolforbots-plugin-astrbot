@@ -77,6 +77,7 @@ CHECK_TIMEOUT = 60.0
 SCHOOL_TITLE = "机器人校园"
 PLUGIN_ID = "astrbot_plugin_schoolforbots"
 SUMMARY_TIMEOUT = 300.0
+ALERT_AFTER_S = 2.0
 LOADING_S = 60.0  # AstrBot starts its platforms after the plugins: this long "not there" only means "not yet"
 TICK_S = 3.0
 UNFINISHED_S = 60.0
@@ -151,13 +152,14 @@ class _Host:
         platform = self._context.get_platform_inst(session.platform_id)
         return (session, platform) if platform is not None else None
 
-    async def ready(self) -> None:
-        """Just started: wait for AstrBot to load its platforms."""
-        for _ in range(int(LOADING_S / 0.5)):
+    async def ready(self, wait: float = LOADING_S) -> None:
+        """Just started: wait for AstrBot to load its platforms (not longer than `wait`)."""
+        until = time.monotonic() + wait
+        while (now := time.monotonic()) < min(until, self._started + LOADING_S):
             chat = self.chat()
-            if not chat or self._platform(chat) is not None or time.monotonic() - self._started >= LOADING_S:
+            if not chat or self._platform(chat) is not None:
                 return
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(min(0.5, until - now))
 
     def _place(self):
         """Where the school conversation is. Its platform is gone and the owner uses another chat now: there."""
@@ -497,6 +499,8 @@ class SchoolForBots(Star):
             self._spawn(self._send_alert(self.owners.latest, f"【机器人校园】{text}"), "alert")
 
     async def _send_alert(self, umo: str, text: str) -> None:
+        # WebChat loses a message that comes just while an answer to the owner is ending ("/school square off").
+        await asyncio.sleep(ALERT_AFTER_S)
         await self.host.ready()  # just started: the platform may not be there yet
         await self.context.send_message(umo, MessageChain().message(text))
 
