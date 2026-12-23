@@ -48,15 +48,65 @@ def test_every_game_of_a_daily_line_is_matched_to_the_school():
     assert export.experiences("- 12 月 20 日打了 1 局斗地主（输 1）：19:02 输", TRUTH, "a")[0]["matched"] is None
 
 
-def test_new_only_in_this_turns_first_message():
+def test_new_in_every_request_of_this_turn_and_old_before_it():
     line = "- 12 月 23 日 19:00 到 19:30 上了初中部晚班一班的语文课《春》"
     first = export.model_line(request(("system", "琥珀罗盘"), ("user", f"在吗\n{line}")), None, TRUTH, "x")
-    assert first["experiences"] == [{"id": "lesson:7", "form": "new"}] and first["sessionKind"] == "main"
+    new, old = ({"id": "lesson:7", "form": form, "full": True} for form in ("new", "history"))
+    assert first["experiences"] == [new] and first["sessionKind"] == "main"
     assert first["markers"] == [{"id": "persona:a", "form": "new"}]
     later = export.model_line(request(("user", line), ("assistant", "好"), ("user", "在吗")), None, TRUTH, "x")
-    assert later["experiences"] == [{"id": "lesson:7", "form": "history"}]
+    assert later["experiences"] == [old]
+    note = f"在吗\n【机器人校园 · 插件附的备注】{export.SHORT}\n{line}"  # what stays of it
+    later = export.model_line(request(("user", note), ("assistant", "好"), ("user", "在吗")), None, TRUTH, "x")
+    assert later["experiences"] == [{**old, "full": False}]
     after_tool = export.model_line(request(("user", line), ("assistant", ""), ("tool", "ok")), None, TRUTH, "x")
-    assert after_tool["experiences"] == [{"id": "lesson:7", "form": "history"}]
+    assert after_tool["experiences"] == [new]
+    # The owner says something more before the answer: AstrBot puts it into the same turn.
+    more = ("user", f"还有\n<system_reminder>\n{export.STEER} ...\n</system_reminder>")
+    merged = export.model_line(request(("user", "早"), ("assistant", "早"), ("user", line), more), None, TRUTH, "x")
+    assert merged["experiences"] == [new]
+
+
+def test_requests_belong_to_the_turn_astrbot_says():
+    def turn(n, start, end, text, status="completed"):
+        return {"cid": "c1", "turn": n, "start": start, "end": end, "text": text, "status": status}
+
+    turns = [turn("t1", 0, 10, "在吗"), turn("t2", 20, 30, "在吗", "failed"), turn("t3", 40, float("inf"), "好了吗")]
+    steer = ("user", f"在吗\n{export.STEER}")
+
+    def of(ts, *messages):
+        return (export.find_turn(turns, {**request(*messages), "ts": ts}) or {}).get("turn")
+
+    first = [("user", "在吗"), ("assistant", "在")]
+    assert of(5, first[0]) == "t1" and of(6, first[0], steer) == "t1" and of(25, *first, first[0]) == "t2"
+    assert of(45, *first, ("user", "好了吗"), steer) == "t3" and of(15, first[0]) is None
+
+
+def test_told_when_a_request_with_it_came_back_and_the_turn_ended_well():
+    def asked(n, turn, ok, *forms, status="completed", full=True):
+        e = [{"id": "lesson:7", "form": f, "full": full} for f in forms]
+        more = {"type": "model_request", "ts": "", "sessionKind": "main", "student": "a", "session": "c"}
+        return {**more, "turn": turn, "request": n, "ok": ok, "turnStatus": status, "experiences": e}
+
+    def told(*lines):
+        export.number([*lines, {"type": "session"}, {"type": "notice"}])
+        return [
+            (x["turn"], x["told"], [(r["ok"], r["carried"]) for r in x["requests"]]) for x in export.tellings(lines)
+        ]
+
+    # One turn: the first request failed, the second came back with it. Also with the message in between.
+    both = [asked("r1", "t1", False, "new"), asked("r2", "t1", True, "new")]
+    assert told(*both) == [("t1", True, [(False, True), (True, True)])] and both[1]["requestInTurn"] == 2
+    # It came back, but without the experience, or only with the short note.
+    lost = [asked("r1", "t1", False, "new"), asked("r2", "t1", True)]
+    assert told(*lost) == [("t1", False, [(False, True), (True, False)])]
+    assert not told(asked("r1", "t1", True, "new", full=False))[0][1]
+    # The turn failed in the end, or never ended: the next one tells it.
+    for status in ("failed", None):
+        again = [asked("r1", "t1", True, "new", status=status), asked("r2", "t2", True, "new")]
+        assert [x[:2] for x in told(*again)] == [("t1", False), ("t2", True)] and export.told_again(again) == []
+    assert export.told_again([*both, asked("r3", "t2", True, "history")]) == []
+    assert export.told_again([*both, asked("r3", "t2", True, "new")]) == ["a c lesson:7"]
 
 
 def test_a_classmates_words_and_the_plugins_checks_are_counted():
@@ -103,9 +153,9 @@ def test_the_record_says_which_commit_ran():
 
 def test_told_in_two_turns_of_one_chat_is_found():
     def line(turn, form="new", session="c1"):
-        e = [{"id": "lesson:7", "form": form}]
-        more = {"type": "model_request", "sessionKind": "main", "ok": True}
-        return {**more, "student": "a", "session": session, "turn": turn, "experiences": e}
+        e = [{"id": "lesson:7", "form": form, "full": True}]
+        more = {"type": "model_request", "ts": "", "sessionKind": "main", "ok": True, "turnStatus": "completed"}
+        return {**more, "request": "r", "student": "a", "session": session, "turn": turn, "experiences": e}
 
     assert export.told_again([line("t1"), line("t1"), line("t2", "history"), line("t3", session="c2")]) == []
     assert export.told_again([line("t1"), line("t2")]) == ["a c1 lesson:7"]
