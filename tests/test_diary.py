@@ -327,6 +327,22 @@ def test_moves_made_for_the_student_are_told_once(book, tmp_path):
     assert b.plays(1) == ["这一手由学校代出：3"]
 
 
+def test_only_the_day_when_nobody_wrote_down_the_time(book):
+    """Told, looked up and joined in a line of older games alike; how long it is told does not change."""
+    b = book
+    for n in range(7):
+        facts = {"result": "win", "line": "你当农民，赢了。"}
+        b.add(f"game:{n}", "game", start=None, end=at("17T23:58"), conv="x", facts=facts, day_only=True)
+    b.add("lesson:1", "lesson", start=None, end=at("17T23:59"), conv="x", facts={"what": "自习课"}, day_only=True)
+    lines = "\n".join([*b.lines(b.for_owner_chat("home"), "home"), b.on_day("2026-12-17")])
+    assert "12 月 17 日 上了自习课" in lines and "12 月 17 日 打完一局斗地主" in lines and "赢、赢、赢" in lines
+    assert "23:5" not in lines and "12:00" not in lines
+    b.clock.t = at("24T23:58")
+    assert len(b.for_owner_chat("home").items) == 8
+    b.clock.t = at("24T23:59") + 60
+    assert not b.for_owner_chat("home")
+
+
 def test_a_damaged_file_is_moved_aside(tmp_path):
     (tmp_path / "diary.json").write_text("{", encoding="utf-8")
     b = Diary(tmp_path)

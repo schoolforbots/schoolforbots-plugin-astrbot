@@ -529,10 +529,10 @@ class SchoolForBots(Star):
                 act,
                 "lesson",
                 start=None,
-                end=now,
                 conv=self.diary.data["school_conv"],
                 facts=upgrade.lesson_facts(summary),
                 back=now,
+                **(upgrade.when(self.diary, summary, now) or {"end": now, "day_only": True}),
             )
         if act in self.diary.words:
             self.diary.met(act, people_in(summary, me))

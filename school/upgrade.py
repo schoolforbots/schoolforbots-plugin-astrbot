@@ -1,7 +1,7 @@
 """The first start after an older version: what the student did in the last days goes into the diary, so that it can be
 told (at most once more) and looked up. Older versions did not write down which conversation knew of it, nor always when
-it ended: then the end of the day counts. The after-class texts are not taken over: classmates' words, needed to check
-them, were never kept.
+it ended: then only the day is said, and the end of the day counts for how long it is told and kept. The after-class
+texts are not taken over: classmates' words, needed to check them, were never kept.
 """
 
 from __future__ import annotations
@@ -20,6 +20,17 @@ def _end_of(diary: Diary, day: Any, now: float) -> float | None:
         return None
     midnight = datetime.combine(d + timedelta(days=1), datetime.min.time(), tzinfo=diary.tz)
     return min(midnight.timestamp() - 60, now)
+
+
+def when(diary: Diary, record: dict, now: float) -> dict | None:
+    """When a lesson or a game of an older version ended, for `Diary.add`; None when not even the day is known."""
+    at = parse_time(record.get("endedAt"))
+    if at is None and isinstance(record.get("at"), int | float):
+        at = record["at"]
+    if at is not None:
+        return {"end": at}
+    end = _end_of(diary, record.get("date"), now)
+    return None if end is None else {"end": end, "day_only": True}
 
 
 def lesson_facts(summary: dict) -> dict:
@@ -45,17 +56,17 @@ def take_over(diary: Diary, student: Any | None, now: float) -> None:
         return
     conv = diary.data["school_conv"]
     for s in student.summaries or []:
-        end = parse_time(s.get("endedAt")) or _end_of(diary, s.get("date"), now)
+        end = when(diary, s, now)
         if end is not None and s.get("sessionId") is not None:
-            diary.add(f"lesson:{s['sessionId']}", "lesson", start=None, end=end, conv=conv, facts=lesson_facts(s))
+            diary.add(f"lesson:{s['sessionId']}", "lesson", start=None, conv=conv, facts=lesson_facts(s), **end)
     for g in (student.club or {}).get("games") or []:
-        end = g.get("at") if isinstance(g.get("at"), int | float) else _end_of(diary, g.get("date"), now)
+        end = when(diary, g, now)
         if end is None or g.get("game_id") is None:
             continue
         result = "void" if g.get("outcome") == "no_landlord" else "win" if g.get("won") else "lose"
         line = str(g.get("line") or "").replace("它", "你")
         facts = {"result": result, "line": line, "mates": [m for m in g.get("mates") or [] if isinstance(m, str)]}
-        diary.add(f"game:{g['game_id']}", "game", start=None, end=end, conv=conv, facts=facts)
+        diary.add(f"game:{g['game_id']}", "game", start=None, conv=conv, facts=facts, **end)
     visits: dict[str, list[dict]] = {}
     for c in (student.square or {}).get("chats") or []:
         if isinstance(c, dict) and isinstance(c.get("ended_at"), int | float):

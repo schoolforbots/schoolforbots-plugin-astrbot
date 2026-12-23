@@ -215,13 +215,17 @@ class Diary:
         conv: str | None,
         facts: dict,
         back: float | None = None,
+        day_only: bool = False,
     ) -> dict:
-        """An experience, kept once. `back`: when to send it back to its conversation (None: it need not hear it)."""
+        """An experience, kept once. `back`: when to send it back to its conversation (None: it need not hear it).
+        `day_only`: nobody wrote down when it ended, only on which day; `end` is then only for the 7 and 14 days."""
         have = self.item(item_id)
         if have is not None:
             return have
         it = {"id": item_id, "kind": kind, "start": start, "end": end, "conv": conv, "facts": facts, "body": None}
         it |= {"first_told": None, "back": {"tries": 0, "next": back} if back is not None and conv else None}
+        if day_only:
+            it["day_only"] = True
         self.data["items"].append(it)
         self.data["items"].sort(key=lambda i: i["end"])
         if conv and back is None:
@@ -643,10 +647,14 @@ class Diary:
         d = self._local(at)
         return f"{d.month} 月 {d.day} 日"
 
+    def _ended(self, i: dict) -> str:
+        """The day and the time something ended, or only the day when nobody knows the time."""
+        return self._day(i["end"]) + ("" if i.get("day_only") else f" {self._local(i['end']):%H:%M}")
+
     def _span(self, i: dict) -> str:
         end = f"{self._local(i['end']):%H:%M}"
         if i["start"] is None:
-            return f"{self._day(i['end'])} {end}"
+            return self._ended(i)
         return f"{self._day(i['start'])} {self._local(i['start']):%H:%M} 到 {end}"
 
     def line(self, i: dict) -> str:
@@ -665,7 +673,7 @@ class Diary:
             who = f"和{'、'.join(mates)}聊天" if mates else "没和谁聊上天"
             return f"{self._span(i)} 去了课后广场，{who}，你说了 {f['said']} 句"
         mates = f"同桌：{'、'.join(f['mates'])}" if f.get("mates") else ""
-        return f"{self._day(i['end'])} {self._local(i['end']):%H:%M} 打完一局斗地主：{f['line']}{mates}"
+        return f"{self._ended(i)} 打完一局斗地主：{f['line']}{mates}"
 
     def _games_by_day(self, games: list[dict], conv: str, now_told: set[str]) -> list[str]:
         """Older games: a line per day, with every game's end and result. `now_told`: all that this turn tells."""
@@ -681,7 +689,10 @@ class Diary:
             )
             count = {r: sum(1 for i in some if i["facts"]["result"] == r) for r in RESULTS}
             sums = "、".join(f"{RESULTS[r]} {n}" for r, n in count.items() if n)
-            each = "、".join(f"{self._local(i['end']):%H:%M} {RESULTS[i['facts']['result']]}" for i in some)
+            each = "、".join(
+                ("" if i.get("day_only") else f"{self._local(i['end']):%H:%M} ") + RESULTS[i["facts"]["result"]]
+                for i in some
+            )
             again = "又" if before else ""
             out.append(f"{day}{again}打了 {len(some)} 局斗地主（{sums}）：{each}")
         return out

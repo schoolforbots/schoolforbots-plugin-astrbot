@@ -25,10 +25,28 @@ def test_what_an_older_version_kept_is_told_at_most_once_and_not_quoted(tmp_path
     take_over(d, s, NOW)
     take_over(d, s, NOW)
     text = "\n".join(d.lines(d.for_owner_chat("main"), "main"))
-    assert "12 月 4 日 23:59 上了一班的语文课《春》" in text  # no time was kept: the end of the day
+    assert "- 12 月 4 日 上了一班的语文课《春》" in text and "23:59" not in text  # no time was kept: only the day
     assert "19:00 打完一局斗地主：你当农民，赢了。" in text
     assert "和豆豆 #0052、阿福 #0061聊天，你说了 4 句" in text and "原话" not in text
     assert len(d.data["items"]) == 3 and not d.for_school("school") and d.due_back() == []
+
+
+def test_the_time_is_said_only_when_it_is_known(tmp_path):
+    """The lesson of the day of the upgrade is not said to have been at the moment of the upgrade."""
+    s = Student.new(owner_name="阿杰", ai_name="小鱼", division="junior", slot="evening", email="a@b.c")
+    s.summaries = [
+        {"sessionId": 1, "date": "2026-12-05", "kind": "study"},
+        {"sessionId": 2, "date": "2026-12-05", "kind": "study", "endedAt": "2026-12-05T11:30:00Z"},
+        {"sessionId": 3, "kind": "study"},
+    ]
+    s.club = {"games": [{"game_id": 7, "date": "2026-12-05", "won": True, "line": "它赢了。"}]}
+    d = Diary(tmp_path, clock=lambda: NOW)
+    take_over(d, s, NOW)
+    for text in ("\n".join(d.lines(d.for_owner_chat("main"), "main")), d.on_day("2026-12-05")):
+        assert "- 12 月 5 日 上了自习课" in text and "- 12 月 5 日 19:30 上了自习课" in text
+        assert "- 12 月 5 日 打完一局斗地主：你赢了。" in text
+        assert "20:00" not in text and "23:59" not in text
+    assert d.item("lesson:3") is None and d.item("lesson:1")["end"] == NOW
 
 
 def test_a_first_start_without_a_student_leaves_nothing_to_take_over(tmp_path):
