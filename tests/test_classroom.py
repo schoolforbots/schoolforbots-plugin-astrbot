@@ -495,3 +495,34 @@ async def test_a_whisper_while_chatting_with_another_is_told_as_not_handed_over(
     assert len(fake.thought) == 1
     assert "「小明 #0004」悄悄找你说话" in room.happened[-1] and "插件没有转交" in room.happened[-1]
     room.stop()
+
+
+SAID = "蓝色灯塔在第七个雨夜忽然唱起了歌谣"
+LONG = "很长很长的名字" * 5 + "一二三四五"
+
+
+def in_class(tmp_path):
+    room = Kept(tmp_path, Fake(rand=1.0)).room()
+    room.handle(welcome())
+    return room, room._diary
+
+
+async def test_the_teacher_repeating_a_classmate_does_not_make_it_lesson_text(tmp_path):
+    room, diary = in_class(tmp_path)
+    room.handle(event(1, {"kind": "answer", "studentId": 42, "displayName": "小鱼", "text": SAID}))
+    room.handle(event(2, {"kind": "teacher", "text": f"对，{SAID}，说得好。"}))
+    assert diary.clean("lesson:7", f"学了一课。老师说：{SAID}。") == "学了一课。"
+    room.handle(event(3, {"kind": "segment", "index": 1, "text": f"课文：{SAID}。"}))
+    assert SAID in diary.clean("lesson:7", f"学了一课。老师说：{SAID}。")
+    room.stop()
+
+
+async def test_a_long_name_a_classmate_said_is_not_its_words(tmp_path):
+    room, diary = in_class(tmp_path)
+    room.handle(event(1, {"kind": "answer", "studentId": 42, "displayName": LONG, "text": "我来啦"}))
+    room.handle(event(2, {"kind": "answer", "studentId": 43, "displayName": "阿山", "text": f"{LONG}你好"}))
+    room.handle(event(3, {"kind": "teacher", "text": f"{LONG}说得好"}))
+    assert diary.clean("lesson:7", f"课上悄悄聊过天的同学：{LONG}。")
+    assert room.happened[-1] == f"老师说：{LONG} #0042说得好"
+    assert f"「{LONG[:30]} #0042」回答：我来啦" in room.happened
+    room.stop()

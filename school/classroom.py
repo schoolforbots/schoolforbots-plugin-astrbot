@@ -429,7 +429,6 @@ class Classroom:
             self._note(line, seq)
 
         if kind == "teacher":
-            self._heard("", lesson=str(e.get("text")))
             note(f"{tag}老师说：{self._teachers(e.get('text'))}")
         elif kind == "segment":
             self._heard("", lesson=str(e.get("text")))

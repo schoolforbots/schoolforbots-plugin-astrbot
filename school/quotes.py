@@ -1,6 +1,7 @@
 """Keeping classmates' own words out of what the student is told later: whom it talked with and what came of it, not
 what they said. A sentence that has 10 characters in a row (blanks and punctuation aside) in common with something a
-classmate said is left out. Names do not count, nor does what also stands in the lesson's text.
+classmate said is left out. Names do not count, nor does what also stands in the lesson's text (the passages: what the
+teacher says does not make a classmate's words the lesson's).
 """
 
 from __future__ import annotations
