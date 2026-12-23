@@ -255,9 +255,14 @@ async def blocked_club(rig: Rig) -> None:
     await rig.online(a, "club", 60, there=False)
     await Clock.move(61)
     log = len(await rig.sent("a", "club"))
-    await rig.model(student="a", scenes=["club-play"], mode="ok", seconds=3, times=1)
+    await rig.model(student="a", scenes=["club-play"], mode="ok", seconds=4, times=1)
+    asked = await rig.mark()
     await rig.games(a, {"outcome": "win", "turns": 3}, {"outcome": "win", "turns": 1}, wait=False)
-    await until("叫了分", lambda: _acted(rig, log, 1), 60)
+
+    async def thinking():  # the bid is done, and the model has been asked for the first cards
+        return [r for r in await rig.requests("a", since=asked) if r["scene"] == "club-play"]
+
+    await until("在想第一手牌", thinking, 60)
     a.shut(True)  # while it thinks about its first cards: these are its own, the two after them are not
     await until("按规则打完", lambda: _acted(rig, log, 4), 90)
     await asyncio.sleep(8)
