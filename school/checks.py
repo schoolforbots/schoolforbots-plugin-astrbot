@@ -49,27 +49,28 @@ class Checks:
     def __init__(self, diary: Diary, alert: Callable[[str], Any]) -> None:
         self._diary = diary
         self._alert = alert
-        self._now: dict[str, list[str]] = {}  # the activity going on: [persona, memory]
 
     def seen(self, kind: str, persona: str, memory: str) -> None:
-        """One request. The persona is judged on the first of an activity, the memory on the whole of it."""
+        """One request. The persona is judged on the first of an activity, the memory on the whole of it. What was found
+        is kept on disk: the activity may go on, or end, after a restart."""
         if kind not in KINDS:
             return
         if kind == "main":  # only shown in the status
             return self._diary.checked(kind, persona, memory)
         if self._diary.act_at(kind) is None:
             return  # asked before it went, or what it wrote after it left: neither belongs to a visit
-        now = self._now.setdefault(kind, [persona, memory])
-        now[1] = max(now[1], memory, key=lambda r: RANK[r])
-        self._diary.checked(kind, *now)
+        now = self._diary.seeing(kind)
+        now["persona"] = now.get("persona", persona)
+        now["memory"] = max(now.get("memory", memory), memory, key=lambda r: RANK.get(r, 0))
+        self._diary.checked(kind, now["persona"], now["memory"])
 
     def over(self, kind: str) -> None:
         """The activity is over: tell the owner what was not found and has not been told yet."""
-        now = self._now.pop(kind, None)
+        now = self._diary.seen_all(kind)
         if now is None:
             return
         news = []
-        for what, name, result in (("persona", "人格", now[0]), ("memory", "记忆", now[1])):
+        for what, name, result in (("persona", "人格", now["persona"]), ("memory", "记忆", now["memory"])):
             if result == FOUND:
                 self._diary.over(what)
             elif self._diary.notice(what):

@@ -1,3 +1,5 @@
+import pytest
+
 from school.checks import FOUND, MISSING, UNKNOWN, Checks, memory_result, persona_result
 from school.diary import Diary
 
@@ -64,6 +66,74 @@ def test_one_notice_for_an_activity_and_once_until_found_again(tmp_path):
     c.seen("class", FOUND, UNKNOWN)
     d.leave("class")
     assert len(more) == 1 and "记忆查不出" in more[0] and "人格" not in more[0].split("。")[0]
+
+
+GO = {
+    "class": lambda d: d.lesson_begins(1, what="课", teacher="", start=0, ends=4e9),
+    "club": lambda d: d.enter("club", d.act_at("club") or 1, ""),
+    "square": lambda d: d.square_enter(),
+}
+END = {
+    "class": lambda d: d.lesson_over(1, 5),
+    "club": lambda d: d.leave("club"),
+    "square": lambda d: d.square_over(),
+}
+
+
+@pytest.mark.parametrize("place", list(GO))
+@pytest.mark.parametrize("killed", [False, True])
+@pytest.mark.parametrize("restarts", [1, 2])
+@pytest.mark.parametrize("back", [False, True])
+def test_a_restart_in_the_middle_does_not_lose_the_notice(tmp_path, place, killed, restarts, back):
+    """`back`: it goes on after the restart (and everything is found then), or it is over by then."""
+    d, c, alerts = checks(tmp_path)
+    GO[place](d)
+    c.seen(place, MISSING, UNKNOWN)
+    c.seen(place, FOUND, MISSING)
+    for _ in range(restarts):
+        if not killed:
+            d.square_cut()
+            d.close()
+        d, c, more = checks(tmp_path)
+        alerts += more
+        d.square_cut()
+        if back:
+            GO[place](d)
+            c.seen(place, FOUND, UNKNOWN)
+    END[place](d)
+    alerts += more
+    assert len(alerts) == 1 and "人格没有核对到、记忆查不出" in alerts[0]
+    # Nothing of it is left for the next one, and the student never sees it.
+    GO[place](d) if place != "class" else d.lesson_begins(2, what="课", teacher="", start=0, ends=4e9)
+    c.seen(place, FOUND, FOUND)
+    d.lesson_over(2, 5) if place == "class" else END[place](d)
+    assert len(more) == 1
+    pack = d.for_owner_chat("home")
+    shown = "\n".join([*d.lines(pack, "home"), d.on_day("2026-12-23"), d.on_day("1970-01-01")])
+    assert shown and not any(w in shown for w in (FOUND, MISSING, UNKNOWN, "人格", "记忆"))
+
+
+def test_what_was_found_belongs_to_one_activity(tmp_path):
+    """The plugin was killed, and what it did there was over before it came back."""
+    d, c, alerts = checks(tmp_path)
+    d.enter("club", 1, "")
+    c.seen("club", MISSING, MISSING)
+    d.data["states"][-1]["left"] = 5.0  # over without a word
+    d.enter("club", 2, "")
+    c.seen("club", FOUND, FOUND)
+    d.leave("club")
+    assert alerts == []
+
+
+def test_a_diary_without_the_newer_parts_still_opens(tmp_path):
+    d = Diary(tmp_path)
+    d.enter("club", 1, "")
+    del d.data["seeing"]
+    d.save()
+    d, c, alerts = checks(tmp_path)
+    c.seen("club", MISSING, FOUND)
+    d.leave("club")
+    assert len(alerts) == 1
 
 
 def test_the_private_chat_is_only_shown(tmp_path):

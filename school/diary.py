@@ -83,6 +83,7 @@ def _empty() -> dict:
         "convs": {},  # conversation -> {"first_at"}: when the owner first spoke there
         "open": {},  # what is going on: "lesson", "game", "square"
         "plays": [],  # moves made for the student that it has not been told of
+        "seeing": {},  # place -> what was found of persona and memory in the activity going on (only for the owner)
         "position": None,  # how far the lesson going on has been written into the school conversation
         "notices": {},  # reasons the owner has been told of and that are not over
         "checks": [],
@@ -756,6 +757,20 @@ class Diary:
         else:
             last["at"] = c["at"]
         self.save()
+
+    def seeing(self, kind: str) -> dict:
+        """What has been found so far in the activity going on there; an earlier one's is thrown away."""
+        act, now = self.act_at(kind), self.data["seeing"].get(kind)
+        if not isinstance(now, dict) or now.get("act") != act:
+            now = self.data["seeing"][kind] = {"act": act}
+        return now
+
+    def seen_all(self, kind: str) -> dict | None:
+        """The activity is over: what was found in the whole of it."""
+        now = self.data["seeing"].pop(kind, None)
+        if now is not None:
+            self.save()
+        return now if isinstance(now, dict) and "persona" in now else None
 
     def last_check(self, kind: str) -> dict | None:
         return next((c for c in reversed(self.data["checks"]) if c["kind"] == kind), None)
