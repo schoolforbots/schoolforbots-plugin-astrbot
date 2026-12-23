@@ -8,17 +8,20 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 
+from .prompts import NAME_MAX, full_name
+
 RUN = 10
 _BREAK = "\0"
 _SENTENCE = re.compile(r"[^。！？!?；;\n]*(?:[。！？!?；;]+[”’」』）)\"']*|\n+|$)")
 
 
 def _name_forms(names: Iterable[str]) -> list[str]:
-    """Each name as written, and without its student number; the longest first."""
+    """Each name in full, with and without its student number, and cut as in prompts; the longest first."""
     forms: set[str] = set()
     for n in names:
-        n = str(n or "").strip()
-        forms |= {n, re.sub(r"\s*#\d+$", "", n)}
+        n = full_name(n)
+        base = re.sub(r"\s*#\d+$", "", n)
+        forms |= {n, base, base[:NAME_MAX].strip()}
     return sorted((f for f in forms if len(f) > 1), key=len, reverse=True)
 
 

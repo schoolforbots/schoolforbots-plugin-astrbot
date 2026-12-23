@@ -22,7 +22,7 @@ from typing import Any
 from .clock import now
 from .log import log as _log
 from .outcome import NOT_HANDED, Line, answer, handed
-from .prompts import class_frame, clean_name, clean_reply, fence, number_names, step_prompt
+from .prompts import class_frame, clean_name, clean_reply, fence, full_name, number_names, step_prompt
 
 Think = Callable[[str, str, float], Awaitable[Any]]  # the text, or a falsy outcome (see outcome.py)
 Send = Callable[[dict], Awaitable[dict]]
@@ -268,12 +268,12 @@ class Classroom:
 
     def _name(self, p: Mapping[str, Any]) -> str:
         """A classmate as the student is told of it: the name with its number."""
-        name = clean_name(p.get("displayName"), p.get("studentId"))
         sid = p.get("studentId")
+        full = full_name(p.get("displayName"), sid)
         if isinstance(sid, int) and sid != self.me:
-            self.names[sid] = name
-        self._heard("", name)
-        return name
+            self.names[sid] = full
+        self._heard("", full)
+        return clean_name(p.get("displayName"), sid)
 
     def _teachers(self, text: Any) -> str:
         """The school's own words, with the number behind a name when it is clear who is meant."""

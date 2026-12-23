@@ -15,6 +15,7 @@ import secrets
 from collections.abc import Iterable
 
 SILENT = "[沉默]"
+NAME_MAX = 30
 
 _NUMBER = re.compile(r"\s*#(\d+)$")
 _SENTENCE = re.compile(r"(?<=[。！？!?\n])")
@@ -54,42 +55,73 @@ def fence(text: object) -> str:
     return f"【材料 {tag} 开始】\n{body}\n【材料 {tag} 结束】"
 
 
-def clean_name(name: str | None, student_id: object = None) -> str:
-    """A name put into a prompt: no line breaks or 【】, at most 30 characters, then the student number (`小鱼 #0042`):
-    the one the school wrote behind the name, else `student_id`; without either, only the name."""
+def _name_parts(name: str | None, student_id: object = None) -> tuple[str, str | None, str | None]:
+    """(the name in full without a number, the number written behind it, the student's number): `student_id` when the
+    school gives it, else the written one."""
     s = re.sub(r"[\r\n【】]+", " ", name or "").strip()
     m = _NUMBER.search(s)
-    number = m.group(1) if m else (str(student_id) if type(student_id) is int and student_id > 0 else None)
-    s = (s[: m.start()] if m else s).strip()[:30].strip()
-    if number is None:
-        return s
-    return f"{s} #{number.zfill(4)}".strip()
+    written = m.group(1).zfill(4) if m else None
+    given = str(student_id).zfill(4) if type(student_id) is int and student_id > 0 else None
+    return (s[: m.start()] if m else s).strip(), written, given or written
+
+
+def full_name(name: str | None, student_id: object = None) -> str:
+    """A name to compare with or look for: whole, then the student number."""
+    base, _, number = _name_parts(name, student_id)
+    return base if number is None else f"{base} #{number}".strip()
+
+
+def clean_name(name: str | None, student_id: object = None) -> str:
+    """A name put into a prompt: no line breaks or 【】, at most NAME_MAX characters, then the student number
+    (`小鱼 #0042`): `student_id`, else the one written behind the name; without either, only the name."""
+    base, _, number = _name_parts(name, student_id)
+    base = base[:NAME_MAX].strip()
+    return base if number is None else f"{base} #{number}".strip()
 
 
 def number_names(text: str, people: Iterable[tuple[int | None, str | None]]) -> str:
     """A text of the school's or a recap of the student's, with each classmate's number behind its name, once in every
-    sentence. Only when the name is one classmate's alone: with two of the same name nobody knows which one is meant."""
+    sentence. Only when the name is one classmate's alone: with two of the same name nobody knows which one is meant.
+    `people`: names in full (a long one is also found the way the student is given it, cut)."""
     known: dict[str, set[str]] = {}
+    wrong: dict[tuple[str, str], str] = {}  # a number written behind the name that is not the student's
     for sid, name in people:
-        full = clean_name(name, sid)
-        base = _NUMBER.sub("", full)
-        if len(base) > 1 and base != full:
-            known.setdefault(base, set()).add(full)
-    out = []
-    for line in _SENTENCE.split(str(text)):
-        for base, fulls in sorted(known.items(), key=lambda x: -len(x[0])):
-            first = True
+        base, written, number = _name_parts(name, sid)
+        if number is None or len(base) < 2:
+            continue
+        for form in {base, base[:NAME_MAX].strip()}:
+            known.setdefault(form, set()).add(number)
+            if written != number and written is not None:
+                wrong[form, written] = number
+    if not known:
+        return str(text)
+    # All names in one go, the longest first: a name inside a longer one is not that name.
+    names = re.compile(f"({'|'.join(re.escape(n) for n in sorted(known, key=len, reverse=True))})(\\s*#(\\d+))?")
 
-            def put(m: re.Match, fulls: set[str] = fulls, base: str = base) -> str:
-                nonlocal first
-                had, was, first = m.group(1), first, False
-                if not was:
-                    return base if had is None or len(fulls) == 1 else m.group(0)
-                return m.group(0) if had is not None or len(fulls) > 1 else next(iter(fulls))
+    def sentence(part: str) -> str:
+        named: set[str] = set()
+        numbered: set[str] = set()
 
-            line = re.sub(rf"{re.escape(base)}(\s*#\d+)?", put, line)
-        out.append(line)
-    return "".join(out)
+        def put(m: re.Match) -> str:
+            base, had = m.group(1), m.group(3)
+            numbers, key = known[base], base[:NAME_MAX].strip()
+            if had is None:
+                if key in named or len(numbers) > 1:
+                    return base
+                number, out = next(iter(numbers)), None
+            else:
+                number, out = had.zfill(4), m.group(0)
+                if number not in numbers and (base, number) in wrong:
+                    number, out = wrong[base, number], None
+                if number in numbered and len(numbers) == 1:
+                    return base
+            named.add(key)
+            numbered.add(number)
+            return out or f"{base} #{number}"
+
+        return names.sub(put, part)
+
+    return "".join(sentence(x) for x in _SENTENCE.split(str(text)))
 
 
 def step_prompt(

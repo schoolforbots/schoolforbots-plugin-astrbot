@@ -39,7 +39,7 @@ from .calendar import parse_time
 from .clock import now
 from .log import log as _log
 from .outcome import NOT_HANDED, Line, Unsaid, answer, handed
-from .prompts import SILENT, clean_name, clean_reply, fence
+from .prompts import SILENT, clean_name, clean_reply, fence, full_name
 
 Think = Callable[[str, str, float], Awaitable[Any]]  # the text, or a falsy outcome (see outcome.py)
 Send = Callable[[dict], Awaitable[dict]]
@@ -663,8 +663,9 @@ class SquareChat:
         """A classmate's line. `missed`: given again after a reconnect, perhaps counted before a restart."""
         conv.lines.append({"me": False, "name": _name(frm), "text": text, "at": self._clock()})
         if self._diary is not None and self._act and not (missed and self._diary.has_heard(self._act, text)):
-            self._diary.square_line(_sid(frm), _name(frm))
-            self._diary.heard(self._act, text, name=_name(frm))
+            name = full_name(frm.get("displayName"), _sid(frm))
+            self._diary.square_line(_sid(frm), name)
+            self._diary.heard(self._act, text, name=name)
 
     def _aliases(self) -> list[str]:
         """How classmates may call the student: the full name, without "#0037", the part after "家的"."""
