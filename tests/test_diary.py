@@ -321,7 +321,7 @@ def test_experiences_are_kept_for_two_weeks_by_time_not_by_number(book):
 def test_moves_made_for_the_student_are_told_once(book, tmp_path):
     """Every way they come about: `test_played_for.py`."""
     book.play_sent(1, 1, "不叫")
-    book.play_result(1, 1, "不叫", True)
+    book.play_result(1, 1, True)
     b = again(book, tmp_path)
     given = b.plays(1)
     assert list(given.values()) == ["这一手由插件代出：不叫"]

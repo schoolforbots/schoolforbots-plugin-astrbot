@@ -375,13 +375,14 @@ class Diary:
         it = self.item(f"game:{game_id}")
         return it.setdefault("auto", []) if it else None
 
-    def _play_new(self, game_id: Any, turn: Any, what: str, by: str, sure: bool) -> None:
+    def _play_new(self, game_id: Any, turn: Any, what: str, by: str, sure: bool, own: str | None = None) -> None:
         known = self._known_turns(game_id)
         if known is not None:
             if turn in known:
                 return
             known.append(turn)
-        entry = {"game": game_id, "turn": turn, "what": what, "by": by, "sure": sure, "sent": 1, "at": self._clock()}
+        entry = {"game": game_id, "turn": turn, "what": what, "by": by, "sure": sure, "sent": 1, "own": own}
+        entry["at"] = self._clock()
         self.data["plays"] = [*self.data["plays"], entry][-60:]
         self.save()
 
@@ -392,30 +393,36 @@ class Diary:
             known.remove(p["turn"])
         self.save()
 
-    def play_sent(self, game_id: Any, turn: Any, what: str) -> None:
-        """The plugin is about to make this move for the student."""
+    def play_sent(self, game_id: Any, turn: Any, what: str, own: str | None = None) -> None:
+        """The plugin is about to make this move for the student. `own`: what it chose itself for this turn before, and
+        nobody knows whether that got there."""
         p = self._play(game_id, turn)
         if p is None:
-            self._play_new(game_id, turn, what, "plugin", False)
+            self._play_new(game_id, turn, what, "plugin", False, own)
         elif p["by"] == "plugin" and not p["sure"]:  # the school asked for it again: sent once more
-            p.update(what=what, sent=p["sent"] + 1)
+            p.update(what=what, sent=p["sent"] + 1, own=own or p.get("own"))
             self.save()
 
-    def play_result(self, game_id: Any, turn: Any, what: str, took: bool | None) -> None:
+    def play_chose(self, game_id: Any, turn: Any, what: str) -> None:
+        """The student is about to make a move of its own in a turn for which one of the plugin's may have got lost."""
+        p = self._play(game_id, turn)
+        if p is not None and p["by"] == "plugin":
+            p["own"] = what
+            self.save()
+
+    def play_result(self, game_id: Any, turn: Any, took: bool | None) -> None:
         """What the school said to it. `took` None: no word, it may or may not have got there."""
         p = self._play(game_id, turn)
-        if took:
-            if p is None:
-                self._play_new(game_id, turn, what, "plugin", True)
-            elif p["by"] == "plugin" and not p["sure"]:
-                p["sure"] = True
-                self.save()
-        elif took is False and p is not None and p["by"] == "plugin" and p["sent"] == 1:
+        if p is None or p["by"] != "plugin":
+            return  # told already, or known otherwise meanwhile
+        if took and not p["sure"]:
+            p["sure"] = True
+            self.save()
+        elif took is False and p["sent"] == 1:
             self._play_gone(p)  # sent before without a word: that one may be the one that counted
 
-    def play_seen(self, game_id: Any, turn: Any, what: str, *, by_school: bool, own: str | None = None) -> None:
-        """The school's record of a move at the student's seat. `own`: what the student itself chose for that turn, when
-        nobody knows whether it got there."""
+    def play_seen(self, game_id: Any, turn: Any, what: str, *, by_school: bool) -> None:
+        """The school's record of a move at the student's seat."""
         p = self._play(game_id, turn)
         if by_school:
             if p is None:
@@ -424,7 +431,7 @@ class Diary:
                 p.update(by="school", what=what, sure=True)
                 self.save()
         elif p is not None and p["by"] == "plugin":
-            if own == what:  # it was its own after all
+            if p.get("own") == what:  # it was its own after all
                 self._play_gone(p)
             elif not p["sure"] or p["what"] != what:
                 p.update(what=what, sure=True)

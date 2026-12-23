@@ -237,7 +237,7 @@ class ClubTable:
         self._busy_turn: str | None = None
         self._again = False
         self._framed_game: int | None = None  # the game whose rules the student has been given
-        self._own: tuple[Any, Any, str] | None = None  # its own move the school said nothing to: game, turn, what
+        self._own: tuple[Any, Any, str] | None = None  # the last move it chose itself: game, turn, what
         self._mind = asyncio.Lock()
         self._last_react_at = 0.0
         self._reacts_this_game = 0
@@ -745,7 +745,7 @@ class ClubTable:
                 others = "和".join(self._who(i) for i in range(len(seats)) if i != self.my_seat)
                 self._react_at(f"新的一局发好牌了，这局同桌是{others}。")
         elif kind == "bid":
-            self._made(self.journal and self.journal.game_id, {**e, "action": "bid"})
+            self._made(self._game_id, {**e, "action": "bid"})
             if self.journal:
                 self.journal.step(
                     e.get("turn"), seat, f"叫 {e.get('bid')} 分" if e.get("bid") else "不叫", e.get("auto")
@@ -767,7 +767,7 @@ class ClubTable:
                 )
         elif kind == "play":
             move = e.get("move") or {}
-            self._made(self.journal and self.journal.game_id, {**e, "action": "play"})
+            self._made(self._game_id, {**e, "action": "play"})
             if self.journal and isinstance(seat, int):
                 self.journal.play(e.get("turn"), seat, move, e.get("cardsLeft"), e.get("multiplier"), e.get("auto"))
             self._set_to_act((seat + 1) % 3 if isinstance(seat, int) else None, replayed)
@@ -776,7 +776,7 @@ class ClubTable:
                 who = "你" if seat == self.my_seat else self._who(seat)
                 self._react_at(f"{who}出了{what}，现在是 {e.get('multiplier')} 倍。")
         elif kind == "pass":
-            self._made(self.journal and self.journal.game_id, {**e, "action": "pass"})
+            self._made(self._game_id, {**e, "action": "pass"})
             if self.journal and isinstance(seat, int):
                 self.journal.step(e.get("turn"), seat, "不要", e.get("auto"))
             self._set_to_act((seat + 1) % 3 if isinstance(seat, int) else None, replayed)
@@ -785,14 +785,19 @@ class ClubTable:
         elif kind == "over":
             self._on_over(e.get("result") or {}, replayed)
 
+    @property
+    def _game_id(self) -> Any:
+        """The game going on here. After a restart its deal is not shown again: the diary knows which one it was."""
+        if self.journal is not None:
+            return self.journal.game_id
+        return (self._diary.open_game or {}).get("game") if self._diary is not None else None
+
     def _made(self, game_id: Any, step: Mapping[str, Any]) -> None:
         """The school's record of a step. At the student's seat it says who made the move: the school (`auto`: out of
         time, in trustee), the plugin, or the student itself."""
         if self._diary is None or self.my_seat is None or step.get("seat") != self.my_seat or game_id is None:
             return
-        turn = step.get("turn")
-        own = self._own[2] if self._own is not None and self._own[:2] == (game_id, turn) else None
-        self._diary.play_seen(game_id, turn, step_text(step), by_school=bool(step.get("auto")), own=own)
+        self._diary.play_seen(game_id, step.get("turn"), step_text(step), by_school=bool(step.get("auto")))
 
     def _look_back(self, yt: Mapping[str, Any]) -> None:
         """A turn shows the whole deal so far: what was missed while cut off stands there too."""
@@ -926,6 +931,9 @@ class ClubTable:
                 )
                 continue
             body = action_body(now, action)
+            self._own = now.get("gameId"), now.get("turn"), play_text(now, body)
+            if self._diary is not None:
+                self._diary.play_chose(*self._own)
             ack = await self._do_send(body)
             if ack.get("ok"):
                 if self._diary is not None:
@@ -933,8 +941,6 @@ class ClubTable:
                 return True
             err = _err(ack)
             code = err.get("code")
-            if code in NO_WORD:
-                self._own = (now.get("gameId"), now.get("turn"), play_text(now, body))
             if code == "illegal_move":
                 reason = str(err.get("reason") or err.get("message") or "")
                 retry = err.get("retry") if isinstance(err.get("retry"), dict) else None
@@ -951,11 +957,11 @@ class ClubTable:
         body = action_body(yt, fallback_turn(yt))
         move = yt.get("gameId"), yt.get("turn"), play_text(yt, body)
         if self._diary is not None:  # before it is sent: the next turn may be here before the school's word about it
-            self._diary.play_sent(*move)
+            self._diary.play_sent(*move, own=self._own[2] if self._own and self._own[:2] == move[:2] else None)
         ack = await self._do_send(body)
         code = _err(ack).get("code")
         if self._diary is not None:
-            self._diary.play_result(*move, True if ack.get("ok") else None if code in NO_WORD else False)
+            self._diary.play_result(*move[:2], True if ack.get("ok") else None if code in NO_WORD else False)
         if not ack.get("ok") and code not in ("stale_turn", "not_your_turn"):
             self._log(f"保底的一手也没交上：{code}")
             return code != "disconnected"

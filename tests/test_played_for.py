@@ -281,7 +281,7 @@ async def test_the_record_of_the_deal_says_it_was_the_school(at_table):
 async def test_only_what_it_was_given_is_crossed_out(at_table):
     def meanwhile(fake):
         t.diary.play_sent(1024, 4, "出 单牌（3）")  # one more
-        t.diary.play_result(1024, 1, "叫 0 分（不叫）", False)  # one taken back (no such order from the school)
+        t.diary.play_result(1024, 1, False)  # one taken back (no such order from the school)
         return GOOD
 
     t = await at_table(failed(), meanwhile, GOOD)
@@ -377,6 +377,17 @@ async def test_a_restart_after_a_move_of_the_school_was_told(at_table):
     assert t.told == [[BY_SCHOOL + "叫 0 分（不叫）"], []]
 
 
+@pytest.mark.parametrize("replayed", [False, True])
+async def test_the_school_plays_the_last_one_after_a_restart(at_table, replayed):
+    """No turn of its own comes any more, and the deal is not shown again."""
+    t = await at_table(GOOD)
+    await t.turn(1)
+    t.start()
+    await t.event(play(4, auto="timeout"), replayed)
+    await t.event(OVER, replayed)
+    assert t.results == [[BY_SCHOOL + "出 单牌（3）"]]
+
+
 async def test_killed_while_the_move_was_on_its_way(at_table):
     t = await at_table(failed(), GOOD)
 
@@ -461,6 +472,36 @@ async def test_its_own_move_was_the_one_that_counted(at_table, event_first):
         await t.event(play(1, OTHER))
     await t.turn(4)
     assert sent == [2, 1] and t.told == [[], []]
+
+
+@pytest.mark.parametrize("then", ["the word", "the next turn", "a restart"])
+async def test_its_own_move_after_one_for_it_got_lost(at_table, then):
+    """The plugin's never got there, the school asks again, and the word about its own comes late."""
+    moves = [{"id": 1, **MOVE}, {"id": 2, **OTHER}]
+    t = await at_table(failed(), "2. 单牌（4）", GOOD)
+    word, inner, sent = asyncio.Event(), t.table._send, []
+
+    async def send(body):
+        sent.append(body.get("moveId"))
+        if len(sent) == 1:
+            return no("disconnected")
+        t.table._send = inner
+        await word.wait()
+        return OK
+
+    t.table._send = send
+    await t.turn(1, moves=moves)
+    await t.turn(1, moves=moves)
+    if then == "a restart":
+        t.table.stop()
+        t.start()
+    await t.event(play(1, OTHER))
+    if then == "the word":
+        word.set()
+    await t.turn(4)
+    word.set()
+    await settle()
+    assert sent == [1, 2] and t.told == [[], [], []] and t.diary.plays(1024) == {}
 
 
 async def test_its_own_move_did_not_get_there(at_table):
