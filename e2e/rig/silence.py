@@ -85,29 +85,28 @@ async def nothing_said(rig: Rig) -> None:
     await a.say("/school square on")
 
 
-async def _next_try(rig: Rig, scene: str, seconds: float, since: int) -> list[dict]:
-    """The plugin tries again to send something back, this much later."""
+async def _next_try(rig: Rig, scene: str, seconds: float, since: int, title: str = "") -> list[dict]:
+    """The plugin tries again to send something back (the summary of this lesson), this much later."""
     await Clock.move(seconds)
 
     async def tried():
-        got = await rig.requests("a", scene, since)
-        return got or None
+        return [r for r in await rig.requests("a", scene, since) if title in new_text(r)]
 
-    return await until("又送了一次", tried, 40)
+    return await until("又送了一次", tried, 60)
 
 
 async def _never_answered(rig: Rig, title: str) -> None:
     """A lesson whose summary never got an answer: it goes along with a later step at school."""
     a = rig.a
     await Clock.move(61)
-    await rig.model(student="a", scenes=["class-summary"], mode="think", times=4)
+    await rig.model(student="a", scenes=["class-summary"], contains=title, mode="think", times=4)
     mark = await rig.mark()
     await rig.lesson(a, title=title)
     await rig.school("dismiss")
     await in_school(rig, "a", "下课了")
     await rig.online(a, "class", there=False)
     for seconds in (0, 61, 301, 901):
-        await _next_try(rig, "class-summary", seconds, mark)
+        await _next_try(rig, "class-summary", seconds, mark, title)
         mark = await rig.mark()
     await asyncio.sleep(1)
     await Clock.move(61)
@@ -128,7 +127,7 @@ async def nothing_said_school(rig: Rig) -> None:
     ):
         await Clock.move(61)
         for mode, scenes, times in rules:
-            await rig.model(student="a", scenes=scenes, mode=mode, times=times)
+            await rig.model(student="a", scenes=scenes, contains=title, mode=mode, times=times)
         mark = await rig.mark()
         await rig.lesson(a, title=title)
         await rig.school("dismiss")
@@ -137,7 +136,7 @@ async def nothing_said_school(rig: Rig) -> None:
         for _ in range(3):
             await Clock.move(400)
             await asyncio.sleep(4)
-        got = len(await rig.requests("a", "class-summary", mark))
+        got = len([r for r in await rig.requests("a", "class-summary", mark) if title in new_text(r)])
         need(got == n, f"{title}：小结送了 {got} 次，应当是 {n} 次")
 
     title = "小结一直没回应的课"
@@ -266,17 +265,17 @@ async def reload_unanswered(rig: Rig) -> None:
     title = "小结送到一半的课"
     await Clock.move(61)
     since = datetime.now(SCHOOL_TZ).isoformat()
-    await rig.model(student="a", scenes=["class-summary"], mode="hang", seconds=600, times=1)
+    await rig.model(student="a", scenes=["class-summary"], contains=title, mode="hang", seconds=600, times=1)
     mark = await rig.mark()
     await rig.lesson(a, title=title)
     await rig.school("dismiss")
-    await until("模型在想", lambda: rig.requests("a", "class-summary", mark))
+    await _next_try(rig, "class-summary", 0, mark, title)
     await a.reload()
     for _ in range(3):
         await Clock.move(400)
         await asyncio.sleep(4)
-    got = [(r["ok"], f"《{title}》" in new_text(r)) for r in await rig.requests("a", "class-summary", mark)]
-    need(got[-1:] == [(True, True)] and [ok for ok, _ in got].count(True) == 1, f"小结各次：{got}")
+    got = [r["ok"] for r in await rig.requests("a", "class-summary", mark) if title in new_text(r)]
+    need(got[-1:] == [True] and got.count(True) == 1, f"小结各次：{got}")
     await a.say("/school square on")
 
 
@@ -287,17 +286,19 @@ async def slow_host(rig: Rig) -> None:
     await a.say("/school square off")
     await rig.online(a, "square", there=False)
     await Clock.move(61)
-    await rig.model(student="a", scenes=["class-summary"], mode="error", times=1)
-    await rig.lesson(a, title="重启前没送回小结的课")
+    title = "重启前没送回小结的课"
+    await rig.model(student="a", scenes=["class-summary"], contains=title, mode="error", times=1)
+    mark = await rig.mark()
+    await rig.lesson(a, title=title)
     await rig.school("dismiss")
-    await in_school(rig, "a", "下课了")
+    await _next_try(rig, "class-summary", 0, mark, title)
     await rig.online(a, "class", there=False)
     before, mark = len(a.alerts()), await rig.mark()
     a.switch(loading="25")
     await a.crash()
     a.switch(loading="0")
-    await Clock.move(61)  # the summary is due, the chats are not there yet
-    await until("小结送回来了", lambda: rig.requests("a", "class-summary", mark), 60)
+    await Clock.move(61)  # the summary is due, the chats are there 25 seconds after the start
+    await _next_try(rig, "class-summary", 0, mark, title)
     await asyncio.sleep(3)  # a message to the owner waits two seconds
     need(a.alerts()[before:] == [], f"误报了：{a.alerts()[before:]}")
     await rig.lesson(a, title="重启后的课")

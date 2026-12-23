@@ -54,12 +54,13 @@ async def main(argv: list[str]) -> int:
 
 
 async def play(rig: Rig, names: list[str]) -> int:
-    import matrix  # noqa: F401  # the last: its last scenario looks at everything the others did
-    import silence  # noqa: F401  # these two add their scenarios to the others
+    import matrix  # noqa: F401  # these two add their scenarios to the others
+    import silence  # noqa: F401
     from scenarios import SCENARIOS
 
     bad = 0
-    for name, (title, scenario, alone) in SCENARIOS.items():
+    # The last one looks at everything the others did.
+    for name, (title, scenario, alone) in sorted(SCENARIOS.items(), key=lambda x: x[0] == "everything"):
         if name not in names if names else alone:
             continue
         started, was = time.monotonic(), bad
