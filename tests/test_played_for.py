@@ -213,7 +213,7 @@ async def test_what_the_school_wrote_down_is_what_is_told(at_table):
 
 
 @pytest.mark.parametrize("n", [2, 3])
-@pytest.mark.parametrize("bad", [failed, lambda: Unsaid(False), lambda: "", lambda: None])
+@pytest.mark.parametrize("bad", [failed, lambda: Unsaid(False), lambda: None])
 async def test_several_in_a_row_are_all_told(at_table, n, bad):
     t = await at_table(*[bad() for _ in range(n)], GOOD, GOOD)
     for k in range(n + 2):
@@ -309,6 +309,14 @@ async def test_an_answer_that_cannot_be_used_was_an_answer(at_table):
     await t.turn(4)
     await t.turn(7)
     assert t.told == [[], [BY_PLUGIN + "出 单牌（3）"], [], [], []]
+
+
+async def test_a_step_in_which_it_only_used_a_tool_told_it(at_table):
+    t = await at_table(failed(), "", GOOD, GOOD)  # "": no words, and a tool was used
+    for n, phase in ((1, "bid"), (4, "play"), (7, "play"), (10, "play")):
+        await t.turn(n, phase)
+    # The bid once; the card is a new one: the plugin played it because no words came.
+    assert t.told == [[], [BY_PLUGIN + "叫 0 分（不叫）"], [BY_PLUGIN + "出 单牌（3）"], []]
 
 
 # 10. its conversation cannot be opened

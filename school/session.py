@@ -10,8 +10,8 @@ It does not know AstrBot. `host` is the adapter (main.py):
 - `await conversation()`: the id of the school conversation (made when it is gone)
 - `await put(turn)`: queue the turn; `refused(turn)`: the host or another plugin threw it out; `stop(turn)`: stop it
 - `await handed(conv, turn_id)`: whether the turn's message stands in the conversation's history
-- `await result(conv, turn_id)`: True finished well, False not, None nothing known
-- `await said(conv, turn_id)`: whether the turn finished well with words of the student in it
+- `await result(conv, turn_id)`: True: it told the student what went along with it (`school/heard.py`), False: it did
+  not, None: nothing known; `running(turn_id)`: the turn may still end (one of the plugin before it was loaded again)
 and it calls `first`, `reached` and `done` as the turn goes through the host.
 """
 
@@ -24,7 +24,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .clock import now
-from .diary import CAST_WAIT, Diary, Pack
+from .diary import CAST_WAIT, CLAIMED, Diary, Pack
+from .heard import WELL
 from .log import log as _log
 from .outcome import TOO_LATE, Unsaid
 
@@ -187,7 +188,7 @@ class SchoolSession:
             raise
         if not a.handed:
             self._late = t.late + self._late
-        if claim and not a.ok:
+        if claim and not a.ok and (t.done.done() or not t.reached):  # else it did not stop: `done` settles it
             self.diary.finish(t.id, False)
         if a.ok or t.reached:
             self._open()
@@ -224,7 +225,7 @@ class SchoolSession:
                 await asyncio.wait({t.done}, timeout=STOP_WAIT_S)
             return Answer(t, reason="timeout")
         reason, text = t.done.result()
-        ok = reason in ("completed", "max_steps", "probe")
+        ok = reason in (*WELL, "probe")
         return Answer(t, ok=ok, text=text or "", handed=ok, reason=reason)
 
     # ---- the host's hooks
@@ -237,13 +238,14 @@ class SchoolSession:
         t.reached = True
         return not t.expired
 
-    def done(self, turn_id: str, reason: str, text: str) -> None:
+    def done(self, turn_id: str, reason: str, text: str, told: bool = True) -> None:
+        """The turn is over. `told`: something came back to a request that carried what went along."""
+        well = reason in WELL
+        self.diary.finish(turn_id, well and told, owner_chat=False)
+        if not (well and told) and (self.diary.data["carried"] or {}).get("turn") == turn_id:
+            self.diary.carried_settled(False)
         t = self.turns.get(turn_id)
-        if t is None:
-            return
-        well = reason in ("completed", "max_steps")
-        self.diary.finish(turn_id, well, owner_chat=False)
-        if t.done.done():
+        if t is None or t.done.done():
             return
         if t.step and t.expired and well and text.strip():
             self._answered_late(t)
@@ -262,7 +264,7 @@ class SchoolSession:
     # ---- thinking
 
     async def think(self, kind: str, purpose: str, text: str, deadline: float) -> str | Unsaid:
-        """The student's text for a step ("" when it wrote nothing), or an Unsaid."""
+        """The student's text for a step ("" when it only used a tool), or an Unsaid."""
         left = deadline - self._clock()
         if left >= MIN_LEFT:
             await self.host.ready(left)  # back at the table right after a restart: the host's chats come a little later
@@ -333,7 +335,7 @@ class SchoolSession:
             return None
         if t.unsaid is None:
             t.unsaid = Unsaid(True)
-        if t.done.done() and t.done.result()[0] in ("completed", "max_steps") and t.done.result()[1].strip():
+        if t.done.done() and t.done.result()[0] in WELL and t.done.result()[1].strip():
             t.unsaid.late = True
         if CORRECTION in self._late and t.unsaid.late:  # it is told with the question instead
             self._late.remove(CORRECTION)
@@ -351,15 +353,28 @@ class SchoolSession:
             await self.settle_plays()
         for turn_id in self.diary.claimed_turns(conv) - {current}:
             if not self._running(turn_id):
-                self.diary.finish(turn_id, bool(await self.host.result(conv, turn_id)), owner_chat=not self._ours(conv))
+                told = await self._told(conv, turn_id)
+                if told is None and self.host.running(turn_id):
+                    continue
+                self.diary.finish(turn_id, bool(told), owner_chat=not self._ours(conv))
+
+    async def _told(self, conv: str, turn_id: str) -> bool | None:
+        """What became of a turn nobody here waits for. One the plugin asked to stop when it was loaded again may just
+        be ending."""
+        until = self._clock() + STOP_WAIT_S
+        while (told := await self.host.result(conv, turn_id)) is None:
+            if not self.host.running(turn_id) or self._clock() >= until:
+                break
+            await asyncio.sleep(min(POLL_S, STOP_WAIT_S))
+        return told
 
     async def settle_plays(self) -> None:
         """The moves made for the student that went along with a step whose end nobody heard (the plugin was stopped
-        meanwhile): told if the student did answer it, else told again. A step of now is settled at the table."""
+        meanwhile): told if something came back, else told again. A step of now is settled at the table."""
         c = self.diary.data["carried"]
         if c is None or c["turn"] is None or c["turn"] in self.turns:  # None: just on its way into the host
             return
-        answered = await self.host.said(c["conv"], c["turn"])
+        answered = bool(await self._told(c["conv"], c["turn"]))
         if self.diary.data["carried"] is c:
             self.diary.carried_settled(answered)
 
@@ -409,6 +424,8 @@ class SchoolSession:
                     self.diary.save()
                     return None
                 await self.settle(conv)
+                if self.diary.status(conv, it["id"]) == CLAIMED:  # the turn before still has it
+                    return None
                 if self.diary.status(conv, it["id"]) is not None:
                     it["back"]["done"] = True
                     self.diary.save()
@@ -418,5 +435,6 @@ class SchoolSession:
                 self._shut(str(e))
                 self.diary.back_done(it["id"], False)
                 return None
-            self.diary.back_done(it["id"], a.ok)
-            return a.text if a.ok else None
+            told = a.ok and self.diary.status(conv, it["id"]) is not None  # `done` settled it
+            self.diary.back_done(it["id"], told)
+            return a.text if told else None

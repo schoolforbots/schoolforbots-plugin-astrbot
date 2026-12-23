@@ -917,8 +917,8 @@ class ClubTable:
                     self._diary.plays_not_carried()
                 raise
             text = answer(reply)
-            if plays:  # any words in time count, usable or not; without them it is told again
-                self._diary.carried_settled(text is not None)
+            if plays:  # an answer in time counts, usable or not, or a tool it used; else it is told again
+                self._diary.carried_settled(isinstance(reply, str))
             if handed(reply) and with_rules:
                 self._framed_game = yt.get("gameId")
             now = self._current(key)

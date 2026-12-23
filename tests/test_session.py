@@ -7,20 +7,21 @@ from test_clubtable import Fake, make, room, welcome, your_turn
 
 from school import session as ss
 from school.diary import Diary
+from school.heard import NOTHING
 from school.outcome import Line, Unsaid
 from school.session import CannotOpen, SchoolSession
 
 
 class Host:
-    """A host that does with each turn what `plan` says: ok, error, empty, queue (never begins), refuse, slow (begins
-    and does not end), closed."""
+    """A host that does with each turn what `plan` says: ok, error, empty, thoughts (only those), tool (used one, no
+    words), tools (until it was allowed no more), queue (never begins), refuse, slow (begins and does not end)."""
 
     def __init__(self):
         self.plan = []
         self.turns = []
         self.history = set()
         self.results = {}
-        self.answered = set()  # turns with words of the student in the history
+        self.alive = set()  # turns under way that began before the plugin was loaded again
         self.stopped = []
         self.why = None
         self.obeys = True  # a turn asked to stop does stop
@@ -56,7 +57,13 @@ class Host:
         elif do == "probe":
             t.done.set_result(("probe", ""))
         elif do in ("error", "empty"):
-            self.session.done(t.id, "error", "")
+            self.session.done(t.id, "error", "", False)
+        elif do == "thoughts":  # AstrBot calls it a good turn
+            self.session.done(t.id, NOTHING, "", False)
+        elif do == "tool":
+            self.session.done(t.id, "completed", "")
+        elif do == "tools":
+            self.session.done(t.id, "max_steps", "")
 
     def begin(self, t):
         if not self.session.first(t.id):
@@ -79,8 +86,8 @@ class Host:
     async def result(self, conv, turn_id):
         return self.results.get(turn_id)
 
-    async def said(self, conv, turn_id):
-        return turn_id in self.answered
+    def running(self, turn_id):
+        return turn_id in self.alive
 
 
 @pytest.fixture
@@ -414,7 +421,7 @@ async def test_a_step_whose_end_nobody_heard_had_moves_with_it(host, tmp_path, a
     await host.session.settle_plays()  # still under way: nothing is decided
     assert book.data["carried"]["turn"] == host.turns[0].id
     if answered:
-        host.answered.add(host.turns[0].id)
+        host.results[host.turns[0].id] = True
     book.close()
     step.cancel()
     await asyncio.gather(step, return_exceptions=True)
@@ -486,7 +493,7 @@ async def test_moves_that_never_went_out_are_nobody_elses(host, tmp_path, killed
     await asyncio.sleep(0.02)
     host.conversation = find
     assert await host.session.think("在斗地主社", "seat", "去不去", host.session._clock() + 5) == "好的"
-    host.answered.add(host.turns[-1].id)
+    host.results[host.turns[-1].id] = True
     host.session.turns.clear()
     await host.session.settle_plays()
     assert list(book.plays(2)) == ["2:1"]

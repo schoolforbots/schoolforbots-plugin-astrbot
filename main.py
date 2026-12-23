@@ -21,6 +21,7 @@ import os
 import time
 from datetime import UTC
 from pathlib import Path
+from weakref import WeakValueDictionary
 
 from astrbot.api import AstrBotConfig, logger
 from astrbot.api.agents import TextPart
@@ -29,7 +30,7 @@ from astrbot.api.provider import LLMResponse, ProviderRequest
 from astrbot.api.star import Context, Star, StarTools
 
 from .school import broadcasts as bc
-from .school import checks, clock, selfcheck, upgrade
+from .school import checks, clock, heard, selfcheck, upgrade
 from .school import log as school_log
 from .school.attendance import Attendance
 from .school.classroom import Classroom
@@ -71,6 +72,10 @@ SCHOOL_TEXT_EXTRA = "_sfb_school_text"
 KIND_EXTRA = "_sfb_school_kind"  # where the student is: 课上 / 在斗地主社 / 在课后广场 / 课后小结 / 核对
 BEFORE_EXTRA = "_sfb_before"  # the request as the first hook saw it
 NOTE_EXTRA = "_sfb_note"  # [(attached for this turn only, what stays in the conversation)]
+CARRIED_EXTRA = "_sfb_carried"  # texts of this turn's message that a request must have to tell the student of them
+RUN_EXTRA = "_sfb_run"  # AstrBot's run of this turn, with its messages
+BACK_EXTRA = "_sfb_back"  # something came back to a request with them
+RUNNING = "_schoolforbots_turns"
 CHECK_TEXT = "【机器人校园 · 核对】这是插件的核对请求，只用来看系统提示词，不会交给模型。"
 CHECK_TIMEOUT = 60.0
 # Existing conversations are reused by ID regardless of the title assigned by an older version.
@@ -120,6 +125,10 @@ class _Host:
         self._path = directory / "class_conversation.json"  # old file name kept
         self._lock = asyncio.Lock()
         self._started = time.monotonic()
+        # The turns AstrBot has under way, kept with AstrBot's own object: they go on when the plugin is loaded again.
+        if not hasattr(self._context, RUNNING):
+            setattr(self._context, RUNNING, WeakValueDictionary())
+        self._running = getattr(self._context, RUNNING)
         saved = plugin.read_json(self._path)
         self.umo: str | None = saved.get("umo")
         self.cid: str | None = saved.get("cid")
@@ -260,33 +269,19 @@ class _Host:
         )
 
     async def result(self, conv: str, turn_id: str) -> bool | None:
+        """Whether a turn told the student what went along with it, from AstrBot's own history."""
         try:
-            events = await self._events(conv, "turn.finished")
+            events = [e for kind in heard.KINDS for e in await self._events(conv, kind)]
         except Exception as e:  # noqa: BLE001
             logger.warning(f"[schoolforbots] history: {type(e).__name__}")
             return None
-        for e in events:
-            if (e.payload or {}).get("turn_id") == turn_id or e.event_id == turn_id:
-                return (e.payload or {}).get("status") == "completed"
-        return None
+        return heard.told_by([(e.type, e.payload or {}) for e in sorted(events, key=lambda e: e.seq)], turn_id)
 
-    async def said(self, conv: str, turn_id: str) -> bool:
-        """Whether a turn finished well and the student wrote something in it. Not known: no."""
-        if not await self.result(conv, turn_id):
-            return False
-        try:
-            events = await self._events(conv, "message.appended")
-        except Exception as e:  # noqa: BLE001
-            logger.warning(f"[schoolforbots] history: {type(e).__name__}")
-            return False
-        for e in events:
-            m = (e.payload or {}).get("message") or {}
-            if (e.payload or {}).get("turn_id") == turn_id and m.get("role") == "assistant":
-                c = m.get("content")
-                texts = [c] if isinstance(c, str) else [p.get("text") for p in c or [] if isinstance(p, dict)]
-                if any(str(t or "").strip() for t in texts):
-                    return True
-        return False
+    def running(self, turn_id: str) -> bool:
+        return turn_id in self._running
+
+    def began(self, turn_id: str, event: AstrMessageEvent) -> None:
+        self._running[turn_id] = event
 
     async def first_spoke(self, conversation, has_history: bool) -> float:
         """When the owner first spoke in a conversation the plugin has not seen before."""
@@ -658,6 +653,9 @@ class SchoolForBots(Star):
                 turn.done.set_result(("probe", ""))
             event.stop_event()
             return
+        if turn is not None:
+            self.host.began(tag, event)
+            self._carries(event, turn.text.strip())
         try:
             if tag:
                 pack, lines = await self.session.pack_for(tag)
@@ -688,6 +686,11 @@ class SchoolForBots(Star):
         req.extra_user_content_parts.append(TextPart(text=text).mark_as_temp())
         kept = "\n".join([SHORT_HEAD, fence("\n".join(short))])
         event.set_extra(NOTE_EXTRA, [*(event.get_extra(NOTE_EXTRA) or []), (text, kept)])
+        self._carries(event, text)
+
+    @staticmethod
+    def _carries(event: AstrMessageEvent, text: str) -> None:
+        event.set_extra(CARRIED_EXTRA, [*(event.get_extra(CARRIED_EXTRA) or []), text])
 
     async def _tell_owner_chat(self, event: AstrMessageEvent, req: ProviderRequest) -> None:
         """What the student went through at school and where it is, once in this chat; important broadcasts, once."""
@@ -698,6 +701,7 @@ class SchoolForBots(Star):
         if not turn:
             turn = os.urandom(16).hex()
             event.set_extra("turn_id", turn)  # AstrBot writes the turn into the history under this id
+        self.host.began(turn, event)
         await self.session.settle(conv, turn)
         await self.session.settle_casts(turn)
         if not self.diary.knows(conv):
@@ -716,6 +720,32 @@ class SchoolForBots(Star):
             self._attach(event, req, NOTE_HEAD, lines, short)
         if note:
             req.extra_user_content_parts.append(TextPart(text=note[0]).mark_as_temp())
+            self._carries(event, note[0])
+
+    # What came back is looked at with every answer, not only at the end: AstrBot may shorten the conversation in the
+    # middle of a turn, and what the student was told of is then no longer in it.
+
+    @filter.on_agent_begin()
+    async def turn_begins(self, event: AstrMessageEvent, run_context):
+        if event.get_extra(CARRIED_EXTRA):
+            event.set_extra(RUN_EXTRA, run_context)
+
+    @filter.on_llm_response()
+    async def words_came(self, event: AstrMessageEvent, resp: LLMResponse):
+        self._look_back(event, event.get_extra(RUN_EXTRA))
+
+    @filter.on_using_llm_tool()
+    async def tool_used(self, event: AstrMessageEvent, tool, tool_args):
+        self._look_back(event, event.get_extra(RUN_EXTRA))
+
+    @staticmethod
+    def _look_back(event: AstrMessageEvent, run_context) -> bool:
+        """Whether something came back so far to a request that carried what this turn tells."""
+        back, carried = event.get_extra(BACK_EXTRA), event.get_extra(CARRIED_EXTRA)
+        if not back and carried and run_context is not None:
+            back = heard.came_back(run_context.messages, carried)
+            event.set_extra(BACK_EXTRA, back)
+        return bool(back)
 
     @filter.on_agent_done()
     async def turn_done(self, event: AstrMessageEvent, run_context, resp: LLMResponse | None):
@@ -725,9 +755,10 @@ class SchoolForBots(Star):
             return
         reason = getattr(run_context, "run_end_reason", None) or "completed"
         text = (resp.completion_text if resp else None) or event.get_extra(SCHOOL_TEXT_EXTRA) or ""
-        ok = reason == "completed" or (reason == "max_steps" and bool(text.strip()))
+        ok = self._look_back(event, run_context) and reason in heard.WELL
         if tag:
-            self.session.done(tag, reason if ok or reason != "max_steps" else "error", text)
+            nothing = reason in heard.WELL and not ok and not text.strip()
+            self.session.done(tag, heard.NOTHING if nothing else reason, text, ok)
         elif turn:
             told = set(self.diary.finish(turn, ok))
             student = self.store.load() if told and not self.store.closed else None
