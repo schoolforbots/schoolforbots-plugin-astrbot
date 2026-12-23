@@ -358,9 +358,7 @@ class SchoolForBots(Star):
         self.diary.square_cut()  # it was there when the plugin was killed: the visit goes on if it is back soon
         if self.diary.damaged:
             self.alert(DAMAGED)
-        student = self.store.load()
-        if student is not None:
-            upgrade.take_over(self.diary, student, clock.now())
+        upgrade.take_over(self.diary, self.store.load(), clock.now())
         if self.diary.data["notes"] is None and not self.settings.owner_notes():
             self.diary.data["notes"] = False  # turned off in an older version: that counts as confirmed
             self.diary.save()

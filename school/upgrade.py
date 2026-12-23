@@ -34,11 +34,15 @@ def lesson_facts(summary: dict) -> dict:
     return {"what": f"{where}的{what}" if where else what, "teacher": teacher or ""}
 
 
-def take_over(diary: Diary, student: Any, now: float) -> None:
-    """Once: `imported` stays in the diary."""
+def take_over(diary: Diary, student: Any | None, now: float) -> None:
+    """Once, at the first start: `imported` stays in the diary. Without a student there is nothing of an older version,
+    and what comes later the diary keeps by itself."""
     if diary.data.get("imported"):
         return
     diary.data["imported"] = True
+    if student is None:
+        diary.save()
+        return
     conv = diary.data["school_conv"]
     for s in student.summaries or []:
         end = parse_time(s.get("endedAt")) or _end_of(diary, s.get("date"), now)
