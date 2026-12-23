@@ -169,8 +169,7 @@ async def test_thrown_out_twice_means_it_cannot_be_opened(host):
 async def test_opening_is_really_tried(host):
     assert await host.session.can_open() is None
     assert [t.probe for t in host.turns] == [True] and host.history == set()
-    assert await host.session.can_open() is None and len(host.turns) == 1  # just opened
-    host.skip += 120
+    assert await host.session.can_open() is None and len(host.turns) == 2  # every time, also right after
     host.plan = ["refuse", "refuse"]
     assert "打不开" in await host.session.can_open()
     assert "打不开" in await host.session.can_open() and len(host.alerts) == 1

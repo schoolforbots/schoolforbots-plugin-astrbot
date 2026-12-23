@@ -30,7 +30,6 @@ from .outcome import TOO_LATE, Unsaid
 POLL_S = 0.5
 STOP_WAIT_S = 3.0  # a turn asked to stop is given this long to be over
 PROBE_S = 20.0
-OPENED_FOR = 60.0  # it opened this recently: no need to try again
 SHUT_FOR = 600.0
 LOST_S = 120.0  # queued this long and the host never began it: it is not coming
 FAILS_ALERT = 3
@@ -94,7 +93,6 @@ class SchoolSession:
         self._late: list[str] = []  # corrections for the next step
         self._misses = 0  # steps in a row the host never began
         self._fails = 0
-        self._opened_at = float("-inf")
         self._shut_until = 0.0
         self._why: str | None = None
         self._opening = asyncio.Lock()
@@ -106,10 +104,7 @@ class SchoolSession:
     async def can_open(self) -> str | None:
         """Really opens it (a turn that stops before the model): why not, in words for the owner, or None."""
         async with self._opening:
-            t = self._clock()
-            if t - self._opened_at < OPENED_FOR and self.host.closed() is None:
-                return None
-            if self._why is not None and t < self._shut_until and self._why == NOT_BEGUN:
+            if self._why is not None and self._clock() < self._shut_until and self._why == NOT_BEGUN:
                 return self._why
             try:
                 await self.host.ready()
@@ -127,7 +122,6 @@ class SchoolSession:
 
     def _shut(self, why: str) -> None:
         self._why = why
-        self._opened_at = float("-inf")
         self._shut_until = self._clock() + SHUT_FOR
         if self.diary.notice("session"):
             self._alert(why)
@@ -136,7 +130,6 @@ class SchoolSession:
         self._why = None
         self._shut_until = 0.0
         self._misses = 0
-        self._opened_at = self._clock()
         self.diary.over("session")
 
     @property
@@ -146,7 +139,6 @@ class SchoolSession:
     def _missed(self) -> None:
         """The host never began a step. Twice in a row: it cannot be opened."""
         self._misses += 1
-        self._opened_at = float("-inf")
         if self._misses >= 2:
             self._shut(NOT_BEGUN)
 
