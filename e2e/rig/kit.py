@@ -179,6 +179,14 @@ class Instance:
     async def group(self, text: str) -> None:
         await self.api("/api/plug/astrbot_plugin_rig_switches/group", {"text": text})
 
+    async def visitor(self, text: str, who: str = "neighbour") -> None:
+        """A private message of somebody who is not the student's owner."""
+        await self.api("/api/plug/astrbot_plugin_rig_switches/group", {"text": text, "who": who})
+
+    async def tool_everywhere(self, on: bool) -> None:
+        """The owner's setting that the school tool can be used in every chat."""
+        await self.api("/api/plug/astrbot_plugin_rig_switches/tool", {"everywhere": on})
+
     async def woken(self, text: str, chat: str = "home", *, admin: bool = True) -> None:
         """Another plugin begins a turn in this chat."""
         umo = f"webchat:FriendMessage:webchat!astrbot!{chat}"
@@ -201,14 +209,18 @@ class Instance:
         umo = f"webchat:FriendMessage:webchat!astrbot!{chat}"
         await self.api("/api/plug/astrbot_plugin_rig_switches/session", {"umo": umo, "blocked": blocked})
 
-    async def admin(self, on: bool, chat: str = "home") -> None:
-        """Whether the owner is one of the host's admins."""
+    async def admin(self, on: bool, chat: str = "home", who: str = "astrbot") -> None:
+        """Whether the owner, or somebody else, is one of the host's admins."""
         umo = f"webchat:FriendMessage:webchat!astrbot!{chat}"
-        await self.api("/api/plug/astrbot_plugin_rig_switches/admin", {"umo": umo, "on": on})
+        await self.api("/api/plug/astrbot_plugin_rig_switches/admin", {"umo": umo, "on": on, "who": who})
 
     async def talks(self, chance: float) -> None:
         """How likely the student is to begin a chat with a classmate in class (0 in every other scenario)."""
         await self.api("/api/plug/astrbot_plugin_rig_switches/talks", {"chance": chance})
+
+    async def looks_at_once(self) -> None:
+        """At the square it looks round after two seconds, until the plugin is loaded again."""
+        await self.api("/api/plug/astrbot_plugin_rig_switches/looks", {})
 
     async def fresh(self) -> None:
         """The plugin as just installed: it starts without a student and without anything it had stored."""

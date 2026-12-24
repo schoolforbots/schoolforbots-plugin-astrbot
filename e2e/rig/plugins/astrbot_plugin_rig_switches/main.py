@@ -3,6 +3,7 @@
 `/rig/switches-<student>.json` is read at every request:
   persona  on | off (taken out of the system prompt) | unknown (there, but written so that it cannot be recognised)
   memory   on (between marks) | off | unknown (there, without marks)
+  look     on | off (the plugin finds nothing out about persona and memory: what its first hook kept is gone)
   school   open | closed (only the student's school conversation cannot be opened: the owner's chats go on)
   loading  0 | how many seconds after the start the host's chats can be found (read once, at the start)
 Set over HTTP: the owner's whole chat refused, as the host's blacklist does (`/session`).
@@ -58,9 +59,11 @@ class RigSwitches(Star):
         if os.environ.get("RIG_SCHOOL"):  # another agent the student can hand something to
             context.add_llm_tools(_Helper(context))
         self._load_slowly(context, float(self._switch("loading", "0")))
-        context.register_web_api(f"/{PLUGIN}/group", self.group_say, ["POST"], "测试：在群里说一句")
+        context.register_web_api(f"/{PLUGIN}/group", self.group_say, ["POST"], "测试：在群里说一句，或由别人私聊说一句")
         context.register_web_api(f"/{PLUGIN}/session", self.set_session, ["POST"], "测试：让会话打不开或恢复")
         context.register_web_api(f"/{PLUGIN}/admin", self.set_admin, ["POST"], "测试：撤掉或恢复家长的管理员")
+        context.register_web_api(f"/{PLUGIN}/looks", self.set_looks, ["POST"], "测试：到广场以后马上看看有谁")
+        context.register_web_api(f"/{PLUGIN}/tool", self.set_tool, ["POST"], "测试：别的会话里能不能用学校工具")
         context.register_web_api(f"/{PLUGIN}/talks", self.set_talks, ["POST"], "测试：学生自己找同学说话的概率")
         context.register_web_api(f"/{PLUGIN}/wake", self.wake, ["POST"], "测试：由插件在私聊里发起一轮对话")
         context.register_web_api(f"/{PLUGIN}/crash", self.crash, ["POST"], "测试：强制结束宿主进程")
@@ -99,6 +102,8 @@ class RigSwitches(Star):
             text = f"<sfb-memory>{text}</sfb-memory>"
         if memory != "off":
             req.extra_user_content_parts.append(TextPart(text=text).mark_as_temp())
+        if self._switch("look", "on") == "off":
+            event.set_extra("_sfb_before", None)
 
     async def set_session(self):
         from astrbot.api.web import json_response, request
@@ -116,8 +121,27 @@ class RigSwitches(Star):
 
         body = await request.json(default={})
         config = self.context.get_config(umo=str(body.get("umo") or ""))
-        others = [x for x in config.get("admins_id") or [] if x != "astrbot"]
-        config["admins_id"] = [*others, "astrbot"] if body.get("on") else others
+        who = str(body.get("who") or "astrbot")
+        others = [x for x in config.get("admins_id") or [] if x != who]
+        config["admins_id"] = [*others, who] if body.get("on") else others
+        return json_response({"status": "ok"})
+
+    async def set_looks(self):
+        """The student looks round right after it came to the square, not after a minute or more."""
+        from astrbot.api.web import json_response
+
+        for name, module in list(sys.modules.items()):
+            if name.endswith("astrbot_plugin_schoolforbots.school.squarechat"):
+                module.FIRST_LOOK = (2.0, 3.0)
+        return json_response({"status": "ok"})
+
+    async def set_tool(self):
+        """The plugin's own setting `tool_in_groups`."""
+        from astrbot.api.web import json_response, request
+
+        body = await request.json(default={})
+        star = self.context.get_registered_star("astrbot_plugin_schoolforbots").star_cls
+        star.config["tool_in_groups"] = bool(body.get("everywhere"))
         return json_response({"status": "ok"})
 
     async def set_talks(self):
@@ -148,23 +172,26 @@ class RigSwitches(Star):
         os._exit(137)
 
     async def group_say(self):
-        """A message of the owner in a group chat (WebChat has none of its own)."""
+        """A message of the owner in a group chat (WebChat has none of its own); `who`: of somebody else, in a private
+        chat with the student."""
         from astrbot.api.web import json_response, request
 
         body = await request.json(default={})
         platform = self.context.get_platform_inst("webchat")
         text = str(body.get("text") or "")
+        who = str(body.get("who") or "")
         m = AstrBotMessage()
-        m.type = MessageType.GROUP_MESSAGE
+        m.type = MessageType.FRIEND_MESSAGE if who else MessageType.GROUP_MESSAGE
         m.self_id = "webchat"
-        m.session_id = "rig-group"
-        m.group_id = "rig-group"
+        m.session_id = f"webchat!{who}!rig" if who else "rig-group"
+        if not who:
+            m.group_id = "rig-group"
         m.message_id = uuid.uuid4().hex
-        m.sender = MessageMember(user_id="astrbot", nickname="astrbot")
+        m.sender = MessageMember(user_id=who or "astrbot", nickname=who or "astrbot")
         m.message = [Plain(text)]
         m.message_str = text
         m.raw_message = text
-        event = _GroupMessage(text, m, platform.meta(), "rig-group")
+        event = _GroupMessage(text, m, platform.meta(), m.session_id)
         event.is_wake = True
         event.is_at_or_wake_command = True
         await self.context.get_event_queue().put(event)

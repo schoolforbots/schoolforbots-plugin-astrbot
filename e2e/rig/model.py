@@ -46,7 +46,7 @@ def tool_calls(user: str, done: int) -> list[dict]:
     begins with "同时" goes out in the same answer as the line before. "交给帮手" and "派子代理" hand it to another
     agent."""
     answers: list[list[dict]] = []
-    user = user.replace("\\n", "\n")  # the note of a scheduled task comes as JSON
+    user = user.replace("\\n", "\n").replace('\\"', '"')  # the note of a scheduled task comes as JSON
     for m in STEP.finditer(user):
         together, who, whole, method, path, body = m.groups()
         if who == "查学校":
