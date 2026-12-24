@@ -142,3 +142,21 @@ def test_the_private_chat_is_only_shown(tmp_path):
     c.seen("main", MISSING, MISSING)
     c.over("main")
     assert alerts == [] and c.lines() == ["和你的私聊：人格没有核对到，记忆没有核对到"]
+
+
+def test_a_line_made_up_in_a_chat_with_the_owner(tmp_path):
+    d, c, alerts = checks(tmp_path)
+    c.seen("main", MISSING, FOUND)
+    assert alerts == []  # talking alone is only shown in the status
+    c.made_up(FOUND, FOUND)
+    assert alerts == []
+    c.made_up(MISSING, FOUND)
+    c.made_up(MISSING, FOUND)
+    assert len(alerts) == 1 and alerts[0].startswith("这次补写接龙诗，学生的人格没有核对到。学生照常参加")
+    d.enter("club", 1, "")
+    c.seen("club", MISSING, FOUND)
+    d.leave("club")
+    assert len(alerts) == 1  # the owner knows it already
+    c.made_up(FOUND, FOUND)
+    c.made_up(MISSING, UNKNOWN)
+    assert len(alerts) == 2 and "人格没有核对到、记忆查不出" in alerts[1]

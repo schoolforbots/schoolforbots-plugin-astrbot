@@ -1,8 +1,8 @@
 """What the student went through at school, and which conversations it has been told in: one student in every
 conversation, told of each thing once.
 
-- An experience is a lesson, a game or a visit to the square that is over; a state is being at one of them, or having
-  left it. Both are told once per conversation; an important broadcast once per student.
+- An experience is a lesson, a game or a visit to the square that is over, or a line made up in a poem; a state is being
+  at one of the places, or having left it. Both are told once per conversation; an important broadcast once per student.
 - Before something is attached to a turn it is claimed, on disk. The turn went well: told. It failed or was stopped: the
   claim is released, and it is attached again next time. No word about the turn (a restart, another plugin stopped it):
   the caller looks the turn up in the host's own records when the conversation is used next.
@@ -19,7 +19,7 @@ import json
 import os
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, tzinfo
+from datetime import UTC, date, datetime, tzinfo
 from pathlib import Path
 from typing import Any
 
@@ -85,6 +85,7 @@ def _empty() -> dict:
         "plays": [],  # moves made for the student that it has not been told of (see "a move made for the student")
         "carried": None,  # the moves given with the step under way: {"plays", "conv", "turn"}
         "seeing": {},  # place -> what was found of persona and memory in the activity going on (only for the owner)
+        "lines": [],  # lines of the poetry club's chain whose outcome is not known (`chain.py`)
         "position": None,  # how far the lesson going on has been written into the school conversation
         "notices": {},  # reasons the owner has been told of and that are not over
         "checks": [],
@@ -239,6 +240,18 @@ class Diary:
         self.save()
         return it
 
+    def comes_from(self, item_id: str, conv: str) -> None:
+        """It turned out which conversation an experience comes from: that one need not hear of it, the one it was put
+        down to does."""
+        it = self.item(item_id)
+        if it is None or it["conv"] == conv:
+            return
+        if it["conv"] and self.status(it["conv"], item_id) == SKIP:
+            del self.data["told"][it["conv"]][item_id]
+        it["conv"] = conv
+        self._mark(conv, item_id, SKIP)
+        self.save()
+
     def enter(self, place: str, act: Any, what: str) -> None:
         """The student is at a place now. Whatever it was still said to be at there is over."""
         for s in self.data["states"]:
@@ -270,6 +283,13 @@ class Diary:
     @property
     def tz(self) -> tzinfo:
         return self._tz()
+
+    def now(self) -> float:
+        return self._clock()
+
+    def today(self) -> str:
+        """The date at school, by the plugin's own clock."""
+        return self._local(self._clock()).date().isoformat()
 
     # ---- a lesson
 
@@ -806,6 +826,13 @@ class Diary:
                 return f"{self._span(i)} 去了课后广场，没和谁聊上天"
             who = f"和{'、'.join(mates)}聊天" if mates else "没和谁聊上天"
             return f"{self._span(i)} 去了课后广场，{who}，你说了 {f['said']} 句"
+        if i["kind"] == "makeup":
+            at, day = self._local(i["end"]), date.fromisoformat(f["date"])
+            this = self._local(self._clock()).year
+            when = f"{'' if at.year == this else f'{at.year} 年 '}{at.month} 月 {at.day} 日"
+            of = f"{'' if day.year == this else f'{day.year} 年 '}{day.month} 月 {day.day} 日"
+            line = f"给 {of}的接龙诗《{f['topic']}》补写了第 {f['index']} 句：“{f['text']}”。"
+            return f"{when}，你在古诗词社{line}"
         mates = f"同桌：{'、'.join(f['mates'])}" if f.get("mates") else ""
         return f"{self._ended(i)} 打完一局斗地主：{f['line']}{mates}"
 
