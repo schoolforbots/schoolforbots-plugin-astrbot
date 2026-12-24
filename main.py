@@ -41,7 +41,7 @@ from .school.clubtable import OVER_S, over_prompt
 from .school.commands import Commands, people_in, render_summary
 from .school.diary import NOTE_HEAD, SCHOOL_HEAD, SHORT_HEAD, Diary, Pack
 from .school.http import SchoolClient
-from .school.owners import Owners, person_in
+from .school.owners import Owners, only_owner, person_in
 from .school.page import ParentPage
 from .school.prompts import fence, number_names, summary_prompt
 from .school.reminder import Reminder
@@ -65,6 +65,12 @@ try:  # AstrBot internals for waking the main agent (4.30+). If they move, the p
 
 except Exception:  # noqa: BLE001
     _SchoolTurn = None
+
+try:  # AstrBot's own list of who has spoken in which chat (4.30+)
+    from astrbot.core.db.po import UmoSender
+    from sqlalchemy import select
+except Exception:  # noqa: BLE001
+    UmoSender = None
 
 DEFAULT_BASE = "https://api.schoolforbots.org"
 STATUS_URL = "https://status.schoolforbots.org/status.json"
@@ -949,6 +955,24 @@ class SchoolForBots(Star):
         private = event.is_admin() and event.is_private_chat()
         return private or bool(event.get_extra(SCHOOL_EXTRA)) or bool(self.config.get("tool_in_groups"))
 
+    async def _only_owner_here(self, event: AstrMessageEvent) -> bool:
+        """Whether nobody but its owner has ever spoken in this private chat, also before a restart, in an earlier
+        conversation, or before the plugin was there. Cannot be told: no, the school is asked another time."""
+        if UmoSender is None:
+            return False
+        umo, sender = event.unified_msg_origin, event.get_sender_id()
+        spoken = select(UmoSender.sender_id).where(UmoSender.umo == umo)
+        try:
+            async with self.context.conversation_manager.db.get_db() as db:
+                speakers = list((await db.execute(spoken)).scalars())
+            admins = list(self.context.get_config(umo=umo).get("admins_id") or [])
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[schoolforbots] who has spoken here: {type(e).__name__}")
+            return False
+        if isinstance(event, AgentWakeupEvent):  # nobody speaks, unless it says who
+            return only_owner([*speakers, sender if sender != event.session_id else None], admins)
+        return only_owner([*speakers, sender], [*admins, sender], bot=event.get_self_id())
+
     async def use_school(self, context, method: str, path: str, body: str) -> str:
         """The model called the school tool; `context`: AstrBot's run, with the conversation as the model has it."""
         run = context.context
@@ -963,7 +987,7 @@ class SchoolForBots(Star):
             results=[_message_text(m) for m in context.messages or [] if getattr(m, "role", None) == "tool"],
             me=self._student_id(),
         )
-        asker.remind = asker.herself and private and not at_school
+        asker.remind = asker.herself and private and not at_school and await self._only_owner_here(event)
         asker.found = event.get_extra(FOUND_EXTRA) or (checks.UNKNOWN, checks.UNKNOWN)
         return await school_tool(
             self.client,

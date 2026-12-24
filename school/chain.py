@@ -212,7 +212,7 @@ class Asker:
     conv: str | None = None  # the conversation
     herself: bool = False  # the student itself in its own conversation, not an agent it handed something to
     results: list[str] = field(default_factory=list)  # the tools' results the student has read there, oldest first
-    remind: bool = False  # a private chat with the owner: a reminder of the school may be given here
+    remind: bool = False  # a private chat only the owner speaks in: a reminder of the school may be given here
     me: int | None = None  # the student number
     found: tuple[str, str] | None = None  # what was found of its persona and memory in this turn: only for the owner
 
