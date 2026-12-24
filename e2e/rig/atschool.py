@@ -187,6 +187,13 @@ async def other_line(rig: Rig, school: School, day: str, chars: int | None = Non
         need(r.status == 201, f"同学没有写成：{r.status} {await r.text()}")
 
 
+async def leave_poems(rig: Rig, school: School, count: int) -> None:
+    """A classmate begins as many poems, one a day: the student is reminded of each poem only once, and the scenarios
+    after this need some as well."""
+    for _ in range(count):
+        await other_line(rig, school, await school.morning())
+
+
 async def settled(x: Instance) -> bool:
     return not x.file("diary.json").get("lines")
 
@@ -369,6 +376,7 @@ async def chain_passed_on(rig: Rig) -> None:
         await reads("后来才设成管理员，定时任务", lambda t: a.scheduled(t, "rig", of="neighbour"), given=True)
     finally:
         await a.admin(False, who="neighbour")
+    await leave_poems(rig, school, 3)
 
 
 @scenario("chain_makeup", "找、看、补一句；另外三段对话各知道一次，重启不重复", alone="school")
@@ -769,6 +777,7 @@ async def chain_known_later(rig: Rig) -> None:
     await school.morning()
     await make_up()
     need(len(a.alerts()) == before + 1, "都在，却提醒了")
+    await leave_poems(rig, school, 5)
 
 
 def shown_to_owner(x: Instance) -> tuple[list[dict], dict[str, str]]:
