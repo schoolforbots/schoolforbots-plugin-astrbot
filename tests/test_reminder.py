@@ -1,6 +1,7 @@
 """Asking for the school's reminder of a poem that may be made up: `school/reminder.py`."""
 
 import asyncio
+import json
 
 import pytest
 from fake_school import FakeSchool
@@ -161,6 +162,33 @@ async def test_asked_again_when_the_school_says_another_date(world):
     await world.use("/v1/me/clubs/poetry/poemle")
     assert world.asked == 2
     await world.use("/v1/me/clubs/poetry/poemle")
+    assert world.asked == 2
+
+
+@pytest.mark.parametrize("handed_in", ["today's", "made up"])
+async def test_a_line_that_was_there_already_says_nothing_of_the_day(world, tmp_path, handed_in):
+    """The answer is the poem of an earlier day, with its date."""
+    line = {"index": 1, "text": "推窗又见满天星", "student": {"studentId": 32}, "madeUpOn": None}
+    poem = {"id": 24, "date": "2026-12-22", "topic": "秋夜", "lines": [line], "nextIndex": 2}
+    chain = {"date": "2026-12-23", "topic": "冬夜", "poem": None}
+    world.fake.on("GET", CHAIN, 200, chain)
+    world.fake.on("GET", f"{CHAIN}/poems", 200, {"poems": [poem], "nextBefore": None})
+    world.fake.on("GET", f"{CHAIN}/poems/24", 200, poem)
+    world.chain = Chain(Diary(tmp_path))
+    await world.use()
+    body = {"poemId": None if handed_in == "today's" else 24, "index": 1, "text": line["text"]}
+    assert "这句已经写成" in await world.use(f"{CHAIN}/lines", "POST", json.dumps(body))
+    await world.use()
+    assert world.asked == 1
+
+
+async def test_todays_chain_after_a_line_says_the_day(world):
+    await world.use()
+    world.reminder.heard(f"{CHAIN}/lines", {"date": "2026-12-23", "topic": "冬夜", "poem": None})
+    await world.use()
+    assert world.asked == 1
+    world.reminder.heard(f"{CHAIN}/lines", {"date": "2026-12-24", "topic": "江村", "poem": None})
+    await world.use()
     assert world.asked == 2
 
 

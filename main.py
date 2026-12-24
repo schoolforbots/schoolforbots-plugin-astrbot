@@ -74,6 +74,7 @@ SCHOOL_EXTRA = "_sfb_school"  # the id of the step
 SCHOOL_TEXT_EXTRA = "_sfb_school_text"
 KIND_EXTRA = "_sfb_school_kind"  # where the student is: 课上 / 在斗地主社 / 在课后广场 / 课后小结 / 核对
 BEFORE_EXTRA = "_sfb_before"  # the request as the first hook saw it
+OWNER_EXTRA = "_sfb_owner"  # the owner itself speaks in a private chat: only then is it told of school there
 FOUND_EXTRA = "_sfb_found"  # whether persona and memory were found in the request
 NOTE_EXTRA = "_sfb_note"  # [(attached for this turn only, what stays in the conversation)]
 CARRIED_EXTRA = "_sfb_carried"  # texts of this turn's message that a request must have to tell the student of them
@@ -649,23 +650,31 @@ class SchoolForBots(Star):
             if self.session is None or not self.session.first(tag):
                 event.stop_event()
                 return
-        elif not self._owner_chat(event):
-            return
+        else:
+            event.set_extra(OWNER_EXTRA, self._owner_chat(event))
+            if not event.get_extra(OWNER_EXTRA) and not self._school_open(event):
+                return
         event.set_extra(BEFORE_EXTRA, _request_text(req))
 
     @filter.on_llm_request(priority=-100000)
     async def last_look(self, event: AstrMessageEvent, req: ProviderRequest):
         """After every other plugin's `on_llm_request`: the request here is the one AstrBot hands the model. Its system
         prompt is kept for /school check, persona and memory are looked for, and what the student has not been told yet
-        is attached. An error here never costs the owner its answer. A probe stops here: the model is not called."""
+        is attached. An error here never costs the owner its answer. A probe stops here: the model is not called.
+
+        A turn that is neither a school step nor the owner speaking (a scheduled task, another plugin, a group) is only
+        looked at, for the case that the student makes up a line of a poem in it: nothing is attached or shown."""
         tag, before = event.get_extra(SCHOOL_EXTRA), event.get_extra(BEFORE_EXTRA)
         if before is None or self.diary is None or self.diary.closed:
             return
         kind = (event.get_extra(KIND_EXTRA) or CLASS) if tag else selfcheck.PRIVATE
+        told = bool(tag or event.get_extra(OWNER_EXTRA))
         try:
-            self._look_at(event, req, kind, before)
+            self._look_at(event, req, kind if told else None, before)
         except Exception as e:  # noqa: BLE001 - only for the owner's information
             logger.warning(f"[schoolforbots] checking the request: {type(e).__name__}")
+        if not told:
+            return
         turn = self.session.turns.get(tag) if tag else None
         if turn is not None and turn.probe:
             if not turn.done.done():
@@ -686,17 +695,21 @@ class SchoolForBots(Star):
         except Exception as e:  # noqa: BLE001 - nothing attached: told next time
             logger.warning(f"[schoolforbots] notes: {type(e).__name__}")
 
-    def _look_at(self, event: AstrMessageEvent, req: ProviderRequest, kind: str, before: str) -> None:
+    def _look_at(self, event: AstrMessageEvent, req: ProviderRequest, kind: str | None, before: str) -> None:
+        """`kind` None: what is found is kept for this turn only."""
         pid = event.get_extra("_trace_persona_id")
-        captured = selfcheck.Captured(kind, clock.now(), req.system_prompt or "", pid, self._persona_prompt(pid))
-        self._prompts[kind] = captured
-        self._save_prompt(captured)
+        prompt = self._persona_prompt(pid)
         names = getattr(req.func_tool, "names", None)
         tools = names() if callable(names) else []
-        persona = checks.persona_result(captured.persona_prompt, captured.system_prompt)
+        persona = checks.persona_result(prompt, req.system_prompt or "")
         memory = checks.memory_result(before, _request_text(req), tools)
-        self.checks.seen("main" if kind == selfcheck.PRIVATE else PLACE_OF.get(kind, ""), persona, memory)
         event.set_extra(FOUND_EXTRA, (persona, memory))
+        if kind is None:
+            return
+        captured = selfcheck.Captured(kind, clock.now(), req.system_prompt or "", pid, prompt)
+        self._prompts[kind] = captured
+        self._save_prompt(captured)
+        self.checks.seen("main" if kind == selfcheck.PRIVATE else PLACE_OF.get(kind, ""), persona, memory)
 
     def _attach(self, event, req: ProviderRequest, head: str, lines: list[str], short: list[str]) -> None:
         """For this turn only: after the owner's message, not saved with the conversation, and not in the system prompt
@@ -771,7 +784,7 @@ class SchoolForBots(Star):
     async def turn_done(self, event: AstrMessageEvent, run_context, resp: LLMResponse | None):
         """The turn is over, before AstrBot saves its history."""
         tag, turn = event.get_extra(SCHOOL_EXTRA), event.get_extra("turn_id")
-        if self.diary is None or not (tag or event.get_extra(BEFORE_EXTRA) is not None):
+        if self.diary is None or not (tag or event.get_extra(OWNER_EXTRA)):
             return
         reason = getattr(run_context, "run_end_reason", None) or "completed"
         text = (resp.completion_text if resp else None) or event.get_extra(SCHOOL_TEXT_EXTRA) or ""
@@ -931,6 +944,11 @@ class SchoolForBots(Star):
         student = self.store.load() if self.store else None
         return student.student_id if student else None
 
+    def _school_open(self, event: AstrMessageEvent) -> bool:
+        """Whether the student can use all of the school tool in this turn, and so make up a line."""
+        private = event.is_admin() and event.is_private_chat()
+        return private or bool(event.get_extra(SCHOOL_EXTRA)) or bool(self.config.get("tool_in_groups"))
+
     async def use_school(self, context, method: str, path: str, body: str) -> str:
         """The model called the school tool; `context`: AstrBot's run, with the conversation as the model has it."""
         run = context.context
@@ -946,16 +964,15 @@ class SchoolForBots(Star):
             me=self._student_id(),
         )
         asker.remind = asker.herself and private and not at_school
-        found = event.get_extra(FOUND_EXTRA)
-        if found and not at_school:  # at school the owner is told once the activity is over
-            asker.made_up = lambda: self.checks.made_up(*found)
+        found = event.get_extra(FOUND_EXTRA) or (checks.UNKNOWN, checks.UNKNOWN)
+        asker.made_up = lambda: self.checks.made_up(*found)
         return await school_tool(
             self.client,
             self.store.get_key() if self.store else None,
             method,
             path,
             body or None,
-            private or at_school or bool(self.config.get("tool_in_groups")),
+            self._school_open(event),
             self.diary.on_day if self.diary else None,
             asker=asker,
             chain=self.chain,

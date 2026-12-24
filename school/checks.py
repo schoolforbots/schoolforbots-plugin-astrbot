@@ -7,8 +7,9 @@ to add).
 - Persona: the selected persona's own prompt stands in the system prompt as AstrBot finally built it.
 - Memory: marks of a memory plugin that were added while the request was put together (between the first and the last
   hook). Something else was added: it cannot be told. Nothing at all: not found.
-- One notice for one activity, or one line made up in a chat with the owner, whatever is missing; each reason once,
-  until it was found again.
+- One notice for one activity, or one line made up in a chain poem, whatever is missing; each reason once, until it was
+  found again. What was found when a line was made up is only used for that: it is not the activity's, nor what is
+  shown of the owner's private chat.
 """
 
 from __future__ import annotations
@@ -72,10 +73,10 @@ class Checks:
             self._tell(KINDS[kind], now["persona"], now["memory"])
 
     def made_up(self, persona: str, memory: str) -> None:
-        """The student made up a line of a poem in a chat with its owner, which is no activity that ends."""
-        self._tell("补写接龙诗", persona, memory)
+        """The student made up a line of a poem, in whatever conversation: that is no activity that ends."""
+        self._tell("补写接龙诗", persona, memory, "补写时那段对话")
 
-    def _tell(self, act: str, persona: str, memory: str) -> None:
+    def _tell(self, act: str, persona: str, memory: str, chat: str = "这个私聊") -> None:
         news = []
         for what, name, result in (("persona", "人格", persona), ("memory", "记忆", memory)):
             if result == FOUND:
@@ -86,7 +87,7 @@ class Checks:
             self._alert(
                 f"这次{act}，学生的{'、'.join(news)}。学生照常参加，不受影响。这可能是插件判断错了："
                 "有的人格和记忆插件不留能认出来的标记，也可能这次没有相关的记忆。"
-                "怎么检查：发 /school check 看学校会话实际用的系统提示词；看看 AstrBot 里这个私聊选的人格对不对、"
+                f"怎么检查：发 /school check 看学校会话实际用的系统提示词；看看 AstrBot 里{chat}选的人格对不对、"
                 "记忆插件有没有启用。同样的问题只提醒一次，恢复以后再出现才会再提醒。"
             )
 

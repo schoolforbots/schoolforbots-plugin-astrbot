@@ -455,6 +455,7 @@ async def test_nothing_is_made_up_that_cannot_be_written_down(world, monkeypatch
     monkeypatch.setattr("school.diary._write_atomic", full)
     assert await world.hand_in("home", 11, 4) == NOT_SAVED
     assert world.chain.lines == [] and world.open == []
+    world.diary._clock = lambda: world.t + 86400  # whatever day it is here
     assert "写成了" in await world.hand_in("home", today["id"], 2)  # today's chain goes on
 
 
@@ -556,7 +557,9 @@ async def test_lines_of_another_student_are_left_alone(world):
     assert len(world.fake.seen) == asked and world.made_up == []
 
 
-async def test_the_owner_hears_of_a_made_up_line_only(world, monkeypatch):
+@pytest.fixture
+def called(monkeypatch):
+    """One entry for every line made up that the owner may have to hear of."""
     called = []
     real = Asker
 
@@ -564,6 +567,10 @@ async def test_the_owner_hears_of_a_made_up_line_only(world, monkeypatch):
         return real(*a, **kw, made_up=lambda: called.append(1))
 
     monkeypatch.setitem(globals(), "Asker", asker)
+    return called
+
+
+async def test_the_owner_hears_of_a_made_up_line_only(world, called):
     await world.look("home", CHAIN)
     await world.hand_in("home", None, 1)
     assert called == []  # today's
@@ -575,6 +582,28 @@ async def test_the_owner_hears_of_a_made_up_line_only(world, monkeypatch):
     world.chain.trouble = ["lost-reply"]
     await world.hand_in("home", 11, 4)
     assert called == [1]
+
+
+@pytest.mark.parametrize("off", [-1, 0, 1])
+@pytest.mark.parametrize("trouble", ["", "lost-reply"])
+async def test_what_is_made_up_does_not_depend_on_the_clock_here(world, called, off, trouble):
+    world.diary._clock = lambda: world.t + off * 86400
+    await world.look("home", CHAIN)
+    world.chain.trouble = [trouble]
+    await world.hand_in("home", None, 1)
+    assert called == []
+    await world.look("home")
+    world.chain.trouble = [trouble]
+    await world.hand_in("home", 11, 4, OTHER)
+    assert called == [1]
+
+
+async def test_a_line_of_its_own_day_handed_in_again_was_not_made_up(world, called):
+    world.chain.write(world.poem, ME, LINE)
+    await world.look("home", CHAIN)
+    data = {"already": True, "index": 4, "madeUpOn": None, "poem": world.chain._detail(world.poem)[1], "nextAt": None}
+    world.fake.on("POST", f"{CHAIN}/lines", 200, {"makeup": data})
+    assert ALREADY in await world.hand_in("home", None, 1, OTHER) and called == []
 
 
 # ---- paths

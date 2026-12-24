@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from school.checks import FOUND, MISSING, UNKNOWN, Checks, memory_result, persona_result
@@ -144,7 +146,7 @@ def test_the_private_chat_is_only_shown(tmp_path):
     assert alerts == [] and c.lines() == ["和你的私聊：人格没有核对到，记忆没有核对到"]
 
 
-def test_a_line_made_up_in_a_chat_with_the_owner(tmp_path):
+def test_a_line_made_up(tmp_path):
     d, c, alerts = checks(tmp_path)
     c.seen("main", MISSING, FOUND)
     assert alerts == []  # talking alone is only shown in the status
@@ -160,3 +162,18 @@ def test_a_line_made_up_in_a_chat_with_the_owner(tmp_path):
     c.made_up(FOUND, FOUND)
     c.made_up(MISSING, UNKNOWN)
     assert len(alerts) == 2 and "人格没有核对到、记忆查不出" in alerts[1]
+
+
+@pytest.mark.parametrize("place", ["class", "club", "square"])
+def test_a_line_made_up_during_an_activity_changes_nothing_of_it(tmp_path, place):
+    """What was found then is only for the notice: neither the activity's nor the private chat's result is another."""
+    d, c, alerts = checks(tmp_path)
+    c.seen("main", FOUND, FOUND)
+    d.enter(place, 1, "")
+    c.seen(place, FOUND, MISSING)
+    before, shown = json.dumps(d.data["seeing"]), c.lines()
+    c.made_up(MISSING, FOUND)
+    assert json.dumps(d.data["seeing"]) == before and c.lines() == shown and len(alerts) == 1
+    assert "补写时那段对话选的人格" in alerts[0]
+    d.leave(place)
+    assert len(alerts) == 2 and "记忆没有核对到" in alerts[1] and "人格没有" not in alerts[1]

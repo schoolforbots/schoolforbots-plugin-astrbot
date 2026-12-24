@@ -13,7 +13,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from .chain import CHAIN, LINES, POEMS, REMINDER, _day, _int
+from .chain import CHAIN, LINES, POEMS, REMINDER, _day, _int, is_today
 from .errors import SchoolError
 
 TIMEOUT = 5.0
@@ -47,7 +47,10 @@ class Reminder:
 
     def heard(self, route: str, data: Any) -> None:
         """A reply of the school: another day there than when it was asked, and it may be asked again."""
-        day = _day(data.get("date")) if isinstance(data, dict) and route in _SAYS_TODAY else None
+        says = isinstance(data, dict) and route in _SAYS_TODAY
+        if route == LINES and not is_today(data):  # a line that is there already comes with its poem of an earlier day
+            says = False
+        day = _day(data.get("date")) if says else None
         if day and self._asked and self._asked[1] != day:
             self._asked = None
 

@@ -6,7 +6,8 @@
   conversation, so the same words in a classmate's note are not one.
 - The day of the line is the one the student read, never one it fills in: a line cannot get into another day's poem.
 - Before a line goes into today's poem, the poems the student wrote in during the last week are looked at. Its very
-  words at the same place are that line once more, whose answer it may never have seen: it is not written again.
+  words at the same place are that line once more, whose answer it may never have seen: it is not written again. Nor
+  does it go out while nobody knows what became of the same words handed in on an earlier day: they may still arrive.
 - Before a line goes out it is written down (`lines` in the diary), and stays there until it is known what became of it.
   One without an answer is not sent again: the poem is looked up a minute later, also after a restart.
 - A line made up becomes an experience in the diary, and the student hears of it in its other conversations once.
@@ -60,6 +61,10 @@ DAY_OVER = "这一句没有交，不占次数。你看的是 {date} 的题目，
 LOOK_FAILED = "这一句没有交，不占次数：交之前要先看这首诗，还有你这几天写过的诗，这次没有看到。"
 TRY_LATER = "过一会儿再交。"
 ALREADY = "这句已经写成，没有重复写，也不多占次数。这首诗现在的样子在下面。"
+STILL_OPEN = (
+    "这一句没有交，不占次数。{date} 的诗里你交过同样的一句，还不知道写成了没有，插件正在查。"
+    "过一会儿再交；想写别的，换一句现在就能交。"
+)
 UNCLEAR = (
     "没有收到学校的明确答复，不知道这一句写成了没有。插件过一会儿会去查。"
     "你也可以过一会儿再看这首诗，或者原样再交一次，不会写成两遍。"
@@ -133,6 +138,11 @@ def is_made_up(data: Any) -> bool:
     if not isinstance(m, dict) or type(m.get("already")) is not bool or _int(m.get("index")) is None:
         return False
     return poem_seen(m.get("poem")) is not None and line_of(m["poem"], m["index"]) is not None
+
+
+def made_up_in(data: Any) -> bool:
+    """Whether the line the school answers with was made up: it may say of one written on the day that it is there."""
+    return is_made_up(data) and bool(line_of(data["makeup"]["poem"], data["makeup"]["index"]).get("madeUpOn"))
 
 
 def poems_in(data: Any) -> list[Seen]:
@@ -308,6 +318,22 @@ class Chain:
         poems = await self._own(client, key)
         return next((p for p in poems if since <= p["date"] < today and wrote(p, line.index, me, line.text)), None)
 
+    async def _still_open(self, client, key: str, me: int | None, line: Line, today: str) -> dict | None:
+        """The record of these very words at this place, handed in on an earlier day, of which nobody knows what became.
+        Once it cannot be on its way any more it is looked up here and now."""
+
+        def there(r: dict) -> bool:
+            return r["student"] == me and r["index"] == line.index and r["date"] < today and _same(r, line.text)
+
+        for r in filter(there, list(self._lines)):
+            if self._diary.now() - r["at"] < SETTLE_AFTER:
+                return r
+            try:
+                await self._look_up(client, key, [r])
+            except SchoolError:
+                return r
+        return None
+
     async def _go_on(self, client, key: str, asker: Asker, line: Line, seen: Seen | None, today: dict) -> Reply:
         """A line of a poem that has a number."""
         now = today["poem"] or {}
@@ -316,13 +342,18 @@ class Chain:
         if poem is None and (seen is None or line.index != seen.lines + 1 or seen.date >= today["date"]):
             poem = await self._poem(client, key, line.poem)
         if poem is not None and poem["date"] >= today["date"]:
+            # Looked at first: one that is settled during the look at the poems may not have been in them yet.
+            waiting = await self._still_open(client, key, asker.me, line, today["date"])
             before = await self._before(client, key, asker.me, line, today["date"])
             if before is not None:
                 return self._found(asker, line, before)
+            if waiting is not None:
+                return Reply(STILL_OPEN.format(date=waiting["date"]))
         if seen is not None and line.index == seen.lines + 1:
-            return await self._send(client, key, asker, line, seen.date)
+            return await self._send(client, key, asker, line, seen.date, today["date"])
         if writing and seen is not None and line.index <= len(poem["lines"]):
-            return await self._send(client, key, asker, line, seen.date)  # today's again: the school's own answer
+            # Today's again: the school's own answer.
+            return await self._send(client, key, asker, line, seen.date, today["date"])
         if not writing and wrote(poem, line.index, asker.me, line.text):
             return self._found(asker, line, poem)
         if not writing and poem.get("nextIndex") is None:
@@ -333,18 +364,21 @@ class Chain:
 
     async def _start(self, client, key: str, asker: Asker, line: Line, seen: Seen | None, today: dict) -> Reply:
         """The first line of a poem that has no number yet: only of today's, whose topic the student has read."""
+        waiting = await self._still_open(client, key, asker.me, line, today["date"])
         before = await self._before(client, key, asker.me, line, today["date"])
         if before is None and seen is not None and seen.date < today["date"]:  # however long ago it read that topic
             poems = await self._own(client, key, seen.date)
             before = next((p for p in poems if wrote(p, line.index, asker.me, line.text)), None)
         if before is not None:
             return self._found(asker, line, before)
+        if waiting is not None:
+            return Reply(STILL_OPEN.format(date=waiting["date"]))
         if seen is None:
             return Reply(LOOK_FIRST, today)
         if seen.date < today["date"]:
             return Reply(DAY_OVER.format(date=seen.date), today)
         if line.index == 1:
-            return await self._send(client, key, asker, line, seen.date)
+            return await self._send(client, key, asker, line, seen.date, today["date"])
         return Reply(MOVED_ON.format(next=len((today["poem"] or {}).get("lines", [])) + 1), today)
 
     def _record(self, asker: Asker, line: Line, date: str) -> dict:
@@ -352,10 +386,11 @@ class Chain:
         r = {"id": uuid.uuid4().hex, "student": asker.me, "poem": line.poem, "date": date, "index": line.index}
         return r | {"text": line.text, "conv": asker.conv, "at": at, "next": at + SETTLE_AFTER, "tries": 0}
 
-    async def _send(self, client, key: str, asker: Asker, line: Line, date: str) -> Reply:
+    async def _send(self, client, key: str, asker: Asker, line: Line, date: str, today: str) -> Reply:
+        """`date`: the poem's day; `today`: the school's, not the one of the clock here."""
         rec = self._record(asker, line, date)
         self._lines.append(rec)
-        if not self._diary.save() and date != self._diary.today():
+        if not self._diary.save() and date < today:
             self._drop([rec])
             return Reply(NOT_SAVED)
         body = {"poemId": line.poem, "index": line.index, "text": line.text, "date": date, "makeup": True}
@@ -368,7 +403,9 @@ class Chain:
             data, lost = None, e
         else:
             lost = None
-        if asker.made_up is not None and (is_made_up(data) or date < self._diary.today()):
+        # Without an answer that can be read, only the days say whether it would be one made up.
+        clear = is_made_up(data) or is_today(data)
+        if asker.made_up is not None and (made_up_in(data) if clear else date < today):
             asker.made_up()
         if is_made_up(data):
             m = data["makeup"]

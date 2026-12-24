@@ -24,8 +24,9 @@ class FakeChain:
         self.topics: dict[str, str] = {}
         self.closed = False
         self.reminder: dict | None = None
-        self.trouble: list[str] = []  # for the next lines handed in: lost-request, lost-reply, cut, garbage, plain-404
+        self.trouble: list[str] = []  # for the next lines handed in: lost-request, late, lost-reply, cut, ...
         self.lines: list[dict] = []  # bodies the school was sent
+        self.on_the_way: list[dict] = []  # those that come to the school only with `arrive`
         self.before = None  # called with a body just before the school looks at it
         school.on("GET", CHAIN, lambda s: self._open(lambda: (200, self.today())))
         school.on("POST", f"{CHAIN}/lines", self._line)
@@ -117,6 +118,9 @@ class FakeChain:
         how = self.trouble.pop(0) if self.trouble else ""
         if how == "lost-request":
             return 502, "<html>"
+        if how == "late":
+            self.on_the_way.append(body)
+            return 504, "<html>"
         status, answer = self._open(lambda: self._judge(body))
         if how in ("lost-reply", "cut"):
             return 504, "<html>"
@@ -125,6 +129,10 @@ class FakeChain:
         if how == "plain-404":
             return 404, "<html>"
         return status, answer
+
+    def arrive(self) -> int:
+        """The line on the way comes to the school now; its answer reaches nobody. The status of it."""
+        return self._open(lambda: self._judge(self.on_the_way.pop(0)))[0]
 
     def _judge(self, body: dict):
         def no(status, code, **more):

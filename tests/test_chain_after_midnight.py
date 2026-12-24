@@ -167,3 +167,143 @@ async def test_a_topic_read_long_ago(world):
     assert ALREADY in await world.hand_in("home", None, 1)
     got = await world.hand_in("home", None, 1, OTHER)
     assert "12-10 的题目" in got and len(world.chain.lines) == 1
+
+
+# ---- the request itself is still on its way
+
+
+async def still_on_its_way(world, numbered):
+    """Handed in ten seconds before midnight and not at the school yet, twenty-five after it. Where the same words would
+    go today: into a poem that is being written (`numbered`), or a new one. The school takes a line that comes after
+    midnight only if it has the number of its poem."""
+    world.t = at("23T23:50")
+    old = world.chain.poem("2026-12-23", "冬夜", BEGUN) if numbered else None
+    await world.look("home", CHAIN)
+    world.t = at("24T00:00") - 10
+    world.chain.trouble = ["late"]
+    assert "不知道这一句写成了没有" in await world.hand_in("home", old and old["id"], 2 if numbered else 1)
+    world.t = at("24T00:00") + 25
+    new = world.chain.poem("2026-12-24", "江村", BEGUN) if numbered else None
+    return new and new["id"], 2 if numbered else 1
+
+
+@pytest.mark.parametrize("numbered", [False, True], ids=["first", "numbered"])
+@pytest.mark.parametrize("conv", ["home", "other"])
+@pytest.mark.parametrize("restarted", [False, True], ids=["running", "restarted"])
+async def test_not_again_while_the_first_may_still_arrive(world, numbered, conv, restarted):
+    where = await still_on_its_way(world, numbered)
+    if restarted:
+        world.start()
+    await world.look(conv, CHAIN)
+    for text in (LINE, "推窗又见，满天星。"):
+        got = await world.hand_in(conv, *where, text)
+        assert "没有交，不占次数" in got and "12-23" in got and "过一会儿再交" in got
+    assert len(world.chain.lines) == 1 and len(world.open) == 1
+    assert world.chain.arrive() == (200 if numbered else 409)
+    world.t += 61
+    await world.settle()
+    assert world.open == []
+    got = await world.hand_in(conv, *where)
+    assert ALREADY in got if numbered else "写成了。" in got
+    assert on(world, "2026-12-24") == ([] if numbered else [LINE])
+    assert on(world, "2026-12-23") == ([LINE] if numbered else [])
+
+
+@pytest.mark.parametrize("numbered", [False, True], ids=["first", "numbered"])
+async def test_the_first_never_arrived(world, numbered):
+    where = await still_on_its_way(world, numbered)
+    await world.look("home", CHAIN)
+    assert "过一会儿再交" in await world.hand_in("home", *where)
+    world.t += 61
+    await world.settle()
+    assert "写成了" in await world.hand_in("home", *where)
+    assert on(world, "2026-12-24") == [LINE] and on(world, "2026-12-23") == []
+
+
+@pytest.mark.parametrize("numbered", [False, True], ids=["first", "numbered"])
+async def test_another_line_does_not_wait_for_it(world, numbered):
+    where = await still_on_its_way(world, numbered)
+    await world.look("home", CHAIN)
+    assert "写成了" in await world.hand_in("home", *where, OTHER)
+    assert on(world, "2026-12-24") == [OTHER] and len(world.open) == 1
+
+
+async def test_the_same_words_elsewhere_do_not_wait_for_it(world):
+    await still_on_its_way(world, False)
+    new = world.chain.poem("2026-12-24", "江村", BEGUN)
+    old = world.chain.poem("2026-11-26", "夜读", BEGUN, (2, "一灯如豆照书窗"))
+    await world.look("home", CHAIN)
+    assert "写成了" in await world.hand_in("home", new["id"], 2)
+    await world.look("home", f"{CHAIN}/poems/{old['id']}")
+    assert "写成了" in await world.hand_in("home", old["id"], 3)
+
+
+async def test_making_one_up_does_not_wait_for_it(world):
+    await still_on_its_way(world, True)
+    old = world.chain.poem("2026-11-26", "夜读", BEGUN)
+    await world.look("home", f"{CHAIN}/poems/{old['id']}")
+    assert "写成了" in await world.hand_in("home", old["id"], 2)
+
+
+@pytest.mark.parametrize("off", [-2, -1, 1, 2])
+async def test_it_waits_whatever_the_clock_here_says(world, off):
+    world.diary._clock = lambda: world.t + off * 86400
+    where = await still_on_its_way(world, False)
+    await world.look("home", CHAIN)
+    assert "过一会儿再交" in await world.hand_in("home", *where) and len(world.chain.lines) == 1
+
+
+async def test_one_of_today_is_handed_in_again(world):
+    await world.look("home", CHAIN)
+    world.chain.trouble = ["late"]
+    await world.hand_in("home", None, 1)
+    assert "写成了" in await world.hand_in("home", None, 1)
+    assert world.chain.arrive() == 409 and on(world, "2026-12-23") == [LINE]
+
+
+async def test_another_students_line_holds_up_nobody(world):
+    where = await still_on_its_way(world, False)
+    world.open[0]["student"] = 7
+    await world.look("home", CHAIN)
+    assert "写成了" in await world.hand_in("home", *where)
+
+
+@pytest.mark.parametrize("numbered, arrived", [(False, False), (True, False), (True, True)])
+async def test_after_a_minute_it_is_looked_up_at_once(world, numbered, arrived):
+    """Not only by the plugin on its own, which may wait longer after the school was closed."""
+    where = await still_on_its_way(world, numbered)
+    await world.look("home", CHAIN)
+    if arrived:
+        assert world.chain.arrive() == 200
+    world.t += 61
+    got = await world.hand_in("home", *where)
+    assert (ALREADY in got) is arrived and ("写成了。" in got) is not arrived
+    assert on(world, "2026-12-24" if arrived else "2026-12-23") == [] and world.open == []
+    assert len(world.made_up) == (1 if arrived else 0)
+
+
+async def test_it_waits_while_it_cannot_be_looked_up(world):
+    where = await still_on_its_way(world, True)
+    await world.look("home", CHAIN)
+    world.t += 61
+    world.fake.on("GET", f"{CHAIN}/poems/{world.chain.poems[-2]['id']}", 502, "<html>")
+    assert "过一会儿再交" in await world.hand_in("home", *where) and len(world.chain.lines) == 1
+
+
+async def test_settled_while_the_earlier_poems_are_looked_at(world):
+    """The first arrives and is looked up just after the poems were given without it."""
+    where = await still_on_its_way(world, True)
+    await world.look("home", CHAIN)
+    own = world.plugin._own
+
+    async def then_settled(*a):
+        poems = await own(*a)
+        world.plugin._own = own
+        assert world.chain.arrive() == 200
+        world.t += 61
+        await world.settle()
+        return poems
+
+    world.plugin._own = then_settled
+    assert "过一会儿再交" in await world.hand_in("home", *where) and world.open == []
+    assert ALREADY in await world.hand_in("home", *where) and on(world, "2026-12-24") == []
