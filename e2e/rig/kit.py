@@ -176,8 +176,9 @@ class Instance:
         await self.say("/school off")
         await self.say("/school on")
 
-    async def group(self, text: str) -> None:
-        await self.api("/api/plug/astrbot_plugin_rig_switches/group", {"text": text})
+    async def group(self, text: str, who: str = "") -> None:
+        """A message in the group: of the owner, or of somebody else."""
+        await self.api("/api/plug/astrbot_plugin_rig_switches/group", {"text": text, "who": who, "group": True})
 
     async def visitor(self, text: str, who: str = "neighbour") -> None:
         """A private message of somebody who is not the student's owner."""

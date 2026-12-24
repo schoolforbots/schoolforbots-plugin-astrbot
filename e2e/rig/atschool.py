@@ -221,7 +221,7 @@ async def chain_midnight(rig: Rig) -> None:
     got = (await use(rig, a, write(None, 1, FIT[7][3]), chat="fresh"))[0]
     need("没有交" in got and not [p for p in await school.poems() if p["date"] == next_day], "写进了新一天的诗")
     got = (await use(rig, a, write(pid, 2, FIT[7][1]), chat="other"))[0]
-    need("写成了" in got, f"没有按补写写成：{got[:300]}")
+    need("写成了。" in got, f"没有按补写写成：{got[:300]}")
     mine = await made(school, me, pid)
     need([x["madeUpOn"] for x in mine] == [next_day], f"补写的日期不对：{mine}")
     need(not [p for p in await school.poems() if p["date"] == next_day], "写进了新一天的诗")
@@ -243,7 +243,7 @@ async def chain_midnight(rig: Rig) -> None:
         need("club_closed" in got and await settled(a), f"关门时：{got[:200]}")
     await school.at(f"{date.fromisoformat(day) + timedelta(days=1)} 07:00:30")
     got = (await use(rig, a, line))[0]
-    need("写成了" in got and len(await made(school, me, pid)) == 1, f"开门以后没有写成：{got[:200]}")
+    need("写成了。" in got and len(await made(school, me, pid)) == 1, f"开门以后没有写成：{got[:200]}")
 
 
 @scenario("chain_reminder", "补写提醒：家长看、群聊、帮手看都不领，学生自己看时出现一次", alone="school")
@@ -278,6 +278,25 @@ async def chain_reminder(rig: Rig) -> None:
     await asyncio.sleep(3)
     need(len(await school.calls(ACTIVITIES)) >= 3, "帮手和子代理没有看成活动")
     need(len(await school.calls(REMINDER)) == before, "家长、群聊或子智能体领走了提醒")
+
+    # A group others speak in as well, with the tool open to all: not even when the owner itself is the one who speaks.
+    await a.tool_everywhere(True)
+    try:
+        await a.group("大家早上好", who="neighbour")
+        for who in ("neighbour", ""):
+            since = await rig.mark()
+            await a.group(f"查学校：GET {ACTIVITIES}", who=who)
+
+            async def over():
+                return await rig.requests("a", "owner-tool-result", since)  # noqa: B023 - awaited right here
+
+            asked = await until("群里看过活动", over, 30)
+            got = [m["text"] for m in asked[-1]["messages"] if m["role"] == "tool"]
+            need("成功" in got[-1] and not [t for t in got if "（补写）" in t], f"群里出现了提醒：{got[-1][-200:]}")
+        need("大家早上好" in "".join(m["text"] for m in asked[-1]["messages"]), "两个人说的不在同一段群聊里")
+    finally:
+        await a.tool_everywhere(False)
+    need(len(await school.calls(REMINDER)) == before, "群聊领走了提醒")
 
     got = (await use(rig, a, f"GET {ACTIVITIES}"))[0]
     need(got.count("还差") == 1 and "补不补由你自己决定" in got, f"没有看到提醒：{got[-400:]}")
@@ -316,7 +335,7 @@ async def chain_makeup(rig: Rig) -> None:
     poem = poems_of(first)[0]
     seen, got = await use(rig, a, f"GET {CHAIN}/poems/{poem['id']}", write(poem["id"], poem["nextIndex"], fit(poem)))
     need(all(x["text"] in seen for x in poem["lines"]), "没有给出已有的句子")
-    need("写成了" in got, f"没有写成：{got[:300]}")
+    need("写成了。" in got, f"没有写成：{got[:300]}")
     mine = await made(school, me, poem["id"])
     need([x["text"] for x in mine] == [fit(poem)] and mine[0]["madeUpOn"] == await school.today(), f"写成了：{mine}")
     got = (await use(rig, a, f"GET {CHAIN}/unfinished"))[0]
@@ -370,7 +389,7 @@ async def chain_look_first(rig: Rig) -> None:
     need(seen and helped == {True, False}, f"代交没有都拦下：{helped}")
     need(len(await school.calls(LINES)) == before and not await made(school, me, poem["id"]), "有句子发给了学校")
     got = await use(rig, a, line)  # it has read it by now: what was refused gave it the poem
-    need("写成了" in got[0], f"看过以后没有写成：{got[0][:200]}")
+    need("写成了。" in got[0], f"看过以后没有写成：{got[0][:200]}")
     await a.reload()
     need("成功" in (await use(rig, a, f"GET {CHAIN}"))[0], "重载以后工具用不了")
     got = await use(rig, a, line)
@@ -387,7 +406,7 @@ async def chain_checks(rig: Rig) -> None:
         await school.morning()
         poem = await find(rig, a)
         got = (await use(rig, a, write(poem["id"], poem["nextIndex"], fit(poem))))[0]
-        need("写成了" in got and len(await made(school, me, poem["id"])) == 1, f"没有照常写成：{got[:200]}")
+        need("写成了。" in got and len(await made(school, me, poem["id"])) == 1, f"没有照常写成：{got[:200]}")
         await asyncio.sleep(3)  # a message to the owner waits two seconds
 
     await make_up()
@@ -509,7 +528,7 @@ async def chain_next_day(rig: Rig) -> None:
         now = [p for p in await school.poems() if p["date"] == today]
         need(not [x for p in now for x in await made(school, me, p["id"])], "写进了新一天的诗")
         got = (await use(rig, a, write(pid, index, FIT[len(text)][1])))[0]
-        need("写成了" in got, f"换一句交不上：{got[:200]}")
+        need("写成了。" in got, f"换一句交不上：{got[:200]}")
 
 
 @scenario("chain_two_chats", "两个会话同时交同一句（文字相同、只差标点、不同）：只写一句，来源认得对", alone="school")
@@ -546,7 +565,7 @@ async def chain_today(rig: Rig) -> None:
     chars = json.loads(re.search(r'"lineChars": (\[[^\]]*\])', got)[1])
     need("reminders" in got and "hints" in got, "学校的提醒和说明不见了")
     got = (await use(rig, a, write(None, 1, FIT[chars[0]][0])))[0]
-    need("写成了" in got, f"没有开成今天的诗：{got[:300]}")
+    need("写成了。" in got, f"没有开成今天的诗：{got[:300]}")
     poem = next(p for p in await school.poems() if p["date"] == day)
     need([x["madeUpOn"] for x in await made(school, me, poem["id"])] == [None], "当天写的算成了补写")
     # Words it has not written at this place during the last week, or they would be taken for that line once more.
@@ -558,44 +577,47 @@ async def chain_today(rig: Rig) -> None:
     need(counts == [0, 0], "当天接龙不该告知")
 
 
+async def todays(rig: Rig, x: Instance) -> tuple[list[int], int]:
+    """The student looks at today's chain: how long the lines are, and the number of the poem being written."""
+    got = (await use(rig, x, f"GET {CHAIN}"))[0]
+    poem = re.search(r'"poem": \{"id": (\d+)', got)
+    return json.loads(re.search(r'"lineChars": (\[[^\]]*\])', got)[1]), int(poem[1]) if poem else 0
+
+
+async def unused(school: School, chars: int) -> str:
+    """A line in none of the last week's poems: the student's own would be taken for that one once more, and the school
+    does not take one that is in the poem already."""
+    week = str(date.fromisoformat(await school.today()) - timedelta(days=8))
+    have = {x["text"] for p in await school.poems() if p["date"] >= week for x in p["lines"]}
+    text = next((t for t in FIT[chars] if t not in have), None)
+    need(text, f"{chars} 个字的样句一周里用完了")
+    return text
+
+
 @scenario("chain_on_its_way", "0 点前交的请求还没到学校，0 点后原样再交：先不交，查清以后也不多写", alone="school")
 async def chain_on_its_way(rig: Rig) -> None:
     a, school = rig.a, School(rig)
     me = await enrolled(rig, a, school)
 
-    async def today() -> tuple[list[int], int]:
-        got = (await use(rig, a, f"GET {CHAIN}"))[0]
-        poem = re.search(r'"poem": \{"id": (\d+)', got)
-        return json.loads(re.search(r'"lineChars": (\[[^\]]*\])', got)[1]), int(poem[1]) if poem else 0
-
-    async def unused(chars: int) -> str:
-        """A line in none of the last week's poems: the student's own would be taken for that one once more, and the
-        school does not take one that is in the poem already."""
-        week = str(date.fromisoformat(await school.today()) - timedelta(days=8))
-        have = {x["text"] for p in await school.poems() if p["date"] >= week for x in p["lines"]}
-        text = next((t for t in FIT[chars] if t not in have), None)
-        need(text, f"{chars} 个字的样句一周里用完了")
-        return text
-
     for _ in range(10):  # until two days in a row have a second line of the same length
         day = await school.morning()
         next_day = str(date.fromisoformat(day) + timedelta(days=1))
         await school.do("night", closes=False)
-        await other_line(rig, school, day, (await today())[0][0])
-        chars, old = await today()
-        text = await unused(chars[1])
+        await other_line(rig, school, day, (await todays(rig, a))[0][0])
+        chars, old = await todays(rig, a)
+        text = await unused(school, chars[1])
         await school.at(f"{day} 23:59:40")
         await school.lose("hold-request", manual=True)
         got = (await use(rig, a, write(old, 2, text)))[0]
         need("不知道这一句写成了没有" in got, f"没有扣住：{got[:200]}")
         await school.at(f"{next_day} 00:00:20", frozen=True)
-        chars = (await today())[0]
+        chars = (await todays(rig, a))[0]
         if chars[1] == len(text):
             break
         await school.do("release")
     need(chars[1] == len(text), "十天里没有字数一样的两天")
     await other_line(rig, school, next_day, chars[0])
-    _, new = await today()
+    _, new = await todays(rig, a)
     sent = len(await school.calls(LINES))
     for chat, same in (("home", text), ("other", f"{text[:2]}，{text[2:]}。")):
         got = (await use(rig, a, f"GET {CHAIN}", write(new, 2, same), chat=chat))[1]
@@ -617,8 +639,81 @@ async def chain_on_its_way(rig: Rig) -> None:
     need("这句已经写成" in got and not await made(school, me, new), f"查清以后：{got[:200]}")
     await use(rig, a, f"GET {ACTIVITIES}")
     need(len(await school.calls(REMINDER)) == asked, "旧诗的日期让它又领了一次提醒")
-    got = (await use(rig, a, write(new, 2, await unused(len(text)))))[0]
-    need("写成了" in got and len(await made(school, me, new)) == 1, f"换一句交不上：{got[:200]}")
+    got = (await use(rig, a, write(new, 2, await unused(school, len(text)))))[0]
+    need("写成了。" in got and len(await made(school, me, new)) == 1, f"换一句交不上：{got[:200]}")
+
+
+@scenario(
+    "chain_known_later", "0 点前交、0 点后才到、回复又丢了，那一轮核对不到：查清是补写后提醒家长一次", alone="school"
+)
+async def chain_known_later(rig: Rig) -> None:
+    a, school = rig.a, School(rig)
+    me = await enrolled(rig, a, school)
+
+    async def make_up() -> None:
+        poem = await find(rig, a)
+        got = (await use(rig, a, write(poem["id"], poem["nextIndex"], fit(poem))))[0]
+        need("写成了。" in got, f"没有写成：{got[:200]}")
+        await asyncio.sleep(3)  # a message to the owner waits two seconds
+
+    async def second_line(day: str) -> tuple[int, str]:
+        """A classmate has begun the poem of the day; its number, and a line for the second place."""
+        await other_line(rig, school, day, (await todays(rig, a))[0][0])
+        chars, poem = await todays(rig, a)
+        return poem, await unused(school, chars[1])
+
+    await school.morning()
+    await make_up()  # with both found: whatever the owner was told of before is over
+    before, since = len(a.alerts()), await rig.mark()
+
+    # Written on the day, its answer lost: that is no line made up.
+    poem, text = await second_line(await school.morning())
+    a.switch(persona="off", memory="off")
+    await asyncio.sleep(1)
+    await school.lose("lose-reply")
+    need("不知道这一句写成了没有" in (await use(rig, a, write(poem, 2, text)))[0], "没有说不知道")
+    await school.later(61)
+    await until("查过了", lambda: settled(a), 30)
+    await asyncio.sleep(3)
+    need([x["madeUpOn"] for x in await made(school, me, poem)] == [None], "没有当天写成")
+    need(a.alerts()[before:] == [], f"当天写成的也提醒了：{a.alerts()[before:]}")
+
+    # The school stays open at night; the line leaves before midnight and comes after it. Killed before it is looked up.
+    day = await school.morning()
+    next_day = str(date.fromisoformat(day) + timedelta(days=1))
+    await school.do("night", closes=False)
+    poem, text = await second_line(day)
+    await school.at(f"{day} 23:59:40")
+    await school.lose("hold-request", manual=True)
+    need("不知道这一句写成了没有" in (await use(rig, a, write(poem, 2, text)))[0], "没有扣住")
+    a.switch(persona="on", memory="on")
+    await school.at(f"{next_day} 00:00:20")
+    await school.do("release")
+
+    async def arrived():
+        return await made(school, me, poem)
+
+    need([x["madeUpOn"] for x in await until("迟到的到了学校", arrived, 20)] == [next_day], "没有算成补写")
+    await asyncio.sleep(3)
+    need(a.alerts()[before:] == [] and not await settled(a), "还没查就提醒了，或没有留下记录")
+    await a.crash()
+    await school.later(61)
+    await until("查过了", lambda: settled(a), 30)
+    await asyncio.sleep(4)
+    got = a.alerts()[before:]
+    need(len(got) == 1, f"应当提醒 1 次，提醒了 {len(got)} 次")
+    need("这次补写接龙诗，学生的人格没有核对到、记忆没有核对到" in got[0], f"提醒的内容不对：{got[0][:80]}")
+    need("这句已经写成" in (await use(rig, a, write(poem, 2, text)))[0], "原样再交没有认出来")
+    await a.crash()
+    await school.later(61)
+    await asyncio.sleep(4)
+    need(len(a.alerts()) == before + 1, "又提醒了一次")
+    said = [w for r in await rig.requests("a", since=since) for w in ("没有核对到", "核对不到") if w in new_text(r)]
+    need(not said, f"告诉了学生：{said}")
+    await no_parent_words(rig)
+    await school.morning()
+    await make_up()
+    need(len(a.alerts()) == before + 1, "都在，却提醒了")
 
 
 def shown_to_owner(x: Instance) -> tuple[list[dict], dict[str, str]]:
@@ -751,7 +846,7 @@ async def chain_at_square(rig: Rig) -> None:
         a.switch(persona=missing, memory=missing)
         await asyncio.sleep(1)
         got = (await use(rig, a, write(poem["id"], poem["nextIndex"], fit(poem))))[0]
-        need("写成了" in got and len(await made(school, me, poem["id"])) == 1, f"没有写成：{got[:200]}")
+        need("写成了。" in got and len(await made(school, me, poem["id"])) == 1, f"没有写成：{got[:200]}")
         await asyncio.sleep(3)
         first = a.alerts()[before:]
         need(len(first) == (missing == "off"), f"补写以后的提醒：{first}")
@@ -768,7 +863,7 @@ async def chain_at_square(rig: Rig) -> None:
     await no_parent_words(rig)
     await school.morning()  # with both found once more, what the owner was told of is over for the next scenarios
     poem = await find(rig, a)
-    need("写成了" in (await use(rig, a, write(poem["id"], poem["nextIndex"], fit(poem))))[0], "没有写成")
+    need("写成了。" in (await use(rig, a, write(poem["id"], poem["nextIndex"], fit(poem))))[0], "没有写成")
 
 
 @scenario("chain_nothing_said", "带着补写经历的一轮只有思考过程：下一轮再附上，合计只告知一次", alone="school")
@@ -778,7 +873,7 @@ async def chain_nothing_said(rig: Rig) -> None:
     await rig.told(a, "先聊一句", "home2")
     await school.morning()
     poem = await find(rig, a)
-    need("写成了" in (await use(rig, a, write(poem["id"], poem["nextIndex"], fit(poem))))[0], "没有写成")
+    need("写成了。" in (await use(rig, a, write(poem["id"], poem["nextIndex"], fit(poem))))[0], "没有写成")
     await rig.model(student="a", scenes=["owner"], mode="think", times=1)
     said = f"的接龙诗《{poem['topic']}》补写了"
 
@@ -821,7 +916,7 @@ async def chain_upgraded(rig: Rig) -> None:
     need("（补写）" in got, "升级以后没有提醒")
     poem = await find(rig, a)
     got = (await use(rig, a, write(poem["id"], poem["nextIndex"], fit(poem))))[0]
-    need("写成了" in got and len(await made(school, me, poem["id"])) == 1, f"没有写成：{got[:200]}")
+    need("写成了。" in got and len(await made(school, me, poem["id"])) == 1, f"没有写成：{got[:200]}")
     counts = await tells(rig, a, poem["topic"], ("home", "home2"), fit(poem))
     need(counts == [0, 1], f"告知的次数：{counts}")
 

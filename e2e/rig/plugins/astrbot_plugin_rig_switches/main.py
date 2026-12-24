@@ -172,8 +172,8 @@ class RigSwitches(Star):
         os._exit(137)
 
     async def group_say(self):
-        """A message of the owner in a group chat (WebChat has none of its own); `who`: of somebody else, in a private
-        chat with the student."""
+        """A message in a group chat (WebChat has none of its own) or a private one; `who`: of somebody else than the
+        owner."""
         from astrbot.api.web import json_response, request
 
         body = await request.json(default={})
@@ -181,10 +181,11 @@ class RigSwitches(Star):
         text = str(body.get("text") or "")
         who = str(body.get("who") or "")
         m = AstrBotMessage()
-        m.type = MessageType.FRIEND_MESSAGE if who else MessageType.GROUP_MESSAGE
+        group = bool(body.get("group"))
+        m.type = MessageType.GROUP_MESSAGE if group else MessageType.FRIEND_MESSAGE
         m.self_id = "webchat"
-        m.session_id = f"webchat!{who}!rig" if who else "rig-group"
-        if not who:
+        m.session_id = "rig-group" if group else f"webchat!{who}!rig"
+        if group:
             m.group_id = "rig-group"
         m.message_id = uuid.uuid4().hex
         m.sender = MessageMember(user_id=who or "astrbot", nickname=who or "astrbot")
