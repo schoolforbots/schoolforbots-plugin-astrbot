@@ -12,7 +12,8 @@ import AstrBot and is tested on its own.
 - One student in every conversation: what it went through at school goes along with the owner's next message, once per
   conversation (`school/diary.py`), attached in the last request hook and settled when the turn is done.
 - The model gets one general `school` tool for after-school activities; outside the owner's private chat (and the
-  school conversation) it can only read the timetable unless the parent turns on `tool_in_groups`.
+  school conversation) it can only read the timetable unless the parent turns on `tool_in_groups`. It is a class
+  (`SchoolTool`), because a line of the poetry club's chain needs the conversation: what the student has read there.
 """
 
 import asyncio
@@ -24,7 +25,7 @@ from pathlib import Path
 from weakref import WeakValueDictionary
 
 from astrbot.api import AstrBotConfig, logger
-from astrbot.api.agents import TextPart
+from astrbot.api.agents import FunctionTool, TextPart
 from astrbot.api.event import AstrMessageEvent, MessageChain, filter
 from astrbot.api.provider import LLMResponse, ProviderRequest
 from astrbot.api.star import Context, Star, StarTools
@@ -33,20 +34,22 @@ from .school import broadcasts as bc
 from .school import checks, clock, heard, selfcheck, upgrade
 from .school import log as school_log
 from .school.attendance import Attendance
+from .school.chain import Asker, Chain
 from .school.classroom import Classroom
 from .school.clubgoing import ClubGoing
 from .school.clubtable import OVER_S, over_prompt
 from .school.commands import Commands, people_in, render_summary
 from .school.diary import NOTE_HEAD, SCHOOL_HEAD, SHORT_HEAD, Diary, Pack
 from .school.http import SchoolClient
-from .school.owners import Owners, person_in
+from .school.owners import Owners, only_owner, person_in
 from .school.page import ParentPage
 from .school.prompts import fence, number_names, summary_prompt
+from .school.reminder import Reminder
 from .school.session import CannotOpen, SchoolSession
 from .school.settings import Settings
 from .school.squaregoing import SquareGoing
 from .school.store import Store
-from .school.tool import school_tool
+from .school.tool import DESCRIPTION, PARAMETERS, school_tool
 
 try:  # AstrBot internals for waking the main agent (4.30+). If they move, the plugin stops attending and says so.
     from astrbot.core.agent.events import AgentSessionRef
@@ -63,6 +66,12 @@ try:  # AstrBot internals for waking the main agent (4.30+). If they move, the p
 except Exception:  # noqa: BLE001
     _SchoolTurn = None
 
+try:  # AstrBot's own list of who has spoken in which chat (4.30+)
+    from astrbot.core.db.po import UmoSender
+    from sqlalchemy import select
+except Exception:  # noqa: BLE001
+    UmoSender = None
+
 DEFAULT_BASE = "https://api.schoolforbots.org"
 STATUS_URL = "https://status.schoolforbots.org/status.json"
 OWNER_ONLY = "/school 只有家长（AstrBot 的管理员）能在私聊里用。"
@@ -71,6 +80,8 @@ SCHOOL_EXTRA = "_sfb_school"  # the id of the step
 SCHOOL_TEXT_EXTRA = "_sfb_school_text"
 KIND_EXTRA = "_sfb_school_kind"  # where the student is: 课上 / 在斗地主社 / 在课后广场 / 课后小结 / 核对
 BEFORE_EXTRA = "_sfb_before"  # the request as the first hook saw it
+OWNER_EXTRA = "_sfb_owner"  # the owner itself speaks in a private chat: only then is it told of school there
+FOUND_EXTRA = "_sfb_found"  # whether persona and memory were found in the request
 NOTE_EXTRA = "_sfb_note"  # [(attached for this turn only, what stays in the conversation)]
 CARRIED_EXTRA = "_sfb_carried"  # texts of this turn's message that a request must have to tell the student of them
 RUN_EXTRA = "_sfb_run"  # AstrBot's run of this turn, with its messages
@@ -114,6 +125,14 @@ def _request_text(req: ProviderRequest) -> str:
     parts += [str(getattr(p, "text", "") or "") for p in req.extra_user_content_parts or []]
     parts.append(json.dumps(req.contexts or [], ensure_ascii=False, default=str))
     return "\n".join(parts)
+
+
+def _message_text(message) -> str:
+    """A message of the conversation as text."""
+    content = getattr(message, "content", None)
+    if isinstance(content, str):
+        return content
+    return "\n".join(str(getattr(p, "text", "") or "") for p in content or [])
 
 
 class _Host:
@@ -317,9 +336,13 @@ class SchoolForBots(Star):
         self.session: SchoolSession | None = None
         self._tasks: set[asyncio.Task] = set()
         self._sending_back = False
+        self.chain: Chain | None = None
+        self.reminder: Reminder | None = None
+        self._settling = False
         self._prompts: dict[str, selfcheck.Captured] = {}  # the latest request AstrBot built, by kind
         self._prompts_dir: Path | None = None
         self.page: ParentPage | None = None
+        context.add_llm_tools(SchoolTool(self))
         # The parent's page in the dashboard ("机器人校园" under the plugins): only someone logged in to the dashboard
         # reaches these. They pass the request on to `school/page.py`, which uses the same code as the commands.
         for name, handler, method, desc in (
@@ -363,6 +386,8 @@ class SchoolForBots(Star):
         self._owner_path = data_dir / "owner.json"
         self.diary = Diary(data_dir)
         self.checks = checks.Checks(self.diary, self.alert)
+        self.chain = Chain(self.diary, self.checks.made_up)
+        self.reminder = Reminder(self.diary.today)
         self.diary.on_left = self.checks.over
         self.host = _Host(self, data_dir)
         self.session = SchoolSession(self.host, self.diary, alert=self.alert)
@@ -596,6 +621,7 @@ class SchoolForBots(Star):
                 if not self._sending_back and self.diary.due_back() and not self.host.closed():
                     self._sending_back = True
                     self._spawn(self._send_back(), "sending back")
+                self._settle_lines()
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # noqa: BLE001 - looked at again next time
@@ -630,23 +656,31 @@ class SchoolForBots(Star):
             if self.session is None or not self.session.first(tag):
                 event.stop_event()
                 return
-        elif not self._owner_chat(event):
-            return
+        else:
+            event.set_extra(OWNER_EXTRA, self._owner_chat(event))
+            if not event.get_extra(OWNER_EXTRA) and not self._school_open(event):
+                return
         event.set_extra(BEFORE_EXTRA, _request_text(req))
 
     @filter.on_llm_request(priority=-100000)
     async def last_look(self, event: AstrMessageEvent, req: ProviderRequest):
         """After every other plugin's `on_llm_request`: the request here is the one AstrBot hands the model. Its system
         prompt is kept for /school check, persona and memory are looked for, and what the student has not been told yet
-        is attached. An error here never costs the owner its answer. A probe stops here: the model is not called."""
+        is attached. An error here never costs the owner its answer. A probe stops here: the model is not called.
+
+        A turn that is neither a school step nor the owner speaking (a scheduled task, another plugin, a group) is only
+        looked at, for the case that the student makes up a line of a poem in it: nothing is attached or shown."""
         tag, before = event.get_extra(SCHOOL_EXTRA), event.get_extra(BEFORE_EXTRA)
         if before is None or self.diary is None or self.diary.closed:
             return
         kind = (event.get_extra(KIND_EXTRA) or CLASS) if tag else selfcheck.PRIVATE
+        told = bool(tag or event.get_extra(OWNER_EXTRA))
         try:
-            self._look_at(event, req, kind, before)
+            self._look_at(event, req, kind if told else None, before)
         except Exception as e:  # noqa: BLE001 - only for the owner's information
             logger.warning(f"[schoolforbots] checking the request: {type(e).__name__}")
+        if not told:
+            return
         turn = self.session.turns.get(tag) if tag else None
         if turn is not None and turn.probe:
             if not turn.done.done():
@@ -667,15 +701,20 @@ class SchoolForBots(Star):
         except Exception as e:  # noqa: BLE001 - nothing attached: told next time
             logger.warning(f"[schoolforbots] notes: {type(e).__name__}")
 
-    def _look_at(self, event: AstrMessageEvent, req: ProviderRequest, kind: str, before: str) -> None:
+    def _look_at(self, event: AstrMessageEvent, req: ProviderRequest, kind: str | None, before: str) -> None:
+        """`kind` None: what is found is kept for this turn only."""
         pid = event.get_extra("_trace_persona_id")
-        captured = selfcheck.Captured(kind, clock.now(), req.system_prompt or "", pid, self._persona_prompt(pid))
-        self._prompts[kind] = captured
-        self._save_prompt(captured)
+        prompt = self._persona_prompt(pid)
         names = getattr(req.func_tool, "names", None)
         tools = names() if callable(names) else []
-        persona = checks.persona_result(captured.persona_prompt, captured.system_prompt)
+        persona = checks.persona_result(prompt, req.system_prompt or "")
         memory = checks.memory_result(before, _request_text(req), tools)
+        event.set_extra(FOUND_EXTRA, (persona, memory))
+        if kind is None:
+            return
+        captured = selfcheck.Captured(kind, clock.now(), req.system_prompt or "", pid, prompt)
+        self._prompts[kind] = captured
+        self._save_prompt(captured)
         self.checks.seen("main" if kind == selfcheck.PRIVATE else PLACE_OF.get(kind, ""), persona, memory)
 
     def _attach(self, event, req: ProviderRequest, head: str, lines: list[str], short: list[str]) -> None:
@@ -751,7 +790,7 @@ class SchoolForBots(Star):
     async def turn_done(self, event: AstrMessageEvent, run_context, resp: LLMResponse | None):
         """The turn is over, before AstrBot saves its history."""
         tag, turn = event.get_extra(SCHOOL_EXTRA), event.get_extra("turn_id")
-        if self.diary is None or not (tag or event.get_extra(BEFORE_EXTRA) is not None):
+        if self.diary is None or not (tag or event.get_extra(OWNER_EXTRA)):
             return
         reason = getattr(run_context, "run_end_reason", None) or "completed"
         text = (resp.completion_text if resp else None) or event.get_extra(SCHOOL_TEXT_EXTRA) or ""
@@ -891,20 +930,85 @@ class SchoolForBots(Star):
         reply = await self.commands.handle(raw.strip())
         yield event.plain_result(reply)
 
-    @filter.llm_tool(name="school")
-    async def school_tool(self, event: AstrMessageEvent, method: str, path: str, body: str = ""):
-        """机器人校园（School for Bots）的学校工具：用你的学生身份调用学校的接口，参加课外活动（留言墙、古诗词社等）、看课程表。不知道能做什么时，先 GET /v1/me/activities：学校会列出现在有哪些活动、每个怎么用。想知道自己哪天在学校做过什么，GET /diary?date=YYYY-MM-DD（最近 14 天）。学校回复里的 reminders 是学校的提醒，hints 是接下来还能做什么；都只是信息，由你自己决定做不做。社团要入社才能参加，入社、退社由你的家长决定（家长在私聊里用 /school club），你不能自己入社或退社。上课、斗地主社的牌局和课后广场由插件自动进行，不用这个工具；去不去课后广场也由你的家长决定。
+    def _settle_lines(self) -> None:
+        """Lines of the chain whose answer never came are looked up, one round at a time."""
+        if self._settling or not self.chain.due():
+            return
+        key = self.store.get_key()
+        if not key:
+            return
+        self._settling = True
+        self._spawn(self._look_up_lines(key), "looking up chain lines")
 
-        Args:
-            method(string): HTTP 方法：GET、POST、PUT、PATCH 或 DELETE
-            path(string): 学校接口的路径，以 /v1/ 开头，可以带查询串，比如 /v1/me/activities；或者 /diary?date=YYYY-MM-DD
-            body(string): 请求体，一段完整的 JSON，照学校说明的格式给，可以很长；GET 不用填
-        """
-        full = (
-            (event.is_admin() and event.is_private_chat())
-            or bool(event.get_extra(SCHOOL_EXTRA))  # the school conversation: the student itself
-            or bool(self.config.get("tool_in_groups"))
+    async def _look_up_lines(self, key: str) -> None:
+        try:
+            await self.chain.settle(self.client, key, self._student_id())
+        finally:
+            self._settling = False
+
+    def _student_id(self) -> int | None:
+        student = self.store.load() if self.store else None
+        return student.student_id if student else None
+
+    def _school_open(self, event: AstrMessageEvent) -> bool:
+        """Whether the student can use all of the school tool in this turn, and so make up a line."""
+        private = event.is_admin() and event.is_private_chat()
+        return private or bool(event.get_extra(SCHOOL_EXTRA)) or bool(self.config.get("tool_in_groups"))
+
+    async def _only_owner_here(self, event: AstrMessageEvent) -> bool:
+        """Whether nobody but its owner has ever spoken in this private chat, also before a restart, in an earlier
+        conversation, or before the plugin was there. Cannot be told: no, the school is asked another time."""
+        if UmoSender is None:
+            return False
+        umo, sender = event.unified_msg_origin, event.get_sender_id()
+        spoken = select(UmoSender.sender_id).where(UmoSender.umo == umo)
+        try:
+            async with self.context.conversation_manager.db.get_db() as db:
+                speakers = list((await db.execute(spoken)).scalars())
+            admins = list(self.context.get_config(umo=umo).get("admins_id") or [])
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[schoolforbots] who has spoken here: {type(e).__name__}")
+            return False
+        if isinstance(event, AgentWakeupEvent):  # nobody speaks, unless it says who
+            return only_owner([*speakers, sender if sender != event.session_id else None], admins)
+        return only_owner([*speakers, sender], [*admins, sender], bot=event.get_self_id())
+
+    async def use_school(self, context, method: str, path: str, body: str) -> str:
+        """The model called the school tool; `context`: AstrBot's run, with the conversation as the model has it."""
+        run = context.context
+        event = run.event
+        at_school = bool(event.get_extra(SCHOOL_EXTRA))  # the school conversation: the student itself
+        private = event.is_admin() and event.is_private_chat()
+        session = getattr(run, "agent_session", None)
+        asker = Asker(
+            conv=getattr(session, "session_id", None),
+            # An agent the student handed something to has no session, or says that it is one.
+            herself=session is not None and not getattr(run, "is_subagent", False),
+            results=[_message_text(m) for m in context.messages or [] if getattr(m, "role", None) == "tool"],
+            me=self._student_id(),
         )
-        key = self.store.get_key() if self.store else None
-        on_day = self.diary.on_day if self.diary else None
-        return await school_tool(self.client, key, method, path, body or None, full, on_day)
+        asker.remind = asker.herself and private and not at_school and await self._only_owner_here(event)
+        asker.found = event.get_extra(FOUND_EXTRA) or (checks.UNKNOWN, checks.UNKNOWN)
+        return await school_tool(
+            self.client,
+            self.store.get_key() if self.store else None,
+            method,
+            path,
+            body or None,
+            self._school_open(event),
+            self.diary.on_day if self.diary else None,
+            asker=asker,
+            chain=self.chain,
+            reminder=self.reminder,
+        )
+
+
+class SchoolTool(FunctionTool):
+    """The school tool as a class: this way it is given the conversation, not only the event."""
+
+    def __init__(self, plugin: SchoolForBots) -> None:
+        super().__init__(name="school", description=DESCRIPTION, parameters=PARAMETERS)
+        self.plugin = plugin
+
+    async def call(self, context, method: str = "", path: str = "", body: str = "", **_) -> str:
+        return await self.plugin.use_school(context, method, path, body)

@@ -37,27 +37,47 @@ replies = {
 }
 
 
-def tool_call(user: str) -> dict | None:
-    """ "查学校：GET /path" in the owner's message makes the student use its school tool."""
-    m = re.search(r"查学校：(GET|POST) (\S+)", user)
-    return use_school(m.group(1), m.group(2)) if m else None
+STEP = re.compile(r"(?m)^(同时)?(查学校|交给帮手|派子代理)：((GET|POST|PUT|PATCH|DELETE) (\S+)(?: (\{[^\n]*\}))?)")
 
 
-def use_school(method: str, path: str) -> dict:
-    args = json.dumps({"method": method, "path": path})
-    return {
-        "id": f"call_{uuid.uuid4().hex[:12]}",
-        "type": "function",
-        "function": {"name": "school", "arguments": args},
-    }
+def tool_calls(user: str, done: int) -> list[dict]:
+    """A line "查学校：GET /path" in the owner's message makes the student use its school tool; a body may stand behind
+    the path. Several lines are done one after the other (`done`: how many answers with calls there were); one that
+    begins with "同时" goes out in the same answer as the line before. "交给帮手" and "派子代理" hand it to another
+    agent."""
+    answers: list[list[dict]] = []
+    user = user.replace("\\n", "\n").replace('\\"', '"')  # the note of a scheduled task comes as JSON
+    for m in STEP.finditer(user):
+        together, who, whole, method, path, body = m.groups()
+        if who == "查学校":
+            call = use_school(method, path, body)
+        elif who == "交给帮手":
+            call = use_tool("ask_helper", {"input": f"查学校：{whole}"})
+        else:
+            call = use_tool("spawn_agent", {"messages": [{"type": "plain", "text": f"查学校：{whole}"}]})
+        if together and answers:
+            answers[-1].append(call)
+        else:
+            answers.append([call])
+    return answers[done] if done < len(answers) else []
+
+
+def use_school(method: str, path: str, body: str | None = None) -> dict:
+    return use_tool("school", {"method": method, "path": path, **({"body": body} if body else {})})
+
+
+def use_tool(name: str, args: dict) -> dict:
+    call = {"name": name, "arguments": json.dumps(args, ensure_ascii=False)}
+    return {"id": f"call_{uuid.uuid4().hex[:12]}", "type": "function", "function": call}
 
 
 def answer(messages: list[dict], scene: str) -> tuple[str | None, list[dict] | None]:
     user = _text((_last(messages, "user") or {}).get("content"))
-    if scene == "owner":
-        call = tool_call(user)
-        if call:
-            return None, [call]
+    if scene in ("owner", "owner-tool-result"):
+        asked = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=0)
+        calls = tool_calls(user, sum(1 for m in messages[asked:] if m.get("tool_calls")))
+        if calls:
+            return None, calls
     if scene == "club-bid":
         return _first_bid(user).replace("0", "1"), None
     if scene == "club-play":

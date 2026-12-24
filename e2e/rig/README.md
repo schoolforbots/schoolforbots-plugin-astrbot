@@ -32,6 +32,28 @@ python e2e/rig/rig.py up --plugin v0.4.0 && python e2e/rig/rig.py run old_versio
 python e2e/rig/rig.py upgrade && python e2e/rig/rig.py run after_upgrade
 ```
 
+## 接测试学校
+
+古诗词社的接龙（`atschool.py`）不用假学校，接服务端仓库里的测试学校（那边的 `tests/isolated-school/README.md`）：规则、时间和故障都是真的服务端，两个实例、模型和测试学校共用同一个时间文件。先在服务端仓库里启动它，换掉端口和时间文件夹：
+
+```bash
+npx tsx tests/isolated-school/start.ts --port 8122 --time-dir C:/tmp/school-time
+```
+
+再在本仓库里：
+
+```bash
+export RIG_NAME=rig-chain RIG_SCHOOL=http://host.docker.internal:8122 RIG_TIME_DIR=C:/tmp/school-time
+python e2e/rig/rig.py up      # 学生还没报名，每个场景开头会自己报名、入社
+python e2e/rig/rig.py run     # 设了 RIG_SCHOOL 时，不带名字只跑 chain_ 开头的这几个
+python e2e/rig/rig.py down    # 只停装置，测试学校要自己停：POST /control/stop
+```
+
+- 时间只能往后拨，每个场景都从新的一天早上开始。`chain_midnight` 要排在第一个：它要用测试学校里题目相同的 12 月 27、28 日，日期过了会报错。重跑以前先 `POST /control/reset`，再 `down`、`up`，让学生重新报名。
+- 一所测试学校同时只接一套装置。要并行就起两所，各用各的端口、时间文件夹和 `RIG_NAME`。
+- 装置的容器这时能连到本机，不再是完全断网的。
+- 从旧版升级：`up --plugin v0.4.0`，`run chain_old`，`upgrade`，`run chain_upgraded`。
+
 ## 手动操作
 
 `python e2e/rig/rig.py desk 命令`：
@@ -39,6 +61,7 @@ python e2e/rig/rig.py upgrade && python e2e/rig/rig.py run after_upgrade
 | 命令 | 作用 |
 |---|---|
 | `clock +9m`、`clock +6d` | 把两个实例、学校和模型的时间一起往前拨 |
+| `say a "查学校：GET /v1/me/activities"` | 学生用学校工具；几行就一步一步做，行首写 `同时查学校：` 是和上一行在同一次回答里发出，请求体写在路径后面 |
 | `say a 你好`、`say a 你好 home2` | 甲的家长在一个私聊里说一句（Git Bash 里打 `/school` 要先设 `MSYS_NO_PATHCONV=1`） |
 | `switch a persona=off memory=off` | 甲的人格、合成记忆带不上（`on`、`off`、`unknown`） |
 | `switch a school=closed`、`switch a school=open` | 只有甲的学校会话打不开、恢复，家长的私聊照常有回复（A08、D02 用这个） |

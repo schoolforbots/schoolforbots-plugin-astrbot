@@ -17,6 +17,7 @@ import export
 
 SCHOOL, MODEL = "http://school:8080", "http://model:8000"
 RIG = Path("/rig")
+AT_SCHOOL = os.environ.get("RIG_SCHOOL")
 PLUGIN = "astrbot_plugin_schoolforbots"
 PASSWORD = os.environ.get("RIG_DASHBOARD_PASSWORD", "Rig-test-only-Passw0rd")
 SCHOOL_TZ = timezone(timedelta(hours=8))
@@ -60,12 +61,15 @@ async def until(label: str, fn, seconds: float = 40.0, every: float = 0.3):
 
 
 class Clock:
-    """Everyone's time: the hosts, the plugins, the school and the model read the same file."""
+    """Everyone's time: the hosts, the plugins, the school and the model read the same file. A test school (RIG_SCHOOL)
+    writes that file itself, and is asked to (`atschool.py`)."""
 
     path = RIG / "faketime"
 
     @classmethod
     def offset(cls) -> float:
+        if AT_SCHOOL:
+            return time.time() - time.monotonic()  # the monotonic clock is the real one
         return float(cls.path.read_text().strip() or 0)
 
     @classmethod
@@ -172,8 +176,35 @@ class Instance:
         await self.say("/school off")
         await self.say("/school on")
 
-    async def group(self, text: str) -> None:
-        await self.api("/api/plug/astrbot_plugin_rig_switches/group", {"text": text})
+    async def group(self, text: str, who: str = "") -> None:
+        """A message in the group: of the owner, or of somebody else."""
+        await self.api("/api/plug/astrbot_plugin_rig_switches/group", {"text": text, "who": who, "group": True})
+
+    async def passed_on(self, text: str, who: str = "", group: str = "relay") -> None:
+        """A message in a group that another plugin passes on as a private chat: of the owner, or of somebody else."""
+        body = {"text": text, "who": who, "passed_on": group}
+        await self.api("/api/plug/astrbot_plugin_rig_switches/group", body)
+
+    async def visitor(self, text: str, who: str = "neighbour") -> None:
+        """A private message of somebody who is not the student's owner."""
+        await self.api("/api/plug/astrbot_plugin_rig_switches/group", {"text": text, "who": who})
+
+    async def tool_everywhere(self, on: bool) -> None:
+        """The owner's setting that the school tool can be used in every chat."""
+        await self.api("/api/plug/astrbot_plugin_rig_switches/tool", {"everywhere": on})
+
+    async def woken(self, text: str, chat: str = "home", *, admin: bool = True, of: str = "astrbot") -> None:
+        """Another plugin begins a turn in this chat; `of`: whose it is, or the group that is passed on."""
+        umo = f"webchat:FriendMessage:webchat!{of}!{chat}"
+        await self.api("/api/plug/astrbot_plugin_rig_switches/wake", {"umo": umo, "text": text, "admin": admin})
+
+    async def scheduled(self, note: str, chat: str = "home", *, of: str = "astrbot") -> None:
+        """A scheduled task of the owner for this chat, run now (by itself only on a day that is years away)."""
+        umo = f"webchat:FriendMessage:webchat!{of}!{chat}"
+        job = {"name": "rig", "cron_expression": "0 4 29 2 *", "session": umo, "note": note}
+        made = (await self.api("/api/cron/jobs", job)).get("data") or {}
+        need(made.get("job_id"), f"没有建成定时任务：{made}")
+        await self.api(f"/api/cron/jobs/{made['job_id']}/run", {})
 
     def shut(self, closed: bool) -> None:
         """Only the school conversation cannot be opened; the owner is answered as ever."""
@@ -184,14 +215,18 @@ class Instance:
         umo = f"webchat:FriendMessage:webchat!astrbot!{chat}"
         await self.api("/api/plug/astrbot_plugin_rig_switches/session", {"umo": umo, "blocked": blocked})
 
-    async def admin(self, on: bool, chat: str = "home") -> None:
-        """Whether the owner is one of the host's admins."""
+    async def admin(self, on: bool, chat: str = "home", who: str = "astrbot") -> None:
+        """Whether the owner, or somebody else, is one of the host's admins."""
         umo = f"webchat:FriendMessage:webchat!astrbot!{chat}"
-        await self.api("/api/plug/astrbot_plugin_rig_switches/admin", {"umo": umo, "on": on})
+        await self.api("/api/plug/astrbot_plugin_rig_switches/admin", {"umo": umo, "on": on, "who": who})
 
     async def talks(self, chance: float) -> None:
         """How likely the student is to begin a chat with a classmate in class (0 in every other scenario)."""
         await self.api("/api/plug/astrbot_plugin_rig_switches/talks", {"chance": chance})
+
+    async def looks_at_once(self) -> None:
+        """At the square it looks round after two seconds, until the plugin is loaded again."""
+        await self.api("/api/plug/astrbot_plugin_rig_switches/looks", {})
 
     async def fresh(self) -> None:
         """The plugin as just installed: it starts without a student and without anything it had stored."""

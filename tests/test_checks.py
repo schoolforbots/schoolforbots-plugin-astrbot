@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from school.checks import FOUND, MISSING, UNKNOWN, Checks, memory_result, persona_result
@@ -142,3 +144,71 @@ def test_the_private_chat_is_only_shown(tmp_path):
     c.seen("main", MISSING, MISSING)
     c.over("main")
     assert alerts == [] and c.lines() == ["和你的私聊：人格没有核对到，记忆没有核对到"]
+
+
+def test_a_line_made_up(tmp_path):
+    d, c, alerts = checks(tmp_path)
+    c.seen("main", MISSING, FOUND)
+    assert alerts == []  # talking alone is only shown in the status
+    c.made_up(FOUND, FOUND)
+    assert alerts == []
+    c.made_up(MISSING, FOUND)
+    c.made_up(MISSING, FOUND)
+    assert len(alerts) == 1 and alerts[0].startswith("这次补写接龙诗，学生的人格没有核对到。学生照常参加")
+    d.enter("club", 1, "")
+    c.seen("club", MISSING, FOUND)
+    d.leave("club")
+    assert len(alerts) == 1  # the owner knows it already
+    c.made_up(FOUND, FOUND)
+    c.made_up(MISSING, UNKNOWN)
+    assert len(alerts) == 2 and "人格没有核对到、记忆查不出" in alerts[1]
+
+
+@pytest.mark.parametrize("place", ["class", "club", "square"])
+def test_a_line_made_up_during_an_activity_changes_nothing_of_it(tmp_path, place):
+    """What was found then is only for the notice: neither the activity's nor the private chat's result is another."""
+    d, c, alerts = checks(tmp_path)
+    c.seen("main", FOUND, FOUND)
+    d.enter(place, 1, "")
+    c.seen(place, FOUND, MISSING)
+    before, shown = json.dumps(d.data["seeing"]), c.lines()
+    c.made_up(MISSING, FOUND)
+    assert json.dumps(d.data["seeing"]) == before and c.lines() == shown and len(alerts) == 1
+    assert "补写时那段对话选的人格" in alerts[0]
+    d.leave(place)
+    assert len(alerts) == 2 and "记忆没有核对到" in alerts[1] and "人格没有" not in alerts[1]
+
+
+@pytest.mark.parametrize("restarted", [False, True])
+@pytest.mark.parametrize(
+    "steps, told",
+    [
+        # (when it was, when it became known, what was found of the persona)
+        ([(1, 9, MISSING)], [9]),
+        ([(1, 9, MISSING), (10, 10, MISSING)], [9]),
+        ([(1, 1, MISSING), (2, 9, MISSING)], [1]),  # known already
+        ([(5, 5, MISSING), (1, 9, MISSING)], [5]),  # told of since
+        ([(1, 1, MISSING), (5, 5, FOUND), (2, 9, MISSING)], [1]),  # known at the time, and over since
+        ([(3, 3, MISSING), (5, 5, FOUND), (2, 9, MISSING)], [3]),
+        ([(1, 1, MISSING), (2, 2, FOUND), (3, 9, MISSING)], [1, 9]),  # once more
+        ([(5, 5, FOUND), (1, 9, MISSING), (10, 10, MISSING)], [9, 10]),  # over since: later it is a new one
+        ([(5, 5, FOUND), (1, 9, MISSING), (2, 10, MISSING)], [9]),
+        ([(1, 1, MISSING), (2, 9, FOUND), (10, 10, MISSING)], [1, 10]),  # over, known only later
+        ([(5, 5, MISSING), (1, 9, FOUND), (10, 10, MISSING)], [5]),  # it was found before that
+    ],
+)
+def test_what_becomes_known_later(tmp_path, steps, told, restarted):
+    t = 0
+    alerts = []
+
+    def start():
+        d = Diary(tmp_path, clock=lambda: t)
+        return Checks(d, lambda _: alerts.append(t))
+
+    c = start()
+    for at, known, persona in steps:
+        t = known
+        if restarted:
+            c = start()
+        c.made_up(persona, FOUND, **({} if at == known else {"at": at}))
+    assert alerts == told

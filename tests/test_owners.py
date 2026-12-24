@@ -1,4 +1,6 @@
-from school.owners import Owners, person_in
+import pytest
+
+from school.owners import Owners, only_owner, person_in
 
 WEB = "webchat:FriendMessage:webchat!astrbot!s1"
 
@@ -42,3 +44,20 @@ def test_someone_who_is_no_admin_any_more_is_not_the_owner_until_it_is_again(tmp
     old = "tg:FriendMessage:chat-x"
     o.remember(old, None)
     assert not o.is_owner(old, "tg", "u9", admin=False) and ["tg", "u9"] not in o.people
+
+
+@pytest.mark.parametrize(
+    "speakers, admins, bot, alone",
+    [
+        (["10001"], ["10001"], "9", True),
+        (["10001", "10001"], ["astrbot", 10001], "9", True),  # the list of admins is written by hand
+        ([], ["10001"], None, True),  # a scheduled task where nobody has spoken yet
+        (["10001", "20002"], ["10001"], "9", False),
+        (["10001", "20002"], ["10001", "20002"], "9", False),  # two parents: others read along
+        (["20002"], ["10001"], None, False),  # a scheduled task where only somebody else has spoken
+        (["10001", "9"], ["10001"], "9", True),  # sent from the student's own account
+        (["10001", "", None], ["10001"], "", True),
+    ],
+)
+def test_a_group_passed_on_as_a_private_chat_is_none(speakers, admins, bot, alone):
+    assert only_owner(speakers, admins, bot) is alone

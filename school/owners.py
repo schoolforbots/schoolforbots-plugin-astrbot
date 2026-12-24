@@ -11,6 +11,7 @@ It knows nothing about AstrBot: an address is `platform:message type:session`.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,13 @@ def person_in(umo: str) -> tuple[str, str] | None:
         name = session.split("!")[1]
         return (platform, name) if name else None
     return (platform, session) if session.isdigit() else None
+
+
+def only_owner(speakers: Iterable[Any], admins: Iterable[Any], bot: Any = None) -> bool:
+    """Whether nobody but its owner has spoken in a private chat. A group that another plugin passes on as one has other
+    `speakers`. `bot`: the student's own account; some platforms report what is sent from it elsewhere."""
+    who = {str(x) for x in speakers if x and x != bot}
+    return len(who) <= 1 and who <= {str(x) for x in admins}
 
 
 class Owners:

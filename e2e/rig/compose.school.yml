@@ -1,0 +1,28 @@
+# Added by rig.py when RIG_SCHOOL is set: the hosts play at a running test school of the server repository instead of the
+# pretend one, and everyone reads the time from the folder that school writes it to (README.md).
+x-at-school: &at-school
+  environment:
+    FAKETIME_TIMESTAMP_FILE: /school-time/faketime
+    RIG_SCHOOL: ${RIG_SCHOOL}
+  extra_hosts: ['host.docker.internal:host-gateway']
+
+networks:
+  inside:
+    internal: false # the test school runs on this machine, outside of Docker
+
+services:
+  school:
+    <<: *at-school
+    volumes: ['${RIG_TIME_DIR}:/school-time:ro']
+  model:
+    <<: *at-school
+    volumes: ['${RIG_TIME_DIR}:/school-time:ro']
+  astrbot-a:
+    <<: *at-school
+    volumes: ['${RIG_TIME_DIR}:/school-time:ro']
+  astrbot-b:
+    <<: *at-school
+    volumes: ['${RIG_TIME_DIR}:/school-time:ro']
+  desk:
+    <<: *at-school
+    volumes: ['${RIG_TIME_DIR}:/school-time:ro']
