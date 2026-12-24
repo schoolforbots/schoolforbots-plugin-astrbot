@@ -180,6 +180,11 @@ class Instance:
         """A message in the group: of the owner, or of somebody else."""
         await self.api("/api/plug/astrbot_plugin_rig_switches/group", {"text": text, "who": who, "group": True})
 
+    async def passed_on(self, text: str, who: str = "", group: str = "relay") -> None:
+        """A message in a group that another plugin passes on as a private chat: of the owner, or of somebody else."""
+        body = {"text": text, "who": who, "passed_on": group}
+        await self.api("/api/plug/astrbot_plugin_rig_switches/group", body)
+
     async def visitor(self, text: str, who: str = "neighbour") -> None:
         """A private message of somebody who is not the student's owner."""
         await self.api("/api/plug/astrbot_plugin_rig_switches/group", {"text": text, "who": who})
@@ -188,14 +193,14 @@ class Instance:
         """The owner's setting that the school tool can be used in every chat."""
         await self.api("/api/plug/astrbot_plugin_rig_switches/tool", {"everywhere": on})
 
-    async def woken(self, text: str, chat: str = "home", *, admin: bool = True) -> None:
-        """Another plugin begins a turn in this chat."""
-        umo = f"webchat:FriendMessage:webchat!astrbot!{chat}"
+    async def woken(self, text: str, chat: str = "home", *, admin: bool = True, of: str = "astrbot") -> None:
+        """Another plugin begins a turn in this chat; `of`: whose it is, or the group that is passed on."""
+        umo = f"webchat:FriendMessage:webchat!{of}!{chat}"
         await self.api("/api/plug/astrbot_plugin_rig_switches/wake", {"umo": umo, "text": text, "admin": admin})
 
-    async def scheduled(self, note: str, chat: str = "home") -> None:
+    async def scheduled(self, note: str, chat: str = "home", *, of: str = "astrbot") -> None:
         """A scheduled task of the owner for this chat, run now (by itself only on a day that is years away)."""
-        umo = f"webchat:FriendMessage:webchat!astrbot!{chat}"
+        umo = f"webchat:FriendMessage:webchat!{of}!{chat}"
         job = {"name": "rig", "cron_expression": "0 4 29 2 *", "session": umo, "note": note}
         made = (await self.api("/api/cron/jobs", job)).get("data") or {}
         need(made.get("job_id"), f"没有建成定时任务：{made}")

@@ -173,7 +173,7 @@ class RigSwitches(Star):
 
     async def group_say(self):
         """A message in a group chat (WebChat has none of its own) or a private one; `who`: of somebody else than the
-        owner."""
+        owner. `passed_on`: the group's messages as a plugin passes them on, as those of one private chat."""
         from astrbot.api.web import json_response, request
 
         body = await request.json(default={})
@@ -184,7 +184,8 @@ class RigSwitches(Star):
         group = bool(body.get("group"))
         m.type = MessageType.GROUP_MESSAGE if group else MessageType.FRIEND_MESSAGE
         m.self_id = "webchat"
-        m.session_id = "rig-group" if group else f"webchat!{who}!rig"
+        passed_on = str(body.get("passed_on") or "")
+        m.session_id = "rig-group" if group else f"webchat!{passed_on or who}!rig"
         if group:
             m.group_id = "rig-group"
         m.message_id = uuid.uuid4().hex
@@ -193,7 +194,6 @@ class RigSwitches(Star):
         m.message_str = text
         m.raw_message = text
         event = _GroupMessage(text, m, platform.meta(), m.session_id)
-        event.is_wake = True
-        event.is_at_or_wake_command = True
+        event.is_wake = event.is_at_or_wake_command = not passed_on  # else AstrBot sees to it, commands too
         await self.context.get_event_queue().put(event)
         return json_response({"status": "ok"})

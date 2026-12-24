@@ -316,6 +316,61 @@ async def chain_reminder(rig: Rig) -> None:
     need("成功" in got and "（补写）" not in got, "领不到时结果变了")
 
 
+@scenario(
+    "chain_passed_on", "别的插件把群聊当私聊转进来：别人说过话就不领提醒，只有家长说过话的私聊照常领", alone="school"
+)
+async def chain_passed_on(rig: Rig) -> None:
+    a, school = rig.a, School(rig)
+    await enrolled(rig, a, school)
+    await school.morning()
+    look = f"查学校：GET {ACTIVITIES}"
+    relay = {"chat": "rig", "of": "relay"}
+
+    async def reads(what: str, say, *, given: bool) -> None:
+        """A turn in which the student looks at its activities: whether it is given the reminder."""
+        before, since = len(await school.calls(REMINDER)), await rig.mark()
+        await say(f"去学校看看。\n{look}\n")
+
+        async def over():
+            asked = await rig.requests("a", "owner-tool-result", since)
+            return [m["text"] for m in asked[-1]["messages"][-4:] if m["role"] == "tool"] if asked else None
+
+        await until(f"{what}：看过活动", over, 30)
+        await rig.settled("a", since)
+        got = await over()
+        need("成功" in got[-1] and "只有家长在私聊里" not in got[-1], f"{what}：没有看成：{got[-1][:200]}")
+        need(
+            any("（补写）" in t for t in got) is given, f"{what}：{'没有' if given else '出现了'}提醒：{got[-1][-200:]}"
+        )
+        need(len(await school.calls(REMINDER)) == before + given, f"{what}：领取的次数不对")
+
+    await a.passed_on("大家早上好", who="neighbour")
+    await reads("家长在转来的群里说话", a.passed_on, given=False)
+    for command in ("/reset", "/new"):
+        await a.passed_on(command)
+        await asyncio.sleep(2)
+        await reads(f"{command} 以后", a.passed_on, given=False)
+    await a.crash()
+    await reads("重启以后", a.passed_on, given=False)
+    await reads("定时任务", lambda t: a.scheduled(t, **relay), given=False)
+    await reads("别的插件", lambda t: a.woken(t, **relay), given=False)
+    await a.passed_on("有人吗", who="neighbour", group="relay2")
+    await asyncio.sleep(2)
+    await reads("家长还没说过话的群", lambda t: a.woken(t, "rig", of="relay2"), given=False)
+    await reads("家长的私聊", a.say, given=True)
+
+    # Only the owner has spoken there: first as somebody, and as an admin since.
+    await school.morning()
+    await a.visitor("你好")
+    await a.admin(True, who="neighbour")
+    try:
+        await reads("后来才设成管理员", a.visitor, given=True)
+        await school.morning()
+        await reads("后来才设成管理员，定时任务", lambda t: a.scheduled(t, "rig", of="neighbour"), given=True)
+    finally:
+        await a.admin(False, who="neighbour")
+
+
 @scenario("chain_makeup", "找、看、补一句；另外三段对话各知道一次，重启不重复", alone="school")
 async def chain_makeup(rig: Rig) -> None:
     a, school = rig.a, School(rig)
