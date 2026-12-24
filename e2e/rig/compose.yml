@@ -1,0 +1,81 @@
+# The two-instance test environment (e2e/rig/README.md). Started by e2e/rig/rig.py, which picks the project name; no port
+# is published on this machine.
+x-python: &python
+  image: ${RIG_IMAGE:-schoolforbots-astrbot-rig}
+  environment: &clock
+    LD_PRELOAD: /usr/local/lib/libfaketime.so
+    FAKETIME_TIMESTAMP_FILE: /rig/faketime
+    FAKETIME_CACHE_DURATION: '1'
+    FAKETIME_DONT_FAKE_MONOTONIC: '1'
+    DONT_FAKE_MONOTONIC: '1'
+    NO_FAKE_STAT: '1'
+    TZ: Asia/Shanghai
+    PYTHONUNBUFFERED: '1'
+  networks: [inside]
+
+x-astrbot: &astrbot
+  <<: *python
+  command: ['sh', '-c', 'python /e2e/rig/seed.py && exec python main.py']
+  restart: unless-stopped
+  depends_on:
+    school: { condition: service_healthy }
+    model: { condition: service_healthy }
+
+networks:
+  inside:
+    internal: true
+
+volumes:
+  rig:
+  data-a:
+  data-b:
+
+services:
+  init:
+    image: ${RIG_IMAGE:-schoolforbots-astrbot-rig}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        ASTRBOT_IMAGE: ${ASTRBOT_IMAGE:-soulter/astrbot:v4.30.3}
+    network_mode: none
+    volumes: ['rig:/rig']
+    command: ['sh', '-c', 'test -f /rig/faketime || echo "+0" > /rig/faketime']
+
+  school:
+    <<: *python
+    volumes: ['rig:/rig', '..:/e2e:ro']
+    command: ['python', '/e2e/rig/school.py']
+    depends_on: { init: { condition: service_completed_successfully } }
+    healthcheck: &healthy
+      test: ['CMD-SHELL', 'env -u LD_PRELOAD python -c "import urllib.request as u; u.urlopen(''http://127.0.0.1:8080/health'')"']
+      interval: 1s
+      timeout: 5s
+      retries: 40
+
+  model:
+    <<: *python
+    volumes: ['rig:/rig', '..:/e2e:ro']
+    command: ['python', '/e2e/rig/model.py']
+    depends_on: { init: { condition: service_completed_successfully } }
+    healthcheck:
+      <<: *healthy
+      test: ['CMD-SHELL', 'env -u LD_PRELOAD python -c "import urllib.request as u; u.urlopen(''http://127.0.0.1:8000/health'')"']
+
+  astrbot-a:
+    <<: *astrbot
+    environment: { <<: *clock, RIG_STUDENT: a, RIG_RATE: "${RIG_RATE:-30}" }
+    volumes: ['data-a:/AstrBot/data', 'rig:/rig', '..:/e2e:ro', '../.build/rig-plugins/${COMPOSE_PROJECT_NAME}:/plugins:ro']
+
+  astrbot-b:
+    <<: *astrbot
+    environment: { <<: *clock, RIG_STUDENT: b, RIG_RATE: "${RIG_RATE:-30}" }
+    volumes: ['data-b:/AstrBot/data', 'rig:/rig', '..:/e2e:ro', '../.build/rig-plugins/${COMPOSE_PROJECT_NAME}:/plugins:ro']
+
+  # Where the scenarios, the record and single commands run.
+  desk:
+    <<: *python
+    volumes: ['rig:/rig', 'data-a:/data/a', 'data-b:/data/b', '..:/e2e:ro']
+    working_dir: /e2e/rig
+    command: ['sleep', 'infinity']
+    depends_on: { init: { condition: service_completed_successfully } }

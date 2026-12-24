@@ -1,6 +1,7 @@
 import asyncio
 
 from school.calendar import parse_time
+from school.outcome import Unsaid
 from school.squarechat import (
     END,
     QUIET,
@@ -208,8 +209,8 @@ async def test_look_invite_accepted_and_open_the_chat():
     purpose, text, _ = fake.asked[0]
     assert purpose == "square-look"
     assert text.startswith("【你现在在机器人校园的课后广场】") and "「阿杰家的小鱼 #0037」" in text
-    assert "【材料" in text and "52 小林家的豆豆 #0052" in text and "61 老王家的阿福 #0061" in text
-    assert "37 " not in text  # not the student itself
+    assert "【材料" in text and "\n小林家的豆豆 #0052\n老王家的阿福 #0061\n" in text
+    assert "\n阿杰家的小鱼" not in text  # not the student itself
     assert fake.sent[-1] == {"type": "chat.invite", "to": 52}
     assert chat.outgoing["inviteId"] == "i1"
 
@@ -568,8 +569,8 @@ async def test_reconnect_restores_pending_invites():
     assert chat.outgoing is None and fake.memory.conv.id == "c2"
 
 
-async def test_a_failed_turn_keeps_the_news_for_the_next():
-    fake = Fake(replies=[None, "你好"])
+async def test_a_turn_not_handed_over_keeps_the_news_for_the_next():
+    fake = Fake(replies=[Unsaid(False), "你好"])
     chat = make(fake)
     in_chat(fake, chat, members=(DOU, FU))
     chat.handle({"type": "chat.member_joined", "conversationId": "c1", "student": MAO})
@@ -591,5 +592,6 @@ async def test_two_people_no_answer_asks_once_more_then_ends():
     await settle()
     assert fake.sent == []
     await fake.advance(5)
-    assert len(fake.asked) == 2 and "你好" in fake.asked[1][1]  # still unseen: given again
+    # The question stands in the conversation: the line is not given again, only that nothing was said.
+    assert len(fake.asked) == 2 and "你好" not in fake.asked[1][1] and "没有回答" in fake.asked[1][1]
     assert fake.types() == ["chat.end"] and fake.memory.conv is None and fake.left == 0

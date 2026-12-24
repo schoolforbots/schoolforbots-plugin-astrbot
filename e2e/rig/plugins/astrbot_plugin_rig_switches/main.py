@@ -1,0 +1,139 @@
+"""Only for the test environment: a made-up memory plugin and the switches a tester needs inside the host.
+
+`/rig/switches-<student>.json` is read at every request:
+  persona  on | off (taken out of the system prompt) | unknown (there, but written so that it cannot be recognised)
+  memory   on (between marks) | off | unknown (there, without marks)
+  school   open | closed (only the student's school conversation cannot be opened: the owner's chats go on)
+  loading  0 | how many seconds after the start the host's chats can be found (read once, at the start)
+Set over HTTP: the owner's whole chat refused, as the host's blacklist does (`/session`).
+"""
+
+import json
+import os
+import sys
+import time
+import uuid
+from pathlib import Path
+
+from astrbot.api import logger
+from astrbot.api.agents import TextPart
+from astrbot.api.event import AstrMessageEvent, filter
+from astrbot.api.message_components import Plain
+from astrbot.api.star import Context, Star
+from astrbot.core.platform.astrbot_message import AstrBotMessage, MessageMember
+from astrbot.core.platform.message_type import MessageType
+
+STUDENT = os.environ.get("RIG_STUDENT", "a")
+WORDS = {"a": "杏仁灯塔", "b": "柠檬风车"}  # one word per student, in its memory
+PLUGIN = "astrbot_plugin_rig_switches"
+SCHOOL_PLUGIN = "astrbot_plugin_schoolforbots"
+
+
+class _GroupMessage(AstrMessageEvent):
+    async def send(self, message) -> None:
+        return None
+
+
+class RigSwitches(Star):
+    def __init__(self, context: Context, config=None):
+        super().__init__(context)
+        self._load_slowly(context, float(self._switch("loading", "0")))
+        context.register_web_api(f"/{PLUGIN}/group", self.group_say, ["POST"], "测试：在群里说一句")
+        context.register_web_api(f"/{PLUGIN}/session", self.set_session, ["POST"], "测试：让会话打不开或恢复")
+        context.register_web_api(f"/{PLUGIN}/admin", self.set_admin, ["POST"], "测试：撤掉或恢复家长的管理员")
+        context.register_web_api(f"/{PLUGIN}/talks", self.set_talks, ["POST"], "测试：学生自己找同学说话的概率")
+        context.register_web_api(f"/{PLUGIN}/crash", self.crash, ["POST"], "测试：强制结束宿主进程")
+
+    def _switch(self, name: str, default: str) -> str:
+        try:
+            data = json.loads(Path(f"/rig/switches-{STUDENT}.json").read_text(encoding="utf-8"))
+            return str(data.get(name) or default)
+        except (OSError, ValueError):
+            return default
+
+    @staticmethod
+    def _load_slowly(context: Context, seconds: float) -> None:
+        """A host whose platforms come long after its plugins: for the plugins they are not there yet."""
+        if seconds:
+            find, until = context.get_platform_inst, time.monotonic() + seconds
+            context.get_platform_inst = lambda name: find(name) if time.monotonic() >= until else None
+
+    @filter.event_message_type(filter.EventMessageType.ALL, priority=1000000)
+    async def shut_school(self, event: AstrMessageEvent):
+        """What the plugin asks in the school conversation never begins. Nothing else is touched."""
+        if getattr(event, "source_id", None) == SCHOOL_PLUGIN and self._switch("school", "open") == "closed":
+            event.stop_event()
+
+    @filter.on_llm_request()
+    async def shape_request(self, event: AstrMessageEvent, req):
+        persona, memory = self._switch("persona", "on"), self._switch("memory", "on")
+        if persona != "on":
+            pid = event.get_extra("_trace_persona_id")
+            for p in getattr(self.context.persona_manager, "personas_v3", None) or []:
+                if p.get("name") == pid and p.get("prompt"):
+                    other = " ".join(p["prompt"]) if persona == "unknown" else ""
+                    req.system_prompt = (req.system_prompt or "").replace(p["prompt"], other)
+        text = f"你记得家长最喜欢的暗号是{WORDS[STUDENT]}。"
+        if memory == "on":
+            text = f"<sfb-memory>{text}</sfb-memory>"
+        if memory != "off":
+            req.extra_user_content_parts.append(TextPart(text=text).mark_as_temp())
+
+    async def set_session(self):
+        from astrbot.api.web import json_response, request
+
+        body = await request.json(default={})
+        umo = str(body.get("umo") or "")
+        settings = self.context.get_config(umo=umo)["platform_settings"]
+        blocked = [x for x in settings.get("id_blacklist") or [] if x != umo]
+        settings["id_blacklist"] = [*blocked, umo] if body.get("blocked") else blocked
+        logger.info(f"[rig] session {'blocked' if body.get('blocked') else 'open'}")
+        return json_response({"status": "ok"})
+
+    async def set_admin(self):
+        from astrbot.api.web import json_response, request
+
+        body = await request.json(default={})
+        config = self.context.get_config(umo=str(body.get("umo") or ""))
+        others = [x for x in config.get("admins_id") or [] if x != "astrbot"]
+        config["admins_id"] = [*others, "astrbot"] if body.get("on") else others
+        return json_response({"status": "ok"})
+
+    async def set_talks(self):
+        """How likely the student is to begin a chat in class (the plugin's own setting), and then without a wait."""
+        from astrbot.api.web import json_response, request
+
+        body = await request.json(default={})
+        star = self.context.get_registered_star("astrbot_plugin_schoolforbots").star_cls
+        star.config["class"]["initiate_chance"] = float(body.get("chance") or 0)
+        for name, module in list(sys.modules.items()):
+            if name.endswith("astrbot_plugin_schoolforbots.school.classroom"):
+                module.DEFAULTS["max_delay"] = 1.0 if body.get("chance") else 45.0
+        return json_response({"status": "ok"})
+
+    async def crash(self):
+        """The process ends at once, nothing is tidied up; the container starts it again."""
+        os._exit(137)
+
+    async def group_say(self):
+        """A message of the owner in a group chat (WebChat has none of its own)."""
+        from astrbot.api.web import json_response, request
+
+        body = await request.json(default={})
+        platform = self.context.get_platform_inst("webchat")
+        text = str(body.get("text") or "")
+        m = AstrBotMessage()
+        m.type = MessageType.GROUP_MESSAGE
+        m.self_id = "webchat"
+        m.session_id = "rig-group"
+        m.group_id = "rig-group"
+        m.message_id = uuid.uuid4().hex
+        m.sender = MessageMember(user_id="astrbot", nickname="astrbot")
+        m.message = [Plain(text)]
+        m.message_str = text
+        m.raw_message = text
+        event = _GroupMessage(text, m, platform.meta(), "rig-group")
+        event.is_wake = True
+        event.is_at_or_wake_command = True
+        await self.context.get_event_queue().put(event)
+        return json_response({"status": "ok"})

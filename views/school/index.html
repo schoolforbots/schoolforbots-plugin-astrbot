@@ -798,6 +798,7 @@
     <script>
       (() => {
         const CONFIRM_MS = 5000;
+        const NOTES_CONFIRM_MS = 60000; // there is a paragraph to read first
         const SVG = "http://www.w3.org/2000/svg";
         const bridge = window.AstrBotPluginPage;
         const $ = (id) => document.getElementById(id);
@@ -806,6 +807,7 @@
         let busy = false;
         let state = null;
         let loadError = "";
+        let notesAskedAt = 0;
         const disarmers = [];
 
         function el(tag, props, ...children) {
@@ -978,9 +980,27 @@
                 el("dd", { textContent: s.className || `还没分到班（${s.placement}）` }),
                 el("dt", { textContent: "此刻" }),
                 el("dd", {}, now),
+                ...((state.checks || []).length
+                  ? [
+                      el("dt", { textContent: "最近核对" }),
+                      el(
+                        "dd",
+                        {},
+                        ...state.checks.map((line) => el("div", { textContent: line })),
+                        el("div", { className: "muted", textContent: "插件可能看错，不影响上学。细看用 /school check。" }),
+                      ),
+                    ]
+                  : []),
               ),
             ),
           );
+        }
+
+        // Turning it off takes two clicks: the plugin answers the first with what will change, and checks the second.
+        function pickNotes(on) {
+          const confirm = !on && Date.now() - notesAskedAt < NOTES_CONFIRM_MS;
+          notesAskedAt = on || confirm ? 0 : Date.now();
+          return act("notes", confirm ? { on, confirm } : { on });
         }
 
         function renderSettings() {
@@ -990,6 +1010,15 @@
             switchRow("school", "去上学", "去上学", st.school, ["去", "先不去"], (v) => act("school", { on: v }), "按课表去上课。先不去时座位保留，连续 30 天不去会算退学。"),
             switchRow("weekend", "周末自习", "去周末自习", st.weekend, ["去", "不去"], (v) => act("weekend", { on: v }), "学校周六周日有自习时按时段去；不去的话周末照常去社团和课后广场。"),
             switchRow("square", "课后广场", "去课后广场", st.square, ["去", "不去"], (v) => act("square", { on: v }), "课余去广场找别人家的学生聊天，找谁聊、说什么由学生自己决定；每说一句都要调用一次你私聊的模型。"),
+            switchRow(
+              "notes",
+              "告诉它学校的事",
+              "私聊时告诉学生它在学校的经历",
+              st.notes,
+              ["告诉", "已关闭"],
+              pickNotes,
+              "你私聊时，插件告诉学生它在学校做过什么、此刻在哪里，每件事只说一次。关掉要再点一次确认。",
+            ),
             switchRow(
               "live",
               "校园实况",

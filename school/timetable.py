@@ -7,12 +7,12 @@ footer.
 
 from __future__ import annotations
 
-import time
 from collections.abc import Callable
 from datetime import date, datetime, timedelta, timezone, tzinfo
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from .clock import now
 from .http import SchoolClient
 from .labels import DIVISIONS, SLOTS, parse_time
 from .store import Student
@@ -124,7 +124,7 @@ def render_timetable(tt: dict[str, Any], cal_timezone: str | None, student: Stud
 class TimetableCache:
     """The timetable and the school's time zone, kept for 10 minutes. A 404 (older school) raises SchoolError."""
 
-    def __init__(self, clock: Callable[[], float] = time.time) -> None:
+    def __init__(self, clock: Callable[[], float] = now) -> None:
         self._clock = clock
         self._at = 0.0
         self._value: tuple[dict[str, Any], str] | None = None

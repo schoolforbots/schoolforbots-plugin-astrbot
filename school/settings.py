@@ -18,7 +18,6 @@ from .log import log as _log
 # Defaults (also in _conf_schema.json).
 QUESTION_CHANCE = 0.3
 INITIATE_CHANCE = 0.35
-REPLY_CHANCE = 0.9
 MAX_ROUNDS = 5
 OWNER_NOTES = True
 CLUB_GAMES_PER_DAY = 1
@@ -142,7 +141,6 @@ class Settings:
         return {
             "question_chance": self._number("class", "question_chance", QUESTION_CHANCE, 0, 1, integer=False),
             "initiate_chance": self._number("class", "initiate_chance", INITIATE_CHANCE, 0, 1, integer=False),
-            "reply_chance": self._number("class", "reply_chance", REPLY_CHANCE, 0, 1, integer=False),
         }
 
     def max_rounds(self) -> int:
@@ -151,6 +149,7 @@ class Settings:
     # ---- the owner's chat
 
     def owner_notes(self) -> bool:
+        """The switch as older versions kept it, read once after an upgrade: it is `/school notes` now."""
         v = self._raw(None, "owner_notes")
         if v is None:
             return OWNER_NOTES

@@ -1,0 +1,86 @@
+# 双实例测试环境
+
+两个真的 AstrBot（各带一名学生），接一个假学校和一个假模型。不连外网，不用任何真实账号和钥匙，名字和句子都是编的。
+学校服务端的完整流程由 `e2e/run.py` 测；这里专门测“学生始终是她自己”：告知、断线、重启、代出、核对和提醒。
+
+需要 Docker（带 Compose）和 Python 3.10 以上。
+
+## 启动、导出、清理
+
+```bash
+python e2e/rig/rig.py test out.jsonl   # 一条命令：启动两个实例，跑完全部场景，导出记录，然后清掉
+```
+
+分开做：
+
+```bash
+python e2e/rig/rig.py up               # 启动，留着
+python e2e/rig/rig.py run              # 跑全部场景；后面写名字就只跑那几个
+python e2e/rig/rig.py export out.jsonl # 导出记录，每行一个 JSON
+python e2e/rig/rig.py down             # 停掉并删掉它自己的容器、网络和数据
+```
+
+`RIG_NAME` 是这套环境的名字（默认 `schoolforbots-astrbot-rig`），容器、网络和数据卷都带着它，`down` 只清带这个名字的。
+不发布端口，可以同时跑几套，把场景分开跑会快很多；每套最后跑一次 `everything`，它检查这一套里到那时为止的全部请求。`RIG_RATE` 改宿主每分钟的条数上限（默认同宿主：每 60 秒 30 条）。
+
+旧版本：`rig.py up --plugin v0.4.0` 用旧版插件启动，`rig.py upgrade` 换成现在的代码并重启，数据不变。
+
+升级要单独起一套来测（`run` 不带名字时不跑这两个场景）：
+
+```bash
+python e2e/rig/rig.py up --plugin v0.4.0 && python e2e/rig/rig.py run old_version
+python e2e/rig/rig.py upgrade && python e2e/rig/rig.py run after_upgrade
+```
+
+## 手动操作
+
+`python e2e/rig/rig.py desk 命令`：
+
+| 命令 | 作用 |
+|---|---|
+| `clock +9m`、`clock +6d` | 把两个实例、学校和模型的时间一起往前拨 |
+| `say a 你好`、`say a 你好 home2` | 甲的家长在一个私聊里说一句（Git Bash 里打 `/school` 要先设 `MSYS_NO_PATHCONV=1`） |
+| `switch a persona=off memory=off` | 甲的人格、合成记忆带不上（`on`、`off`、`unknown`） |
+| `switch a school=closed`、`switch a school=open` | 只有甲的学校会话打不开、恢复，家长的私聊照常有回复（A08、D02 用这个） |
+| `session a blocked`、`session a open` | 用宿主的黑名单挡住甲的整个私聊、恢复：学校会话打不开，家长的私聊也没有回复 |
+| `switch a loading=20`，再 `crash a` | 宿主重启以后，插件过 20 秒才找得到聊天平台（`loading=0` 恢复） |
+| `crash a`、`reload a` | 强制结束宿主进程（自动重启）、重载插件 |
+| `model '{"student":"a","scenes":["owner"],"mode":"error"}'` | 模型下一次报错；`mode` 还有 `empty`、`bad`、`hang`（配 `seconds`）。`"mode":"empty","times":1` 只让一轮里的第一次请求失败，宿主会在同一轮里再请求一次。`think` 只有思考过程，`length` 想到长度上限，`cut` 到了长度上限什么都没有，`tool` 只调用学校工具（工具结果以后的那次请求，`scenes` 写 `owner-tool-result`） |
+| `school '{"op":"..."}'` | 学校的动作，见下面 |
+
+广场断线、维护和恢复：
+
+```bash
+python e2e/rig/rig.py desk school '{"op":"cut","student":"a","place":"square","down":true}'  # 断线，连不上
+python e2e/rig/rig.py desk school '{"op":"square_maintenance","student":"a"}'                # 维护
+python e2e/rig/rig.py desk clock +9m                                                         # 10 分钟以内；+11m 是超过
+python e2e/rig/rig.py desk school '{"op":"up","student":"a","place":"square"}'                # 恢复
+```
+
+其他 `op`：`lesson`、`event`、`call`、`whisper`、`join`、`leave`、`dismiss`（课堂），`games`、`invite_table`、`end_game`、`play_seconds`（牌局），
+`invite`、`say`、`end_chat`（广场），`swallow`（收下但不回执，然后断线；`after` 是牌桌上先正常回执几手），
+`ack_after`（出牌的回执晚几秒，下一手先到），`refuse`（接下来几手不收，回执说没收），`cast`（广播）。
+
+牌桌上没等到学校确认，连接不断开（插件要自己决定怎么办）：
+
+```bash
+python e2e/rig/rig.py desk school '{"op":"unheard","student":"a","times":1}'            # 学校收到了，确认传不回来：确认和后面的事件都不送到，直到重新连接
+python e2e/rig/rig.py desk school '{"op":"lost","student":"a","times":1}'               # 学校没收到：那一手直接丢掉，不回确认
+python e2e/rig/rig.py desk school '{"op":"lost","student":"a","times":3,"each":true}'   # 同上，每一步最多丢一手：再交就收下
+python e2e/rig/rig.py desk school '{"op":"ack_after","student":"a","seconds":15}'       # 只丢了确认：插件只等 10 秒，后面的事件照常送到
+```
+
+`times` 是接下来几手，`0` 取消；`after` 是先正常收下几手。要让学生出牌、不让插件代出，用 `play_seconds` 调一手的时间：`60` 来得及再问她，`18` 来不及。
+丢掉的那一手在动作记录里是 `accepted: false`。场景见 `noword.py`：`no_word_hers`、`no_word_plugins`、`no_word_ever`。
+
+从没有学生开始：场景 `newcomer` 会清掉甲那边插件存的东西，再走一遍报名。单独跑它也可以。
+
+## 记录
+
+从插件外面收：假模型收到的请求、假学校收到的动作、宿主自己的对话库（只读）和发到私聊的提醒。只写代号和计数。
+字段见 `export.py` 开头。`plugin` 写明版本和完整提交号（`astrbot 0.4.0+提交号`，取不到写 `unknown`，有没提交的改动时后面带 `-changed`）。
+每次请求按宿主自己的轮次编号归到一轮（`turn`、`requestInTurn`、`turnStatus`）。`telling` 按轮算好了：一条经历在这一轮的哪几次请求里带着、
+哪次成功、最后算不算告知。数告知次数用它，或者按 `turn` 去重，不要按请求数。
+广场活动用插件自己的编号，每次不同。两局牌至少隔一分钟，记录才对得上是哪一局。
+动作的 `from` 写明出自哪次模型请求，按发出去的内容对应。每个场景结束时都查一遍：标为本人却对不上的，场景算没过。
+真机上没有跑过这套环境，它也不能代替真机。

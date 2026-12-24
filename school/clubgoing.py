@@ -18,15 +18,15 @@ import asyncio
 import contextlib
 import inspect
 import random as _random
-import time as _time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from .calendar import backoff_ms, fmt_time, maintenance_text, parse_time, school_midnight, school_tz
+from .clock import now
 from .clubtable import ClubTable
-from .doudizhu import GAME
+from .doudizhu import GAME, record_from_school
 from .errors import SchoolError
 from .link import ClubLink, LinkEnd
 from .log import log as _log
@@ -39,7 +39,9 @@ HOUR = 60 * MIN
 SPREAD = 30.0  # when the club opens again, plugins spread out over this many seconds
 GAMES_PER_DAY = 1  # default of the setting
 CLUB_HOURS = ("15:00", "18:00")  # school time, default of the setting
-MAX_GAMES_KEPT = 20
+MAX_GAMES_KEPT = 20  # and all of the last KEEP_GAMES seconds
+KEEP_GAMES = 14 * 24 * HOUR
+NO_RESULT = 30 * MIN  # a game nobody heard the end of, and the school has no record of it
 
 # From this long before the doors of the student's next lesson open, no new game: a game takes a while (bidding, then
 # a few minutes of play, longer with slow thinkers), and the one going on is played to the end before going to class.
@@ -66,13 +68,17 @@ class ClubGoing:
         *,
         think: Callable[[str, str, float], Awaitable[str | None]],
         herself: Callable[[], str | None] | None = None,
+        can_open: Callable[[], Awaitable[str | None]] | None = None,
+        diary: Any = None,
+        tell_over: Callable[[dict, str], Awaitable[Any]] | None = None,
+        settle_plays: Callable[[], Awaitable[Any]] | None = None,
         busy: Callable[[], bool] | None = None,
         lesson_at: Callable[[], float | None] | None = None,
         alert: Callable[[str], Any] | None = None,
         games_per_day: Callable[[], int] | None = None,
         hours: Callable[[], Hours] | None = None,
         make_link: Callable[..., Any] | None = None,
-        clock: Callable[[], float] = _time.time,
+        clock: Callable[[], float] = now,
         rand: Callable[[], float] = _random.random,
         sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
     ) -> None:
@@ -85,6 +91,10 @@ class ClubGoing:
         self._hours = hours or (lambda: CLUB_HOURS)
         self._alert_fn = alert
         self._herself = herself or (lambda: None)
+        self._can_open = can_open
+        self._diary = diary
+        self._tell_over = tell_over
+        self._settle_plays = settle_plays
         self._make_link = make_link or self._default_link
         self._clock = clock
         self._rand = rand
@@ -154,10 +164,6 @@ class ClubGoing:
     def where(self) -> str | None:
         """Where at the club the student is right now (for `/school`); None when not at the club."""
         return self.table.where() if self.table is not None else None
-
-    def now_note(self) -> str | None:
-        t = self.table or self.last_table
-        return t.now_note() if t is not None else None
 
     # ---- helpers
 
@@ -278,13 +284,43 @@ class ClubGoing:
         state = self._club_state()
         games = [g for g in state.get("games") or [] if g.get("game_id") != record.get("game_id")]
         games.insert(0, record)
-        state["games"] = games[:MAX_GAMES_KEPT]
+        old = self._clock() - KEEP_GAMES
+        state["games"] = [g for i, g in enumerate(games) if i < MAX_GAMES_KEPT or (g.get("at") or 0) >= old]
         self._save()
 
-    def _on_seat(self, go: bool) -> None:
+    def _on_seat(self, go: bool | None) -> None:
+        """Yes or no holds for the day; no answer does not."""
+        if go is None:
+            return
         self._seat_asked_on = self.today()
         if not go:
             self._put("skipped_on", self.today())
+
+    def _on_pause(self, seconds: float, why: str) -> None:
+        self._put("hold", {"until": self._clock() + seconds, "reason": why})
+        self._set("waiting", why)
+
+    async def unfinished(self) -> None:
+        """A game whose end was not heard (cut off, restarted): the school's own record has it. Not found for a while:
+        it is kept without a result."""
+        o = self._diary.open_game if self._diary is not None else None
+        key = self.store.get_key()
+        if not o or not key or self.table is not None:
+            return
+        r = await self.client.request("GET", f"/v1/me/clubs/{CLUB}/games", key=key, query={"limit": 20})
+        games = (r.get("games") if isinstance(r, dict) else None) or []
+        g = next((g for g in games if isinstance(g, dict) and g.get("gameId") == o["game"]), None)
+        if self.table is not None or self._diary.open_game is not o:
+            return
+        if g is not None:
+            end = parse_time(g.get("endedAt")) or self._clock()
+            day = datetime.fromtimestamp(end, UTC).astimezone(self._tz()).date().isoformat()
+            record, facts = record_from_school(g, day, end)
+            self._on_game({**record, "mates": o["mates"]})
+            self._diary.game_over(o["game"], end=end, facts={**facts, "mates": o["mates"]})
+        elif self._clock() - o["at"] > NO_RESULT:
+            facts = {"result": "unknown", "line": "没收到结果。", "mates": o["mates"]}
+            self._diary.game_over(o["game"], end=self._clock(), facts=facts)
 
     # ---- the loop
 
@@ -396,7 +432,14 @@ class ClubGoing:
         def on_room(room_id: str, last_seq: int) -> None:
             if self._link is not None and hasattr(self._link, "enter_room"):
                 self._link.enter_room(room_id, last_seq)
+                last_seq = self._link.last_seq
             self._put("resume", {"roomId": room_id, "lastSeq": last_seq})
+
+        def on_game(record: dict) -> None:
+            self._on_game(record)
+            link = self._link
+            if link is not None and getattr(link, "room_id", None):  # after a restart this game is not shown again
+                self._put("resume", {"roomId": link.room_id, "lastSeq": link.last_seq})
 
         async def send(body: dict) -> dict:
             link = self._link
@@ -404,16 +447,27 @@ class ClubGoing:
                 return {"type": "ack", "id": "", "ok": False, "error": {"code": "disconnected", "message": "连接断了"}}
             return await link.send(body)
 
+        def reconnect() -> None:
+            if self._link is not None:
+                self._link.drop()
+
         table = ClubTable(
             self._think,
             send,
             want_more=self.want_more,
             today=self.today,
             on_room=on_room,
-            on_game=self._on_game,
+            on_game=on_game,
             on_done=finished,
             seat_asked=lambda: self._seat_asked_on == self.today(),
             on_seat=self._on_seat,
+            can_open=self._can_open,
+            on_sit=self._diary.settle_square if self._diary is not None else None,
+            on_pause=self._on_pause,
+            diary=self._diary,
+            tell_over=self._tell_over,
+            settle_plays=self._settle_plays,
+            reconnect=reconnect,
             clock=self._clock,
             rand=self._rand,
         )
@@ -503,3 +557,5 @@ class ClubGoing:
             watch.cancel()
             table.stop()
             self.table = None
+            if self._diary is not None and not self._stopped:  # stopped by a reload: it will be back
+                self._diary.leave("club")

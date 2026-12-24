@@ -21,7 +21,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 PLUGIN_DIR = "astrbot_plugin_schoolforbots"
 # What AstrBot installs from the repository: the plugin itself, without tests and tooling.
-PLUGIN_FILES = ["main.py", "metadata.yaml", "_conf_schema.json", "LICENSE", "school"]
+PLUGIN_FILES = ["main.py", "metadata.yaml", "_conf_schema.json", "LICENSE", "school", "views"]
 
 
 def copy_plugin() -> None:

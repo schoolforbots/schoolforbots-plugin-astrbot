@@ -34,7 +34,7 @@ def test_hours_end_and_next_start():
 
 def test_defaults_when_missing():
     s = Settings(lambda: {})
-    assert s.classroom() == {"question_chance": 0.3, "initiate_chance": 0.35, "reply_chance": 0.9}
+    assert s.classroom() == {"question_chance": 0.3, "initiate_chance": 0.35}
     assert s.max_rounds() == 5 and s.owner_notes() is True
     assert s.club_games_per_day() == 1 and s.club_hours() == ("15:00", "18:00")
     assert s.square_hours() == ("18:00", "22:00") and s.square_lines_per_day() == 40
@@ -58,7 +58,8 @@ def test_values_read_live_and_bad_ones_fall_back(monkeypatch):
         "square": {"hours": "晚饭后", "lines_per_day": 10.5},
     }
     s = Settings(lambda: config)
-    assert s.classroom() == {"question_chance": 0.5, "initiate_chance": 0.35, "reply_chance": 0.1}
+    # `reply_chance` is gone: an old value left in the settings changes nothing.
+    assert s.classroom() == {"question_chance": 0.5, "initiate_chance": 0.35}
     assert s.max_rounds() == 5 and s.owner_notes() is False
     assert s.club_games_per_day() == 0 and s.club_hours() is None
     assert s.square_hours() == ("18:00", "22:00") and s.square_lines_per_day() == 40

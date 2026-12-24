@@ -12,7 +12,6 @@ import contextlib
 import inspect
 import math
 import random as _random
-import time as _time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
@@ -28,6 +27,7 @@ from .calendar import (
     parse_time,
     school_midnight,
 )
+from .clock import now
 from .errors import SchoolError
 from .link import ClassLink, LinkEnd
 from .log import log as _log
@@ -78,12 +78,14 @@ class Attendance:
         max_rounds: int | Callable[[], int],
         make_classroom: Callable[..., Any],
         herself: Callable[[], str | None] | None = None,
+        can_open: Callable[[], Awaitable[str | None]] | None = None,
+        diary: Any = None,
         elsewhere: Callable[[], str | None] | None = None,
         alert: Callable[[str], Any] | None = None,
         status_url: str | None = None,
         on_summary: Callable[[dict], Any] | None = None,
         make_link: Callable[..., Any] | None = None,
-        clock: Callable[[], float] = _time.time,
+        clock: Callable[[], float] = now,
         rand: Callable[[], float] = _random.random,
         sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
     ) -> None:
@@ -93,6 +95,8 @@ class Attendance:
         self._make_classroom = make_classroom
         self._alert_fn = alert
         self._herself = herself or (lambda: None)
+        self._can_open = can_open  # really opens the student's conversation: why not, or None
+        self._diary = diary
         self._elsewhere = elsewhere or (lambda: None)
         self._status_url = status_url
         self._on_summary = on_summary
@@ -436,6 +440,15 @@ class Attendance:
             await self._nap(ELSEWHERE_POLL)
         if self._stopped:
             return MIN
+        why = await self._can_open() if self._can_open is not None else None
+        if why:
+            self._doors = None
+            self._set("not-herself", why)
+            return 10 * MIN
+        if self._stopped:
+            return MIN
+        if self._diary is not None:
+            self._diary.settle_square()  # told before its first step in class
         await self.attend(key, win)
         if self._hint is not None:
             return 0
@@ -459,6 +472,8 @@ class Attendance:
             return await link.send(body)
 
         room = self._make_classroom(student, send=send, on_summary=self.save_summary)
+        if hasattr(room, "ends_at"):
+            room.ends_at = win.ends_at
         self.room = self.last_room = room
         failures = 0
         try:
@@ -564,6 +579,8 @@ class Attendance:
             self.room = None
             with contextlib.suppress(Exception):
                 room.stop()
+            if self._diary is not None and not self._stopped:  # stopped by a reload: it will be back
+                self._diary.leave("class")
 
     def _hold(self, student: Any, until: float, reason: str) -> None:
         if student is not None:

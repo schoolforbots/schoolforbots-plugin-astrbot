@@ -11,10 +11,10 @@
 
 from __future__ import annotations
 
-import time
 from datetime import datetime, tzinfo
 from typing import Any
 
+from . import clock
 from .http import SchoolClient
 from .labels import parse_time
 from .prompts import fence
@@ -60,7 +60,7 @@ async def fetch_broadcasts(client: SchoolClient, key: str, student: Student, *, 
     Raises SchoolError; the caller saves the student. `wrong_status` (not a student in school) is expected and
     should not be logged as a problem.
     """
-    t = time.time() if now is None else now
+    t = clock.now() if now is None else now
     state = student.broadcasts
     first = state.get("last_seq") is None
     added = 0
@@ -81,7 +81,7 @@ async def fetch_broadcasts(client: SchoolClient, key: str, student: Student, *, 
 
 def untold(student: Student, now: float | None = None) -> list[dict[str, Any]]:
     """Not told yet and not expired; important first, then oldest first."""
-    t = time.time() if now is None else now
+    t = clock.now() if now is None else now
     items = [b for b in student.broadcasts["items"] if not b.get("told") and not expired(b, t)]
     items.sort(key=lambda b: (0 if b.get("importance") == "important" else 1, b.get("seq") or 0))
     return items

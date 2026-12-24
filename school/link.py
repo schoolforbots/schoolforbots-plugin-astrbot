@@ -25,10 +25,12 @@ from .version import PLUGIN, USER_AGENT
 PROTOCOL = "v1"
 HANDSHAKE_TIMEOUT = 15.0
 ACK_TIMEOUT = 30.0
+MOVE_ACK_TIMEOUT = 10.0  # a step at the card table: there has to be time left to ask the student again
 IDLE_TIMEOUT = 75.0
 PING_INTERVAL = 25.0  # aiohttp sends the pings; the school also pings every 30 s
 MAX_ACK_TIMEOUTS = 2
 WINDOW = 60.0
+MOVES = ("bid", "play", "pass")
 
 
 def _fail(code: str, message: str, id_: str = "") -> dict:
@@ -166,7 +168,7 @@ class _Link:
                 self._pending.pop(id_, None)
                 return _fail("disconnected", "连接断了", id_)
             try:
-                return await asyncio.wait_for(asyncio.shield(fut), self._ack_timeout)
+                return await asyncio.wait_for(asyncio.shield(fut), self._ack_wait(body))
             except TimeoutError:
                 self._pending.pop(id_, None)
                 self._ack_timeouts += 1
@@ -183,6 +185,10 @@ class _Link:
         self._close_requested = True
         self._kill()
 
+    def drop(self) -> None:
+        """As if the network was lost: the caller connects again and hears from the school how things stand."""
+        self._kill()
+
     # ---- internals
 
     def _hello(self) -> dict:
@@ -191,6 +197,9 @@ class _Link:
     def _track(self, msg: dict) -> bool:
         """Note what is needed to resume; False = already handled, drop it."""
         return True
+
+    def _ack_wait(self, body: dict) -> float:
+        return self._ack_timeout
 
     def _spawn(self, coro: Awaitable[Any]) -> asyncio.Task:
         task = asyncio.ensure_future(coro)
@@ -364,12 +373,15 @@ class ClubLink(_Link):
             self.room_id = str(resume["roomId"])
             self.last_seq = int(resume.get("lastSeq") or 0)
 
+    def _ack_wait(self, body: dict) -> float:
+        return min(MOVE_ACK_TIMEOUT, self._ack_timeout) if body.get("type") in MOVES else self._ack_timeout
+
     def enter_room(self, room_id: str, last_seq: int) -> None:
-        """Sat down in a room (the room state in a create / join / quick / accept ack)."""
+        """Sat down in a room (the room state in a create / join / quick / accept ack). Back in the same one, the events
+        after our own lastSeq are still to come: they must not count as handled already."""
         if self.room_id != room_id:
-            self.last_seq = 0
-        self.room_id = room_id
-        self.last_seq = max(self.last_seq, int(last_seq or 0))
+            self.room_id = room_id
+            self.last_seq = int(last_seq or 0)
 
     def _hello(self) -> dict:
         hello: dict[str, Any] = {"type": "hello", "protocol": PROTOCOL, "plugin": self._plugin, "club": self._club}

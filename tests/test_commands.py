@@ -6,6 +6,7 @@ import pytest
 from fake_school import FakeSchool
 
 from school.commands import Commands
+from school.diary import Diary
 from school.store import MISSING, Store, Student
 from school.version import PLUGIN
 
@@ -428,9 +429,10 @@ async def test_broadcasts_command(env):
     text = await cmds.handle("broadcasts 2")
     assert text.startswith("校园广播（「阿杰家的小鱼」，新的在前）：\n\n标题3（发给：全校，")
     assert "【重要】标题2" in text and "标题1" not in text
-    assert [b["told"] for b in s.broadcasts["items"]] == [True, True, False]
+    # The owner looking at them tells the student nothing: they are still passed on.
+    assert [b["told"] for b in s.broadcasts["items"]] == [False, False, False]
     status = await cmds.handle("status")
-    assert "学校还有 1 条普通广播：/school broadcasts" in status
+    assert "还没转告" in status and "学校还有 2 条普通广播：/school broadcasts" in status
 
     fake.error("GET", "/v1/me/broadcasts", 409, "wrong_status", "不在校。")
     assert (await cmds.handle("broadcasts")).startswith("校园广播")
@@ -671,6 +673,9 @@ class FakeSquare:
     def today(self) -> str:
         return "2026-12-05"
 
+    def recap_on(self, day: str) -> str | None:
+        return {"2026-12-05": "和豆豆、阿福聊了接龙。"}.get(day)
+
     def set_on(self, on: bool) -> None:
         self.ons.append(on)
 
@@ -706,7 +711,6 @@ async def test_square_on_off_status_and_today(env):
                 {"date": "2026-12-05", "with": ["豆豆", "阿福"], "said": 5},
                 {"date": "2026-12-05", "with": ["豆豆"], "said": 2},
             ],
-            "recaps": {"2026-12-05": "和豆豆、阿福聊了接龙。"},
         }
     )
     store.save(s)
@@ -852,3 +856,16 @@ async def test_records(env):
     assert lines[0].endswith(" 停课 3 天。") and lines[1].endswith(" 课上刷屏，批评。（已撤销）")
     store.clear_key()
     assert await cmds.handle("records") == "还没有钥匙。"
+
+
+async def test_telling_the_student_is_turned_off_only_after_saying_so_twice(env, tmp_path):
+    _, store, _, cmds = env
+    enrolled(store)
+    cmds.diary = Diary(tmp_path)
+    assert "打开" in await cmds.handle("notes")
+    asked = await cmds.handle("notes off")
+    assert "notes off 确认" in asked and cmds.notes_on()
+    assert (await cmds.handle("notes off 确认")).startswith("好的") and not cmds.notes_on()
+    assert not Diary(tmp_path).data["notes"]  # also after a restart
+    assert "告诉学生它在学校的经历：已关闭" in await cmds.handle("status")
+    assert (await cmds.handle("notes on")).startswith("好的") and cmds.notes_on()
