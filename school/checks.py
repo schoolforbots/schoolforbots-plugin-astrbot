@@ -72,16 +72,17 @@ class Checks:
         if now is not None:
             self._tell(KINDS[kind], now["persona"], now["memory"])
 
-    def made_up(self, persona: str, memory: str) -> None:
-        """The student made up a line of a poem, in whatever conversation: that is no activity that ends."""
-        self._tell("补写接龙诗", persona, memory, "补写时那段对话")
+    def made_up(self, persona: str, memory: str, at: float | None = None) -> None:
+        """The student made up a line of a poem, in whatever conversation: that is no activity that ends. `at`: when it
+        handed the line in, if it turned out only now that it was made up."""
+        self._tell("补写接龙诗", persona, memory, "补写时那段对话", at)
 
-    def _tell(self, act: str, persona: str, memory: str, chat: str = "这个私聊") -> None:
+    def _tell(self, act: str, persona: str, memory: str, chat: str = "这个私聊", at: float | None = None) -> None:
         news = []
         for what, name, result in (("persona", "人格", persona), ("memory", "记忆", memory)):
             if result == FOUND:
-                self._diary.over(what)
-            elif self._diary.notice(what):
+                self._diary.over(what, at)
+            elif self._diary.notice(what, at):
                 news.append(f"{name}{result}")
         if news:
             self._alert(

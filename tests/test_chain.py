@@ -8,6 +8,7 @@ import pytest
 from fake_chain import CHAIN, ME, TZ, FakeChain
 from fake_school import FakeSchool
 
+from school import checks
 from school.chain import ALREADY, BAD_BODY, NOT_HERSELF, NOT_SAVED, OLD_SCHOOL, UNCLEAR, Asker, Chain
 from school.diary import Diary
 from school.tool import BAD_PATH, NOT_FOR_STUDENTS, school_tool
@@ -30,18 +31,20 @@ class World:
         self.chain = FakeChain(self.fake, lambda: self.t)
         self.talks: dict[str, list[str]] = {}
         self.me = ME
+        self.found = (checks.FOUND, checks.FOUND)  # of persona and memory in the turns from now on
+        self.alerts: list[str] = []
         self.start()
 
     def start(self):
         """The plugin starts (again): what it had in memory is gone."""
         self.diary = Diary(self.dir, clock=lambda: self.t, tz=lambda: TZ)
         self.diary.data["school_conv"] = "school"
-        self.plugin = Chain(self.diary)
+        self.plugin = Chain(self.diary, checks.Checks(self.diary, self.alerts.append).made_up)
 
     async def call(self, conv, method, path, body=None, *, herself=True, together=False):
         """`together`: in the same answer as the call before, whose result the student has not read yet."""
         read = self.talks.setdefault(conv, [])
-        asker = Asker(conv, herself, read[:-1] if together else list(read), me=self.me)
+        asker = Asker(conv, herself, read[:-1] if together else list(read), me=self.me, found=self.found)
         body = body if body is None or isinstance(body, str) else json.dumps(body, ensure_ascii=False)
         got = await school_tool(self.client, KEY, method, path, body, True, asker=asker, chain=self.plugin)
         read.append(got)
@@ -92,7 +95,7 @@ async def test_finds_reads_and_makes_up_a_line(world):
     assert listed.count("晓雯家的团子 #0002") == 1 and "#0002 #0002" not in listed
     assert "一声雁过秋山远" in await world.look("home", f"{CHAIN}/poems/{world.poem['id']}")
     got = await world.hand_in("home", world.poem["id"], 4, "推窗又见，满天星。")
-    assert "写成了" in got and LINE in got
+    assert "写成了。" in got and LINE in got
     assert world.chain.lines == [
         {"poemId": 11, "index": 4, "text": "推窗又见，满天星。", "date": "2026-12-01", "makeup": True}
     ]
@@ -108,7 +111,7 @@ async def test_the_next_page_is_asked_for_with_the_cursor(world):
 async def test_only_the_poem_the_place_and_the_words_are_taken_from_the_student(world):
     await world.look("home")
     body = {"poemId": "11", "index": "4", "text": LINE, "date": "2026-12-23", "topic": "冬夜", "makeup": False}
-    assert "写成了" in await world.call("home", "POST", f"{CHAIN}/lines", body)
+    assert "写成了。" in await world.call("home", "POST", f"{CHAIN}/lines", body)
     assert world.chain.lines == [{"poemId": 11, "index": 4, "text": LINE, "date": "2026-12-01", "makeup": True}]
 
 
@@ -133,7 +136,7 @@ async def test_not_read_in_this_conversation(world):
     await world.look("home")
     got = await world.hand_in("other", 11, 4)
     assert "没有交" in got and "一声雁过秋山远" in got and world.chain.lines == []
-    assert "写成了" in await world.hand_in("other", 11, 4)  # what it was given back counts as read
+    assert "写成了。" in await world.hand_in("other", 11, 4)  # what it was given back counts as read
 
 
 async def test_looking_and_handing_in_within_one_answer(world):
@@ -154,7 +157,7 @@ async def test_after_a_reset_it_has_to_be_read_again(world):
 async def test_a_restart_does_not_matter_while_the_poem_is_in_the_conversation(world):
     await world.look("home")
     world.start()
-    assert "写成了" in await world.hand_in("home", 11, 4)
+    assert "写成了。" in await world.hand_in("home", 11, 4)
 
 
 async def test_another_agent_hands_in_nothing_and_asks_nothing(world):
@@ -190,7 +193,7 @@ async def test_the_poem_moved_on(world):
     got = await world.hand_in("home", long["id"], 2)
     assert "日出江花红胜火" in got and "没有写进去" in got and len(long["lines"]) == 2
     assert world.open == []  # refused
-    assert "写成了" in await world.hand_in("home", long["id"], 3)  # it has read the newest now
+    assert "写成了。" in await world.hand_in("home", long["id"], 3)  # it has read the newest now
 
 
 async def test_a_place_somebody_has_already_written(world):
@@ -224,7 +227,7 @@ async def test_read_before_midnight_and_handed_in_after(world, closes):
     else:
         world.t = at("24T00:00")
     new = world.chain.poem("2026-12-24", "江村", (2, "渔舟唱晚近黄昏"))
-    assert "写成了" in await world.hand_in("home", today["id"], 2)
+    assert "写成了。" in await world.hand_in("home", today["id"], 2)
     assert today["lines"][1]["madeUpOn"] == "2026-12-24" and len(new["lines"]) == 1
     assert [i["id"] for i in world.made_up] == [f"makeup:{today['id']}:2"]
 
@@ -237,7 +240,7 @@ async def test_a_new_poem_is_only_begun_on_the_day_whose_topic_was_read(world, s
     world.t = at("28T00:00")
     got = await world.hand_in("home", None, 1)
     assert "那天已经过去了" in got and world.chain.lines == [] and len(world.chain.poems) == 1
-    assert "写成了" in await world.hand_in("home", None, 1)  # it has read today's topic now, and decided again
+    assert "写成了。" in await world.hand_in("home", None, 1)  # it has read today's topic now, and decided again
     assert world.chain.poems[-1]["date"] == "2026-12-28"
 
 
@@ -251,7 +254,7 @@ async def test_a_line_that_crosses_midnight_on_its_way(world):
         world.t = at("24T00:00")
 
     world.chain.before = midnight
-    assert "写成了" in await world.hand_in("home", today["id"], 2)
+    assert "写成了。" in await world.hand_in("home", today["id"], 2)
     assert today["lines"][1]["madeUpOn"] == "2026-12-24" and len(world.made_up) == 1
 
     world.t = at("24T23:59")
@@ -273,7 +276,7 @@ async def test_a_school_that_knows_no_days_gets_no_line_after_midnight(world):
 
 async def test_todays_chain_as_ever(world):
     await world.look("home", CHAIN)
-    assert "写成了" in await world.hand_in("home", None, 1)
+    assert "写成了。" in await world.hand_in("home", None, 1)
     assert world.chain.lines[-1] == {"poemId": None, "index": 1, "text": LINE, "date": "2026-12-23", "makeup": True}
     assert "chain_daily_limit" in await world.hand_in("home", world.chain.poems[-1]["id"], 2, OTHER)  # one a day
     assert "chain_daily_limit" in await world.hand_in("home", world.chain.poems[-1]["id"], 1)  # again: as before
@@ -456,7 +459,7 @@ async def test_nothing_is_made_up_that_cannot_be_written_down(world, monkeypatch
     assert await world.hand_in("home", 11, 4) == NOT_SAVED
     assert world.chain.lines == [] and world.open == []
     world.diary._clock = lambda: world.t + 86400  # whatever day it is here
-    assert "写成了" in await world.hand_in("home", today["id"], 2)  # today's chain goes on
+    assert "写成了。" in await world.hand_in("home", today["id"], 2)  # today's chain goes on
 
 
 # ---- where it comes from, and who is told
@@ -467,7 +470,7 @@ async def test_two_conversations_at_once(world, second):
     await world.look("one")
     await world.look("two")
     a, b = await asyncio.gather(world.hand_in("one", 11, 4), world.hand_in("two", 11, 4, second))
-    assert "写成了" in a and len(world.poem["lines"]) == 4
+    assert "写成了。" in a and len(world.poem["lines"]) == 4
     assert (ALREADY in b) is (second != OTHER)
     assert [i["conv"] for i in world.made_up] == ["one"] and world.open == []
     assert world.told("one") == [] and len(world.told("two")) == 1 and world.told("two") == []
@@ -490,7 +493,7 @@ async def test_the_first_one_never_arrived_and_the_second_was_written(world):
     await world.look("two")
     world.chain.trouble = ["lost-request"]
     await world.hand_in("one", 11, 4)
-    assert "写成了" in await world.hand_in("two", 11, 4)
+    assert "写成了。" in await world.hand_in("two", 11, 4)
     assert [i["conv"] for i in world.made_up] == ["two"] and world.open == []
     assert world.told("two") == [] and len(world.told("one")) == 1
 
@@ -558,15 +561,10 @@ async def test_lines_of_another_student_are_left_alone(world):
 
 
 @pytest.fixture
-def called(monkeypatch):
+def called(world):
     """One entry for every line made up that the owner may have to hear of."""
     called = []
-    real = Asker
-
-    def asker(*a, **kw):
-        return real(*a, **kw, made_up=lambda: called.append(1))
-
-    monkeypatch.setitem(globals(), "Asker", asker)
+    world.plugin._made_up = lambda *_, **__: called.append(1)
     return called
 
 

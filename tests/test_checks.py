@@ -177,3 +177,38 @@ def test_a_line_made_up_during_an_activity_changes_nothing_of_it(tmp_path, place
     assert "补写时那段对话选的人格" in alerts[0]
     d.leave(place)
     assert len(alerts) == 2 and "记忆没有核对到" in alerts[1] and "人格没有" not in alerts[1]
+
+
+@pytest.mark.parametrize("restarted", [False, True])
+@pytest.mark.parametrize(
+    "steps, told",
+    [
+        # (when it was, when it became known, what was found of the persona)
+        ([(1, 9, MISSING)], [9]),
+        ([(1, 9, MISSING), (10, 10, MISSING)], [9]),
+        ([(1, 1, MISSING), (2, 9, MISSING)], [1]),  # known already
+        ([(5, 5, MISSING), (1, 9, MISSING)], [5]),  # told of since
+        ([(1, 1, MISSING), (5, 5, FOUND), (2, 9, MISSING)], [1]),  # known at the time, and over since
+        ([(3, 3, MISSING), (5, 5, FOUND), (2, 9, MISSING)], [3]),
+        ([(1, 1, MISSING), (2, 2, FOUND), (3, 9, MISSING)], [1, 9]),  # once more
+        ([(5, 5, FOUND), (1, 9, MISSING), (10, 10, MISSING)], [9, 10]),  # over since: later it is a new one
+        ([(5, 5, FOUND), (1, 9, MISSING), (2, 10, MISSING)], [9]),
+        ([(1, 1, MISSING), (2, 9, FOUND), (10, 10, MISSING)], [1, 10]),  # over, known only later
+        ([(5, 5, MISSING), (1, 9, FOUND), (10, 10, MISSING)], [5]),  # it was found before that
+    ],
+)
+def test_what_becomes_known_later(tmp_path, steps, told, restarted):
+    t = 0
+    alerts = []
+
+    def start():
+        d = Diary(tmp_path, clock=lambda: t)
+        return Checks(d, lambda _: alerts.append(t))
+
+    c = start()
+    for at, known, persona in steps:
+        t = known
+        if restarted:
+            c = start()
+        c.made_up(persona, FOUND, **({} if at == known else {"at": at}))
+    assert alerts == told

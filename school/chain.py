@@ -11,6 +11,8 @@
 - Before a line goes out it is written down (`lines` in the diary), and stays there until it is known what became of it.
   One without an answer is not sent again: the poem is looked up a minute later, also after a restart.
 - A line made up becomes an experience in the diary, and the student hears of it in its other conversations once.
+- What was found of persona and memory in the turn a line comes from is told on when the line was made up. It is kept
+  with the line: one handed in before midnight may turn out later to have been made up after it.
 
 It knows nothing about AstrBot: a conversation is its id and the texts of the school tool's results in it.
 """
@@ -212,7 +214,7 @@ class Asker:
     results: list[str] = field(default_factory=list)  # the tools' results the student has read there, oldest first
     remind: bool = False  # a private chat with the owner: a reminder of the school may be given here
     me: int | None = None  # the student number
-    made_up: Callable[[], Any] | None = None  # called when a line has gone out into a poem of an earlier day
+    found: tuple[str, str] | None = None  # what was found of its persona and memory in this turn: only for the owner
 
 
 @dataclass
@@ -252,8 +254,11 @@ def refused(e: SchoolError) -> bool:
 
 
 class Chain:
-    def __init__(self, diary: Diary) -> None:
+    def __init__(self, diary: Diary, made_up: Callable[..., Any] | None = None) -> None:
+        """`made_up(persona, memory, at=None)`: a line went into a poem of an earlier day, and this was found in the
+        turn it comes from; `at`: when that was, if it has become known only now."""
         self._diary = diary
+        self._made_up = made_up or (lambda *_, **__: None)
         # One line of the student at a time: the next goes out once the one before has an answer or timed out.
         self._turn = asyncio.Lock()
 
@@ -384,11 +389,12 @@ class Chain:
     def _record(self, asker: Asker, line: Line, date: str) -> dict:
         at = self._diary.now()
         r = {"id": uuid.uuid4().hex, "student": asker.me, "poem": line.poem, "date": date, "index": line.index}
-        return r | {"text": line.text, "conv": asker.conv, "at": at, "next": at + SETTLE_AFTER, "tries": 0}
+        r |= {"text": line.text, "conv": asker.conv, "at": at, "next": at + SETTLE_AFTER, "tries": 0}
+        return r | {"found": None}  # what the owner may still have to hear of, once it is known that it was made up
 
     async def _send(self, client, key: str, asker: Asker, line: Line, date: str, today: str) -> Reply:
         """`date`: the poem's day; `today`: the school's, not the one of the clock here."""
-        rec = self._record(asker, line, date)
+        rec = self._record(asker, line, date) | {"found": list(asker.found) if asker.found else None}
         self._lines.append(rec)
         if not self._diary.save() and date < today:
             self._drop([rec])
@@ -405,8 +411,8 @@ class Chain:
             lost = None
         # Without an answer that can be read, only the days say whether it would be one made up.
         clear = is_made_up(data) or is_today(data)
-        if asker.made_up is not None and (made_up_in(data) if clear else date < today):
-            asker.made_up()
+        if asker.found and (made_up_in(data) if clear else date < today):
+            self._made_up(*asker.found)
         if is_made_up(data):
             m = data["makeup"]
             self._written(m["poem"], m["index"], rec, new=not m["already"])
@@ -449,6 +455,9 @@ class Chain:
             same = [r for r in [*records, *([rec] if rec else [])] if _same(r, text)]
             first = min(same, key=lambda r: r["at"], default=None)
             conv = rec["conv"] if new else (first["conv"] if first else None)
+            for r in [] if new else records:
+                if _same(r, text) and r.get("found"):
+                    self._made_up(*r["found"], at=r["at"])
             if self._diary.item(item_id) is None:
                 facts = {"date": poem["date"], "topic": str(poem.get("topic") or ""), "index": index, "text": text}
                 end = moment(x.get("writtenAt"))

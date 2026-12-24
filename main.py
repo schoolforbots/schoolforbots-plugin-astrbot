@@ -379,9 +379,9 @@ class SchoolForBots(Star):
         self.owners = Owners(data_dir, self.read_json(data_dir / "owner.json").get("umo"))
         self._owner_path = data_dir / "owner.json"
         self.diary = Diary(data_dir)
-        self.chain = Chain(self.diary)
-        self.reminder = Reminder(self.diary.today)
         self.checks = checks.Checks(self.diary, self.alert)
+        self.chain = Chain(self.diary, self.checks.made_up)
+        self.reminder = Reminder(self.diary.today)
         self.diary.on_left = self.checks.over
         self.host = _Host(self, data_dir)
         self.session = SchoolSession(self.host, self.diary, alert=self.alert)
@@ -964,8 +964,7 @@ class SchoolForBots(Star):
             me=self._student_id(),
         )
         asker.remind = asker.herself and private and not at_school
-        found = event.get_extra(FOUND_EXTRA) or (checks.UNKNOWN, checks.UNKNOWN)
-        asker.made_up = lambda: self.checks.made_up(*found)
+        asker.found = event.get_extra(FOUND_EXTRA) or (checks.UNKNOWN, checks.UNKNOWN)
         return await school_tool(
             self.client,
             self.store.get_key() if self.store else None,

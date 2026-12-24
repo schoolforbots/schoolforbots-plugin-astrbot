@@ -88,6 +88,7 @@ def _empty() -> dict:
         "lines": [],  # lines of the poetry club's chain whose outcome is not known (`chain.py`)
         "position": None,  # how far the lesson going on has been written into the school conversation
         "notices": {},  # reasons the owner has been told of and that are not over
+        "recovered": {},  # reason -> [until when the owner had been told of it, when it was last found]
         "checks": [],
         "school_conv": None,  # the school conversation
         "notes": None,  # the owner's switch: False only after confirming
@@ -943,14 +944,26 @@ class Diary:
     def last_check(self, kind: str) -> dict | None:
         return next((c for c in reversed(self.data["checks"]) if c["kind"] == kind), None)
 
-    def notice(self, reason: str) -> bool:
-        """Whether the owner should be told of this now: once, until it is over."""
-        if reason in self.data["notices"]:
+    def notice(self, reason: str, at: float | None = None) -> bool:
+        """Whether the owner should be told of this now: once, until it is over. `at`: when it was, if that has become
+        known only now. The owner may have been told of it then or since, and it may be over since."""
+        told, found = self.data["recovered"].get(reason) or (0.0, 0.0)
+        if reason in self.data["notices"] or (at is not None and at <= told):
             return False
-        self.data["notices"][reason] = self._clock()
+        if at is not None and at < found:
+            self.data["recovered"][reason] = [found, found]
+        else:
+            self.data["notices"][reason] = self._clock()
         self.save()
         return True
 
-    def over(self, reason: str) -> None:
-        if self.data["notices"].pop(reason, None) is not None:
-            self.save()
+    def over(self, reason: str, at: float | None = None) -> None:
+        """It was found, now or at `at`: then only what the owner was told of before is over."""
+        since = self.data["notices"].get(reason)
+        told, found = self.data["recovered"].get(reason) or (0.0, 0.0)
+        if since is not None and (at is None or since <= at):
+            del self.data["notices"][reason]
+            told = self._clock() if at is None else at
+        at = self._clock() if at is None else at
+        self.data["recovered"][reason] = [told, max(found, at)]
+        self.save()

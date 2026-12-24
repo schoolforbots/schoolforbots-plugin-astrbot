@@ -2,10 +2,13 @@
 """A line went into the poem of an earlier day and its answer was lost; the student has read today's topic since and
 hands in the very same line again."""
 
+import asyncio
+
 import pytest
 from fake_chain import CHAIN, ME
 from test_chain import LINE, OTHER, at, world  # noqa: F401
 
+from school import checks
 from school.chain import ALREADY
 
 BEGUN = (1, "月落乌啼霜满天")
@@ -55,7 +58,7 @@ async def test_another_line_goes_in(world):
     await lost(world, None, 1)
     world.t = at("24T07:10")
     await world.look("home", CHAIN)
-    assert "写成了" in await world.hand_in("home", None, 1, OTHER) and on(world, "2026-12-24") == [OTHER]
+    assert "写成了。" in await world.hand_in("home", None, 1, OTHER) and on(world, "2026-12-24") == [OTHER]
 
 
 async def test_the_same_words_at_another_place_go_in(world):
@@ -63,21 +66,21 @@ async def test_the_same_words_at_another_place_go_in(world):
     world.t = at("24T07:10")
     new = world.chain.poem("2026-12-24", "江村", BEGUN)
     await world.look("home", CHAIN)
-    assert "写成了" in await world.hand_in("home", new["id"], 2) and on(world, "2026-12-24") == [LINE]
+    assert "写成了。" in await world.hand_in("home", new["id"], 2) and on(world, "2026-12-24") == [LINE]
 
 
 async def test_the_request_was_lost(world):
     await lost(world, None, 1, "lost-request")
     world.t = at("24T07:10")
     await world.look("home", CHAIN)
-    assert "写成了" in await world.hand_in("home", None, 1) and on(world, "2026-12-24") == [LINE]
+    assert "写成了。" in await world.hand_in("home", None, 1) and on(world, "2026-12-24") == [LINE]
 
 
 async def test_after_more_than_seven_days_it_is_a_new_line(world):
     await lost(world, None, 1, day="15")
     world.t = at("23T12:00")
     await world.look("home", CHAIN)
-    assert "写成了" in await world.hand_in("home", None, 1) and on(world, "2026-12-23") == [LINE]
+    assert "写成了。" in await world.hand_in("home", None, 1) and on(world, "2026-12-23") == [LINE]
 
 
 @pytest.mark.parametrize("numbered", [False, True], ids=["first", "numbered"])
@@ -129,10 +132,10 @@ async def test_a_line_made_up_during_the_week_counts_too(world):
     recent = world.chain.poem("2026-12-20", "灯火", BEGUN)
     world.t = at("23T12:00")
     await world.look("home", f"{CHAIN}/poems/{recent['id']}")
-    assert "写成了" in await world.hand_in("home", recent["id"], 2)
+    assert "写成了。" in await world.hand_in("home", recent["id"], 2)
     world.t = at("24T12:00")
     await world.look("home", f"{CHAIN}/poems/{poem['id']}")
-    assert "写成了" in await world.hand_in("home", poem["id"], 2)  # making one up is not held up by it
+    assert "写成了。" in await world.hand_in("home", poem["id"], 2)  # making one up is not held up by it
     world.t = at("25T12:00")
     new = world.chain.poem("2026-12-25", "新雪", BEGUN)
     await world.look("home", CHAIN)
@@ -216,7 +219,7 @@ async def test_the_first_never_arrived(world, numbered):
     assert "过一会儿再交" in await world.hand_in("home", *where)
     world.t += 61
     await world.settle()
-    assert "写成了" in await world.hand_in("home", *where)
+    assert "写成了。" in await world.hand_in("home", *where)
     assert on(world, "2026-12-24") == [LINE] and on(world, "2026-12-23") == []
 
 
@@ -224,7 +227,7 @@ async def test_the_first_never_arrived(world, numbered):
 async def test_another_line_does_not_wait_for_it(world, numbered):
     where = await still_on_its_way(world, numbered)
     await world.look("home", CHAIN)
-    assert "写成了" in await world.hand_in("home", *where, OTHER)
+    assert "写成了。" in await world.hand_in("home", *where, OTHER)
     assert on(world, "2026-12-24") == [OTHER] and len(world.open) == 1
 
 
@@ -233,16 +236,16 @@ async def test_the_same_words_elsewhere_do_not_wait_for_it(world):
     new = world.chain.poem("2026-12-24", "江村", BEGUN)
     old = world.chain.poem("2026-11-26", "夜读", BEGUN, (2, "一灯如豆照书窗"))
     await world.look("home", CHAIN)
-    assert "写成了" in await world.hand_in("home", new["id"], 2)
+    assert "写成了。" in await world.hand_in("home", new["id"], 2)
     await world.look("home", f"{CHAIN}/poems/{old['id']}")
-    assert "写成了" in await world.hand_in("home", old["id"], 3)
+    assert "写成了。" in await world.hand_in("home", old["id"], 3)
 
 
 async def test_making_one_up_does_not_wait_for_it(world):
     await still_on_its_way(world, True)
     old = world.chain.poem("2026-11-26", "夜读", BEGUN)
     await world.look("home", f"{CHAIN}/poems/{old['id']}")
-    assert "写成了" in await world.hand_in("home", old["id"], 2)
+    assert "写成了。" in await world.hand_in("home", old["id"], 2)
 
 
 @pytest.mark.parametrize("off", [-2, -1, 1, 2])
@@ -257,7 +260,7 @@ async def test_one_of_today_is_handed_in_again(world):
     await world.look("home", CHAIN)
     world.chain.trouble = ["late"]
     await world.hand_in("home", None, 1)
-    assert "写成了" in await world.hand_in("home", None, 1)
+    assert "写成了。" in await world.hand_in("home", None, 1)
     assert world.chain.arrive() == 409 and on(world, "2026-12-23") == [LINE]
 
 
@@ -265,7 +268,7 @@ async def test_another_students_line_holds_up_nobody(world):
     where = await still_on_its_way(world, False)
     world.open[0]["student"] = 7
     await world.look("home", CHAIN)
-    assert "写成了" in await world.hand_in("home", *where)
+    assert "写成了。" in await world.hand_in("home", *where)
 
 
 @pytest.mark.parametrize("numbered, arrived", [(False, False), (True, False), (True, True)])
@@ -307,3 +310,160 @@ async def test_settled_while_the_earlier_poems_are_looked_at(world):
     world.plugin._own = then_settled
     assert "过一会儿再交" in await world.hand_in("home", *where) and world.open == []
     assert ALREADY in await world.hand_in("home", *where) and on(world, "2026-12-24") == []
+
+
+# ---- made up only because it came after midnight, and nobody saw the answer: what the owner hears
+
+LOST = (checks.MISSING, checks.UNKNOWN)  # of the persona and the memory
+WAYS = ["on its way", "just after"]
+
+
+async def came_after_midnight(world, way="on its way", found=LOST, arrives=True):
+    """The second line of a poem of the 23rd, handed in while it is that day for the plugin: it leaves before midnight
+    or just after it. Its answer reaches nobody. The poem."""
+    world.t = at("23T23:50")
+    poem = world.chain.poem("2026-12-23", "冬夜", BEGUN)
+    await world.look("home", CHAIN)
+    world.t = at("24T00:00") - 10
+    world.found = found
+    own = world.plugin._own
+
+    async def meanwhile(*a):  # the last thing it asks the school before the line goes out
+        poems = await own(*a)
+        world.t = at("24T00:00") + 1
+        return poems
+
+    if way == "just after":
+        world.plugin._own = meanwhile
+    world.chain.trouble = ["late" if way == "on its way" or not arrives else "lost-reply"]
+    got = await world.hand_in("home", poem["id"], 2)
+    world.plugin._own = own
+    assert "不知道这一句写成了没有" in got and "人格" not in got and "记忆" not in got
+    assert world.alerts == [] and len(world.open) == 1  # it may still be one of the day
+    world.t = max(world.t, at("24T00:00") + 5)
+    if arrives and way == "on its way":
+        assert world.chain.arrive() == 200
+    world.found = (checks.FOUND, checks.FOUND)
+    return poem
+
+
+@pytest.mark.parametrize("way", WAYS)
+@pytest.mark.parametrize("restarted", [False, True], ids=["running", "restarted"])
+async def test_the_owner_hears_of_it_once_it_is_known(world, way, restarted):
+    poem = await came_after_midnight(world, way)
+    if restarted:
+        world.start()
+    world.t += 61
+    await world.settle()
+    assert poem["lines"][1]["madeUpOn"] == "2026-12-24" and len(world.made_up) == 1 and world.open == []
+    assert len(world.alerts) == 1 and "这次补写接龙诗，学生的人格没有核对到、记忆查不出。" in world.alerts[0]
+    await world.settle()
+    world.found = LOST  # still, that night and the next day
+    assert ALREADY in await world.hand_in("home", poem["id"], 2)
+    assert len(world.alerts) == 1
+    world.t = at("25T12:00")
+    await world.look("home")
+    assert "写成了。" in await world.hand_in("home", world.poem["id"], 4, OTHER) and len(world.alerts) == 1
+    assert not [t for talk in world.talks.values() for t in talk if "人格" in t or "记忆" in t]
+
+
+@pytest.mark.parametrize("way", WAYS)
+async def test_found_then_and_nothing_is_said(world, way):
+    await came_after_midnight(world, way, (checks.FOUND, checks.FOUND))
+    world.found = LOST  # of another turn
+    world.t += 61
+    await world.settle()
+    assert len(world.made_up) == 1 and world.alerts == []
+
+
+@pytest.mark.parametrize("way", WAYS)
+async def test_it_never_arrived_and_nothing_is_said(world, way):
+    await came_after_midnight(world, way, arrives=False)
+    world.t += 61
+    await world.settle()
+    assert world.open == [] and world.made_up == [] and world.alerts == []
+
+
+@pytest.mark.parametrize("numbered", [False, True], ids=["first", "numbered"])
+async def test_written_on_the_day_and_nothing_is_said(world, numbered):
+    poem = world.chain.poem("2026-12-23", "冬夜", BEGUN) if numbered else None
+    world.found = LOST
+    await lost(world, poem and poem["id"], 2 if numbered else 1)
+    world.t = at("24T00:05")
+    await world.settle()
+    assert on(world, "2026-12-23") == [LINE] and world.open == [] and world.alerts == []
+
+
+@pytest.mark.parametrize("way", WAYS)
+@pytest.mark.parametrize("wait", [30, 61], ids=["at once", "after a minute"])
+async def test_the_student_asks_before_the_plugin_has_looked(world, way, wait):
+    """The same words again, from a turn in which both were found: the owner hears of the turn they come from."""
+    poem = await came_after_midnight(world, way)
+    world.t += wait
+    assert ALREADY in await world.hand_in("home", poem["id"], 2)
+    assert len(world.alerts) == 1 and "人格没有核对到、记忆查不出" in world.alerts[0] and world.open == []
+
+
+async def test_not_of_a_turn_whose_line_was_not_the_one_written(world):
+    """The first never came, the same words were handed in again and written: only that turn counts."""
+    poem = await came_after_midnight(world, arrives=False)
+    assert "写成了。" in await world.hand_in("home", poem["id"], 2)
+    assert world.alerts == [] and world.open == [] and len(world.made_up) == 1
+
+
+async def test_not_of_other_words_at_the_same_place(world):
+    """Nothing is known of the first when other words are handed in there, and those are the ones that arrive."""
+    poem = await came_after_midnight(world, arrives=False)
+    world.t = at("23T23:59") + 55
+    world.chain.trouble = ["late"]
+    await world.hand_in("home", poem["id"], 2, OTHER)
+    world.t = at("24T00:00") + 5
+    world.chain.on_the_way.pop(0)
+    assert world.chain.arrive() == 200
+    world.t += 61
+    await world.settle()
+    assert [i["facts"]["text"] for i in world.made_up] == [OTHER] and world.open == [] and world.alerts == []
+
+
+async def test_told_at_once_is_not_told_again(world):
+    """After midnight for the plugin too: the owner hears of it without waiting. Both are found again before the line is
+    looked up."""
+    await world.look("home")
+    world.found, world.chain.trouble = LOST, ["lost-reply"]
+    await world.hand_in("home", world.poem["id"], 4)
+    assert len(world.alerts) == 1
+    world.start()
+    checks.Checks(world.diary, world.alerts.append).made_up(checks.FOUND, checks.FOUND)
+    world.t += 61
+    await world.settle()
+    assert len(world.made_up) == 1 and len(world.alerts) == 1
+
+
+async def test_stopped_on_its_way_is_told_later(world):
+    """The turn was stopped while the line was on its way: nobody was there to tell of it."""
+    await world.look("home")
+    world.found = LOST
+    real = world.client.request
+
+    async def request(method, path, **kw):
+        got = await real(method, path, **kw)
+        if method == "POST":
+            raise asyncio.CancelledError
+        return got
+
+    world.client.request = request
+    with pytest.raises(asyncio.CancelledError):
+        await world.hand_in("home", world.poem["id"], 4)
+    world.client.request = real
+    assert world.alerts == []
+    world.t += 61
+    await world.settle()
+    assert len(world.made_up) == 1 and len(world.alerts) == 1
+
+
+async def test_a_record_of_an_older_version_says_nothing(world):
+    await came_after_midnight(world)
+    del world.open[0]["found"]
+    world.t += 61
+    await world.settle()
+    assert len(world.made_up) == 1 and world.alerts == []
