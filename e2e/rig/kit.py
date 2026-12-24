@@ -17,6 +17,7 @@ import export
 
 SCHOOL, MODEL = "http://school:8080", "http://model:8000"
 RIG = Path("/rig")
+AT_SCHOOL = os.environ.get("RIG_SCHOOL")
 PLUGIN = "astrbot_plugin_schoolforbots"
 PASSWORD = os.environ.get("RIG_DASHBOARD_PASSWORD", "Rig-test-only-Passw0rd")
 SCHOOL_TZ = timezone(timedelta(hours=8))
@@ -60,12 +61,15 @@ async def until(label: str, fn, seconds: float = 40.0, every: float = 0.3):
 
 
 class Clock:
-    """Everyone's time: the hosts, the plugins, the school and the model read the same file."""
+    """Everyone's time: the hosts, the plugins, the school and the model read the same file. A test school (RIG_SCHOOL)
+    writes that file itself, and is asked to (`atschool.py`)."""
 
     path = RIG / "faketime"
 
     @classmethod
     def offset(cls) -> float:
+        if AT_SCHOOL:
+            return time.time() - time.monotonic()  # the monotonic clock is the real one
         return float(cls.path.read_text().strip() or 0)
 
     @classmethod
@@ -174,6 +178,19 @@ class Instance:
 
     async def group(self, text: str) -> None:
         await self.api("/api/plug/astrbot_plugin_rig_switches/group", {"text": text})
+
+    async def woken(self, text: str, chat: str = "home", *, admin: bool = True) -> None:
+        """Another plugin begins a turn in this chat."""
+        umo = f"webchat:FriendMessage:webchat!astrbot!{chat}"
+        await self.api("/api/plug/astrbot_plugin_rig_switches/wake", {"umo": umo, "text": text, "admin": admin})
+
+    async def scheduled(self, note: str, chat: str = "home") -> None:
+        """A scheduled task of the owner for this chat, run now (by itself only on a day that is years away)."""
+        umo = f"webchat:FriendMessage:webchat!astrbot!{chat}"
+        job = {"name": "rig", "cron_expression": "0 4 29 2 *", "session": umo, "note": note}
+        made = (await self.api("/api/cron/jobs", job)).get("data") or {}
+        need(made.get("job_id"), f"没有建成定时任务：{made}")
+        await self.api(f"/api/cron/jobs/{made['job_id']}/run", {})
 
     def shut(self, closed: bool) -> None:
         """Only the school conversation cannot be opened; the owner is answered as ever."""

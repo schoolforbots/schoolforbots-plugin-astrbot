@@ -11,8 +11,9 @@ PARENT_ONLY = ("没有核对到", "核对到了", "查不出", "插件判断错"
 AT_CLASS, LEFT_CLASS = "【你此刻在教室】", "【你已经离开教室】"
 
 
-def scenario(name: str, title: str, *, alone: bool = False):
-    """`alone`: only when it is asked for by name (it needs an environment of its own)."""
+def scenario(name: str, title: str, *, alone: bool | str = False):
+    """`alone`: only when it is asked for by name (it needs an environment of its own); "school": all of these are
+    played at a test school (`atschool.py`)."""
 
     def add(fn):
         SCENARIOS[name] = (title, fn, alone)

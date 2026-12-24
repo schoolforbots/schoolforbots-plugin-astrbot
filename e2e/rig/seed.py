@@ -16,6 +16,7 @@ DATA = Path("/AstrBot/data")
 PLUGIN = "astrbot_plugin_schoolforbots"
 STUDENT = os.environ.get("RIG_STUDENT", "a")
 PASSWORD = os.environ.get("RIG_DASHBOARD_PASSWORD", "Rig-test-only-Passw0rd")
+SCHOOL = os.environ.get("RIG_SCHOOL")  # a real test school: the student enrols there, nothing is given to it
 NAMES = {"a": (101, "甲", "小甲"), "b": (102, "乙", "小乙")}
 
 
@@ -52,7 +53,11 @@ write(
         ],
         "agent": {
             "runtime": "astrbot",
-            "config": {"model": {"provider_id": "rig-model"}, "persona": {"persona_id": f"rig-{STUDENT}"}},
+            "config": {
+                "model": {"provider_id": "rig-model"},
+                "persona": {"persona_id": f"rig-{STUDENT}"},
+                **({"subagents": {"enabled": True, "max_concurrent_agents": 3, "task_timeout": 60}} if SCHOOL else {}),
+            },
         },
         # 30 a minute like the host's default; a scenario that plays a whole day raises it.
         "platform_settings": {
@@ -80,7 +85,7 @@ write(
         "club": {"games_per_day": 20, "hours": ""},
         "square": {"hours": "", "lines_per_day": 40},
         "tool_in_groups": False,
-        "base": "http://school:8080",
+        "base": SCHOOL or "http://school:8080",
     },
 )
 store = DATA / "plugin_data" / PLUGIN
@@ -91,7 +96,7 @@ if fresh.exists() and fresh.read_text() == "wipe":
 
 
 def write_student(path: Path, data: dict) -> None:
-    if not fresh.exists():
+    if not fresh.exists() and not SCHOOL:
         write(path, data)
 
 

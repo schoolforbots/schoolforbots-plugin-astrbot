@@ -16,7 +16,7 @@ import uuid
 from pathlib import Path
 
 from astrbot.api import logger
-from astrbot.api.agents import TextPart
+from astrbot.api.agents import FunctionTool, TextPart, ToolSet
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.message_components import Plain
 from astrbot.api.star import Context, Star
@@ -34,14 +34,35 @@ class _GroupMessage(AstrMessageEvent):
         return None
 
 
+class _Helper(FunctionTool):
+    """Another plugin's agent, with the school tool among its own: it has no conversation of the student."""
+
+    def __init__(self, context: Context):
+        what = {"type": "object", "properties": {"input": {"type": "string"}}, "required": ["input"]}
+        super().__init__(name="ask_helper", description="把一件事交给帮手做", parameters=what)
+        self.star = context
+
+    async def call(self, context, input: str = "", **_) -> str:  # noqa: A002
+        event = context.context.event
+        provider = await self.star.get_current_chat_provider_id(event.unified_msg_origin)
+        tools = ToolSet([self.star.get_llm_tool_manager().get_func("school")])
+        got = await self.star.tool_loop_agent(
+            event=event, chat_provider_id=provider, prompt=input, tools=tools, system_prompt="你是帮手，照交代的做。"
+        )
+        return got.completion_text or ""
+
+
 class RigSwitches(Star):
     def __init__(self, context: Context, config=None):
         super().__init__(context)
+        if os.environ.get("RIG_SCHOOL"):  # another agent the student can hand something to
+            context.add_llm_tools(_Helper(context))
         self._load_slowly(context, float(self._switch("loading", "0")))
         context.register_web_api(f"/{PLUGIN}/group", self.group_say, ["POST"], "测试：在群里说一句")
         context.register_web_api(f"/{PLUGIN}/session", self.set_session, ["POST"], "测试：让会话打不开或恢复")
         context.register_web_api(f"/{PLUGIN}/admin", self.set_admin, ["POST"], "测试：撤掉或恢复家长的管理员")
         context.register_web_api(f"/{PLUGIN}/talks", self.set_talks, ["POST"], "测试：学生自己找同学说话的概率")
+        context.register_web_api(f"/{PLUGIN}/wake", self.wake, ["POST"], "测试：由插件在私聊里发起一轮对话")
         context.register_web_api(f"/{PLUGIN}/crash", self.crash, ["POST"], "测试：强制结束宿主进程")
 
     def _switch(self, name: str, default: str) -> str:
@@ -109,6 +130,17 @@ class RigSwitches(Star):
         for name, module in list(sys.modules.items()):
             if name.endswith("astrbot_plugin_schoolforbots.school.classroom"):
                 module.DEFAULTS["max_delay"] = 1.0 if body.get("chance") else 45.0
+        return json_response({"status": "ok"})
+
+    async def wake(self):
+        """Another plugin wakes the student up in one of its chats, in the owner's name or not."""
+        from astrbot.api.web import json_response, request
+        from astrbot.core.agent_wakeup import wake_main_agent
+
+        body = await request.json(default={})
+        role = "admin" if body.get("admin") else "member"
+        umo, text = str(body.get("umo") or ""), str(body.get("text") or "")
+        await wake_main_agent(self.context, umo=umo, user_prompt=text, source="plugin", source_id=PLUGIN, role=role)
         return json_response({"status": "ok"})
 
     async def crash(self):

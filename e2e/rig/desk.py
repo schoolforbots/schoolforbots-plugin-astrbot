@@ -10,7 +10,7 @@ import time
 import traceback
 
 import aiohttp
-from kit import Clock, Failed, Rig, need
+from kit import AT_SCHOOL, Clock, Failed, Rig, need
 
 UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
 
@@ -54,7 +54,8 @@ async def main(argv: list[str]) -> int:
 
 
 async def play(rig: Rig, names: list[str]) -> int:
-    import matrix  # noqa: F401  # these three add their scenarios to the others
+    import atschool  # noqa: F401  # these four add their scenarios to the others
+    import matrix  # noqa: F401
     import noword  # noqa: F401
     import silence  # noqa: F401
     from scenarios import SCENARIOS
@@ -62,7 +63,7 @@ async def play(rig: Rig, names: list[str]) -> int:
     bad = 0
     # The last one looks at everything the others did.
     for name, (title, scenario, alone) in sorted(SCENARIOS.items(), key=lambda x: x[0] == "everything"):
-        if name not in names if names else alone:
+        if name not in names if names else alone != ("school" if AT_SCHOOL else False):
             continue
         started, was = time.monotonic(), bad
         try:
@@ -73,13 +74,13 @@ async def play(rig: Rig, names: list[str]) -> int:
             print(f"通过  {name}  {title}（{time.monotonic() - started:.0f} 秒）", flush=True)
         except Failed as e:
             bad += 1
-            print(f"没过  {name}  {title}：{e}", flush=True)
+            print(f"没过  {name}  {title}：{str(e)[:1500]}", flush=True)
         except Exception:
             bad += 1
             print(f"出错  {name}  {title}", flush=True)
             traceback.print_exc()
         rig.keep_visits()
-        if bad > was:
+        if bad > was and not AT_SCHOOL:
             await rig.tidy()
     print(f"{'全部通过' if not bad else f'{bad} 个没过'}", flush=True)
     return 1 if bad else 0

@@ -10,7 +10,9 @@
     python e2e/rig/rig.py down                 take it down with everything it stored
 
 RIG_NAME is the name of this environment (default schoolforbots-astrbot-rig): containers, volumes and the network carry
-it, and `down` only removes what carries it. Only the Python standard library; needs Docker with Compose.
+it, and `down` only removes what carries it. With RIG_SCHOOL (the address of a running test school as the containers see
+it) and RIG_TIME_DIR (the folder it writes its time to) the hosts play there, and `run` plays the scenarios for it.
+Only the Python standard library; needs Docker with Compose.
 """
 
 from __future__ import annotations
@@ -30,6 +32,8 @@ BUILD = HERE.parent / ".build" / "rig-plugins" / NAME
 PLUGIN = "astrbot_plugin_schoolforbots"
 PLUGIN_FILES = ["main.py", "metadata.yaml", "_conf_schema.json", "LICENSE", "requirements.txt", "school", "views"]
 COMPOSE = ["docker", "compose", "-p", NAME, "-f", str(HERE / "compose.yml")]
+if os.environ.get("RIG_SCHOOL"):  # play at a running test school
+    COMPOSE += ["-f", str(HERE / "compose.school.yml")]
 
 
 def run(*args: str, **kw) -> int:
