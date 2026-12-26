@@ -257,9 +257,11 @@ class Instance:
         async def again():
             """A connection from before the last start may be broken: then the host never heard of it."""
             try:
-                await self.api("/api/plug/astrbot_plugin_rig_switches/crash", {})
+                said = await self.api("/api/plug/astrbot_plugin_rig_switches/crash", {})
             except (aiohttp.ClientError, OSError):
                 pass
+            else:  # one that ends answers nothing
+                raise Failed(f"实例 {self.student} 没有被强制结束：{said}")
             for _ in range(24):
                 if len(starts.read_text().splitlines()) > before:
                     return True

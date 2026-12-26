@@ -20,7 +20,9 @@ UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
 
 async def main(argv: list[str]) -> int:
     what, args = (argv[0] if argv else "help"), argv[1:]
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120)) as http:
+    # Hosts that start again at the same time may get each other's address: a remembered one leads to the wrong host.
+    names = aiohttp.TCPConnector(use_dns_cache=False)
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120), connector=names) as http:
         rig = Rig(http)
         if what == "wait":
             await asyncio.gather(rig.a.ready(), rig.b.ready())
