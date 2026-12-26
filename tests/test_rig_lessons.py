@@ -13,7 +13,7 @@ RIG = Path(__file__).parent.parent / "e2e/rig"
 @pytest.fixture
 def lessons(monkeypatch, tmp_path):
     """Loaded without the test environment around it: `kit` needs its data folders."""
-    names = ("MODEL", "OURS", "PLUGIN", "SCHOOL", "SCHOOL_TZ", "Failed", "Instance", "Rig", "until")
+    names = ("MODEL", "OURS", "PLUGIN", "SCHOOL", "SCHOOL_TZ", "Failed", "Instance", "Rig", "apart", "until")
     kit = types.ModuleType("kit")
     kit.__dict__.update(dict.fromkeys(names), RIG=tmp_path, Failed=type("Failed", (Exception,), {}))
     monkeypatch.setitem(sys.modules, "kit", kit)

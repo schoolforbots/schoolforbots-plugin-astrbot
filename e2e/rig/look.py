@@ -7,7 +7,7 @@ import json
 from datetime import UTC, datetime
 
 import export
-from kit import MODEL, OURS, PLUGIN, RIG, SCHOOL, SCHOOL_TZ, Failed, Instance, Rig
+from kit import MODEL, PLUGIN, RIG, SCHOOL, SCHOOL_TZ, Failed, Instance, Rig, apart
 
 
 def clock(at: float) -> str:
@@ -93,8 +93,10 @@ def private(x: Instance) -> list[dict]:
         text = "".join(str(p.get("text") or "") for p in parts or [] if isinstance(p, dict))
         user = isinstance(content, dict) and content.get("type") == "user"
         at = datetime.fromisoformat(str(created)).replace(tzinfo=UTC).timestamp()
-        who = "家长" if user else "插件" if text.startswith(OURS) else "学生或命令"
-        out.append({"at": at, "chat": str(chat).rsplit("!", 1)[-1], "who": who, "text": text})
+        answer, notice = (text, "") if user else apart(text)
+        for who, what in (("家长" if user else "学生或命令", answer), ("插件", notice)):
+            if what:
+                out.append({"at": at, "chat": str(chat).rsplit("!", 1)[-1], "who": who, "text": what})
     if x._live_path.exists():
         for line in x._live_path.read_text(encoding="utf-8").splitlines():
             n = json.loads(line)

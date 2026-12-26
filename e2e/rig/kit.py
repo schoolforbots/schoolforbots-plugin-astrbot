@@ -47,6 +47,13 @@ def need(cond, message: str) -> None:
         raise Failed(message)
 
 
+def apart(text: str) -> tuple[str, str]:
+    """What stands in one message of a private chat: the answer, and what the plugin sent by itself. A message that
+    comes just as an answer ends is kept by WebChat as the end of that answer."""
+    at = 0 if text.startswith(OURS) else text.find(f"\n\n{OURS}")
+    return (text, "") if at < 0 else (text[:at], text[at:].strip())
+
+
 async def until(label: str, fn, seconds: float = 40.0, every: float = 0.3):
     end = time.monotonic() + seconds
     while True:
@@ -344,7 +351,8 @@ class Instance:
             content = json.loads(content) if isinstance(content, str) else content
             parts = content.get("message") if isinstance(content, dict) else content
             text = "".join(str(p.get("text") or "") for p in parts or [] if isinstance(p, dict))
-            if (isinstance(content, dict) and content.get("type") == "user") or not text.startswith(OURS):
+            text = apart(text)[1]
+            if (isinstance(content, dict) and content.get("type") == "user") or not text:
                 continue
             at = datetime.fromisoformat(str(created)).replace(tzinfo=UTC).astimezone(SCHOOL_TZ).isoformat()
             out.append(notice(at, text))
