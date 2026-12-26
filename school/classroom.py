@@ -28,7 +28,7 @@ from typing import Any
 
 from .clock import now
 from .log import log as _log
-from .outcome import NOT_HANDED, Line, answer, handed
+from .outcome import NOT_HANDED, Line, answer, handed, queued
 from .prompts import (
     LISTEN,
     class_frame,
@@ -151,6 +151,8 @@ class Classroom:
         # Listening. `_news`: something the student should hear soon came after the last step began.
         self._news = False
         self._news_at = 0.0  # the first of it
+        self._unheard = False  # some of it is still among what she has not been given
+        self._asked = False  # the last step got as far as her
         self._gather: asyncio.Task | None = None  # waits a moment for more
         self._rides = 0  # questions and chats about to come, which take the news along
         self._listening = False  # waits for its turn, or under way
@@ -279,6 +281,7 @@ class Classroom:
         """(what to say or None, what `think` gave). What happened counts as given once it stands in the student's
         conversation, answered or not; when it was never handed over it goes along with the next step."""
         happened, self._pending, self._news = self._pending, [], False
+        unheard, self._unheard = self._unheard, False
         self._giving = happened
         frame = None if self.framed else self.frame
         text = step_prompt(purpose, [str(x) for _, x in happened], self.max_chars, frame=frame, **extra)
@@ -287,10 +290,14 @@ class Classroom:
         reply = await self._think(purpose, text, deadline)
         self._giving = None
         given = handed(reply)
+        self._asked = not queued(reply)
         if given:
             self.framed = True
         else:
             self._pending = happened + self._pending
+            self._unheard |= unheard
+            if unheard and not (self._asked or self.stopped or self.dismissed):
+                self._again()
         if self._place is not None:
             self._place.settle(given)
         return clean_reply(answer(reply), self.max_chars), reply
@@ -532,9 +539,12 @@ class Classroom:
         def note(line: str) -> None:
             new = self._note(line, seq)
             if self._study:  # no passages there: whatever is new, but not what she said herself
-                self._news |= new and not (kind == "answer" and e.get("studentId") == me)
-            elif new and not replayed and kind in ("segment", "qa"):
-                self._came()
+                if new and not (kind == "answer" and e.get("studentId") == me):
+                    self._news = self._unheard = True
+            elif new and kind in ("segment", "qa"):
+                self._unheard = True
+                if not replayed:
+                    self._came()
 
         if kind == "teacher":
             note(f"{tag}老师说：{self._teachers(e.get('text'))}")
@@ -625,6 +635,14 @@ class Classroom:
         wait = max(0.0, min(QUIET_S, self._news_at + GATHER_S - at))
         self._gather = None if self._rides or self._listening else self._spawn(self._later(wait, self._listen_soon))
 
+    def _again(self) -> None:
+        """A step's turn never came: what it took along is news again. Another ride takes it, or she listens; in the
+        study class at the next look."""
+        if self._study:
+            self._news = True
+        else:
+            self._came()
+
     def _listen_soon(self) -> None:
         """As soon as nothing else is to be done, if there is still something to hear and nothing takes it along."""
         self._gather = None
@@ -647,18 +665,20 @@ class Classroom:
         self, purpose: str, seconds: float, run: Callable[[float], Awaitable[None]], can: Callable[[], bool]
     ) -> None:
         """A step of the student's own, after a wait: the class does not speak up in the same second (the deadline
-        counts from then). It takes the news along; when it does not come about, she listens at once."""
+        counts from then). It takes the news along; when it does not come about, she listens at once. What comes to
+        the study class while she is asked waits for the next look."""
 
-        def over() -> None:
+        def over(asked: bool = False) -> None:
             self._rides -= 1
-            if not self._rides:
+            if not self._rides and not (asked and self._study):
                 self._listen_soon()
 
         async def go(deadline: float) -> None:
+            self._asked = False
             try:
                 await run(deadline)
             finally:
-                over()
+                over(self._asked)
 
         def queue() -> None:
             if can():

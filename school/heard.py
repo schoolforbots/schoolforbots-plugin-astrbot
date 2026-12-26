@@ -9,7 +9,7 @@ Messages are the host's: objects while the turn runs, dicts in its history. Noth
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
 
 WELL = ("completed", "max_steps")  # how a good turn ends; the second: it used tools until it was allowed no more
@@ -67,6 +67,12 @@ def stands(events: Iterable[tuple[str, str, dict]], turn_id: str) -> bool:
             ids.add(asked[-1][0])
             words = words or max(_texts(asked[-1][1]), key=len, default=None)
     return there
+
+
+async def in_history(events: Callable[[str], Awaitable[Iterable[Any]]], turn_id: str) -> bool:
+    """`stands` for the host's own records: `events(type)` gives those of one type, in any order."""
+    found = [e for kind in CONTEXT for e in await events(kind)]
+    return stands([(e.event_id, e.type, e.payload or {}) for e in sorted(found, key=lambda e: e.seq)], turn_id)
 
 
 def told_by(events: Iterable[tuple[str, dict]], turn_id: str) -> bool | None:

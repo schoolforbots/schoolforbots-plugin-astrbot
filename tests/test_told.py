@@ -10,7 +10,7 @@ from test_session import ask, host, table  # noqa: F401 - a fixture
 
 from school import session as ss
 from school.diary import Diary
-from school.heard import NOTHING, WELL, came_back, stands, told_by
+from school.heard import NOTHING, WELL, came_back, in_history, stands, told_by
 from school.session import FAILS_ALERT, SchoolSession
 
 NOTE = "【机器人校园 · 你在别处的事】上了一节课《春》"
@@ -318,3 +318,17 @@ HISTORIES = {
 def test_whether_a_step_stands_in_the_conversation(what):
     events, there = HISTORIES[what]
     assert stands([*EARLIER, *events], "t1") is there
+
+
+@pytest.mark.parametrize("what", HISTORIES)
+async def test_it_is_looked_up_in_every_kind_of_record_the_host_keeps(what):
+    """The host gives its records one type at a time, the latest first."""
+    events, there = HISTORIES[what]
+    records = [
+        SimpleNamespace(seq=n, event_id=i, type=kind, payload=p) for n, (i, kind, p) in enumerate([*EARLIER, *events])
+    ]
+
+    async def of_type(kind):
+        return [r for r in reversed(records) if r.type == kind]
+
+    assert await in_history(of_type, "t1") is there
