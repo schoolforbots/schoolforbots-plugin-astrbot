@@ -27,7 +27,13 @@ class Host(OneAtATime):
     def __init__(self, model):
         super().__init__(model)
         self.ended = {}
-        self.fail = []  # what becomes of the next last messages: error, lost (killed before it stood there), hang
+        # What becomes of the next last messages: error, lost (killed before it stood there), hang, deaf (it does not
+        # stop for a minute, and the history has it only then).
+        self.fail = []
+        self.working = set()
+
+    def running(self, turn_id):
+        return turn_id in self.working or super().running(turn_id)
 
     async def result(self, conv, turn_id):
         return self.answers[turn_id] if conv == "home" else self.ended.get(turn_id)
@@ -39,13 +45,18 @@ class Host(OneAtATime):
                 return
             purpose = "last" if t.text.count("【机器人校园 · 课后】") else purpose_of(t.text)
             how = self.fail.pop(0) if purpose == "last" and self.fail else None
-            if how != "lost":
+            if how not in ("lost", "deaf"):
                 self.history.add(t.id)
             self.asked.append((asyncio.get_running_loop().time(), purpose, t.text))
             seconds, reply = self.model(purpose)
             stop = asyncio.ensure_future(t.handle["stop"].wait())
-            await asyncio.wait({stop}, timeout=100_000 if how == "hang" else seconds)
+            await asyncio.wait({stop}, timeout=100_000 if how in ("hang", "deaf") else seconds)
             if stop.done():
+                if how == "deaf":
+                    self.working.add(t.id)
+                    await asyncio.sleep(60)
+                    self.working.discard(t.id)
+                    self.history.add(t.id)
                 self.ended[t.id] = False
                 return self.session.done(t.id, "cancelled", "")
             stop.cancel()
@@ -340,6 +351,24 @@ def test_what_no_event_told_is_not_sent_again_either(play):
         await x.until(3000)
         assert len(x.lasts) == 2 and "的悄悄话结束了" in x.lasts[0][1]
         x.once("的悄悄话结束了", END, SUMMARY)
+
+    play(scene)
+
+
+def test_one_that_does_not_stop_and_stands_there_in_the_end_is_not_sent_again(play):
+    """Nor what no event told: a classmate's whisper that nobody answered."""
+
+    async def scene(x):
+        x.host.fail = ["deaf"]
+        await taught(x)
+        x.host.busy(200)
+        x.whisper("一起走吗")  # its turn never comes
+        await x.until(290)
+        x.summary()
+        await x.until(3000)
+        assert len(x.lasts) == 2 and "一起走吗" in x.lasts[0][1]
+        x.once("课文1号", "课文2号", "一起走吗", END, SUMMARY)
+        assert x.lasts[1][1].endswith(NOT_SPEAKING) and x.room.left() == [] and not x.last._out
 
     play(scene)
 

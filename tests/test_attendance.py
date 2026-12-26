@@ -750,14 +750,28 @@ async def test_the_school_says_when_the_next_lesson_is_so_this_one_is_over(tmp_p
     assert diary.open_lesson is None and diary.item("lesson:7")["end"] == ENDS and len(made["links"]) == 2
 
 
-async def test_a_summary_ends_the_lesson_and_nobody_goes_back_to_it(tmp_path):
+async def test_a_summary_ends_the_lesson_and_for_a_minute_she_tries_to_get_what_she_missed(tmp_path):
     def fetched(att, diary):
         diary.lesson_over(7)
         diary.summary(7, "讲了春天")
 
-    att, diary, _, made, _ = with_diary(tmp_path, [(60, CUT, None), (70, LinkEnd(), fetched)])
+    att, diary, _, made, t = with_diary(tmp_path, [(60, CUT, None), (70, LinkEnd(), fetched)])
     await att.once()
-    assert len(made["links"]) == 2 and diary.item("lesson:7")
+    assert len(made["links"]) > 2 and diary.item("lesson:7") and ENDS + 130 <= t["now"] < ENDS + 200
+    tries = len(made["links"])
+    await att.once()
+    assert len(made["links"]) == tries
+
+
+async def test_a_summary_ends_the_lesson_and_the_school_says_that_the_classroom_is_closed(tmp_path):
+    def fetched(att, diary):
+        diary.lesson_over(7)
+        assert att.catching_up("lesson:7") and not att.catching_up("lesson:6")
+
+    refused = LinkEnd(closing=closing("session_over", nextLessonAt="2026-12-06T12:00:00Z"))
+    att, _, _, made, t = with_diary(tmp_path, [(60, CUT, None), (70, LinkEnd(), fetched), (75, refused, None)])
+    await att.once()
+    assert len(made["links"]) == 3 and t["now"] < ENDS + 90 and not att.catching_up("lesson:7")
 
 
 @pytest.mark.parametrize("reason", ["replaced", "suspended", "expelled", "on_break", "maintenance"])
@@ -793,6 +807,18 @@ async def test_the_plugin_was_loaded_again_just_after_the_timetables_end(tmp_pat
     assert bool(made["links"]) is back
     if back:
         assert t["now"] >= ENDS + later + 20 + 300 and made["rooms"][0].ends_at == ENDS
+
+
+@pytest.mark.parametrize("left, back", [(352, True), (358, False)])
+async def test_it_left_the_table_just_before_or_after_the_five_minutes(tmp_path, left, back):
+    before = Diary(tmp_path, clock=lambda: STARTS)
+    before.lesson_begins(7, what="语文课《春》", teacher="王", start=STARTS, ends=ENDS)
+    att, _, _, made, t = with_diary(tmp_path, [], elsewhere=lambda: "在别处" if t["now"] < ENDS + left else None)
+    t["now"] = ENDS + 60  # and five minutes from then on
+    diary = att._diary = Diary(tmp_path, clock=lambda: t["now"])
+    att._make_classroom = lambda student, *, send, on_summary: Room(diary)
+    await att.once()
+    assert bool(made["links"]) is back
 
 
 async def test_the_classrooms_are_known_after_the_lesson_and_whether_the_summary_comes(tmp_path):

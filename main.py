@@ -421,7 +421,12 @@ class SchoolForBots(Star):
             comes=lambda: self.attendance.summary_comes,
         )
         self.last_message = LastMessage(
-            self.session, self.diary, kind=AFTER, room=self.attendance.room_of, coming=self.summaries.coming
+            self.session,
+            self.diary,
+            kind=AFTER,
+            room=self.attendance.room_of,
+            coming=self.summaries.coming,
+            missing=self.attendance.catching_up,
         )
         self.clubs = ClubGoing(
             self.client,

@@ -7,6 +7,9 @@ the conversation already is not sent again, and when all of it does, the next tr
 its turn has not come yet, because the owner is being answered, is no failure. Turned off by the owner, nothing is sent
 until school is turned on again. When all tries failed it goes along with a later step (`Diary.for_school`).
 
+The plugin was loaded again, or cut off when the lesson ended: the school gives what was missed once more as long as
+the classroom is open. The message waits a moment for that.
+
 It knows nothing about AstrBot.
 """
 
@@ -32,14 +35,19 @@ class LastMessage:
         kind: str,
         room: Callable[[str], Any] = lambda act: None,
         coming: Callable[[str], bool] = lambda act: False,
+        missing: Callable[[str], bool] = lambda act: False,
     ) -> None:
         """`room(act)`: the classroom of a lesson, if it is still known; `coming(act)`: its summary is just being
-        fetched, so it is worth a moment."""
+        fetched, so it is worth a moment; `missing(act)`: the student is on the way back to that classroom, for what
+        was missed there."""
         self._session = session
         self._diary = diary
         self._kind = kind
         self._room = room
         self._coming = coming
+        self._missing = missing
+        # What went along with the message under way: lesson -> (its turn, the classroom, the lines).
+        self._out: dict[str, tuple[str, Any, list]] = {}
 
     async def send(self, item: dict) -> None:
         """One try; called again as long as `Diary.due_back` has the lesson."""
@@ -54,6 +62,9 @@ class LastMessage:
                 return
             try:
                 await self._session.host.ready()  # just started: its chats come a little later
+                if self._missing(act):
+                    return
+                room = self._room(act)  # maybe another one: she was let in again
                 conv = await self._session.host.conversation()
                 if conv != it["conv"]:
                     return self._diary.back_given_up(act)
@@ -74,10 +85,18 @@ class LastMessage:
         whole = d.back_open(it) is it["back"]
         told = d.status(conv, act if whole else summary_id(act)) is not None
         if sent is not None:
-            d.last_message_over(act, told or await self._session.host.handed(conv, sent["turn"]), told)
+            stands = told or await self._session.host.handed(conv, sent["turn"])
+            d.last_message_over(act, stands, told)
+            self._settled(act, sent["turn"], stands)
         if told:
             d.back_done(act, True)
         return not told
+
+    def _settled(self, act: str, turn: str, stands: bool) -> None:
+        """What became of the message under way: when it stands in the conversation, so does all that went along."""
+        turn_id, room, left = self._out.pop(act, (None, None, []))
+        if stands and room is not None and turn_id == turn:
+            room.leftover_told(left)
 
     async def _settle(self, act: str, room: Any) -> None:
         """The step under way when the lesson ended: it got to her, or what went along with it is still to be told."""
@@ -116,6 +135,7 @@ class LastMessage:
         sent = {"turn": uuid.uuid4().hex, "end": whole, "summary": bool(body)}
         sent["upto"] = max((seq for seq, _ in left if seq), default=0)
         d.last_message(act, sent)
+        self._out[act] = (sent["turn"], room, left)
         claim = [*([act] if whole else []), *([summary_id(act)] if it["body"] else [])]
         text = last_prompt(d.line(it), "\n".join(lines), body)
         how = {"kind": self._kind, "patient": True, "claim": claim, "drop": drop, "turn_id": sent["turn"]}
@@ -123,14 +143,14 @@ class LastMessage:
             answer = await self._session.turn(text, WAIT, **how)
         except CannotOpen:
             d.last_message_over(act, False, False)
+            self._settled(act, sent["turn"], False)
             raise
         told = answer.ok and d.status(conv, claim[0]) is not None  # `done` settled it
         if d.status(conv, claim[0]) == CLAIMED:  # it did not stop: looked up at the next try
             return
         stands = told or answer.handed
         d.last_message_over(act, stands, told)
-        if stands and room is not None:
-            room.leftover_told(left)
+        self._settled(act, sent["turn"], stands)
         if told:
             d.back_done(act, True)
         elif answer.reason != "dropped" and not await self._session.not_yet(answer):

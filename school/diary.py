@@ -85,7 +85,8 @@ def summary_id(item_id: str) -> str:
 def after(item: dict) -> dict:
     """What is known of a lesson's last message (older versions do not read it): `end_seq`: the event that ended it;
     `end`, `summary`: that this stands in the conversation; `standing`: so does a message nothing came back to; `sent`:
-    the message under way, with what it has; `back`: when to send the summary by itself."""
+    the message under way, with what it has; `back`: when to send the summary by itself; `door`: the classroom may still
+    be open and have what was missed: when it was `over`, and when the timetable `ends`."""
     return item.setdefault("after", {})
 
 
@@ -325,7 +326,7 @@ class Diary:
         if self.item(f"lesson:{session}") is not None:  # let in again after it was over
             return
         if lesson:
-            self.lesson_over(lesson["session"], min(lesson["ends"], self._clock()))
+            self.lesson_over(lesson["session"], min(lesson["ends"], self._clock()), shut=True)
         self.data["open"]["lesson"] = {
             "session": session,
             "what": what,
@@ -361,11 +362,32 @@ class Diary:
         o = self.data["open"].get("lesson")
         return o if o and o.get("cut") is not None and self._clock() >= o["ends"] else None
 
+    def lesson_to_catch_up(self) -> dict | None:
+        """The latest lesson that is over, as long as it was not told so and its classroom may still be open: in a
+        classroom of the plugin's before, or while it was cut off, something may have been missed."""
+        it = next((i for i in reversed(self.data["items"]) if i["kind"] == "lesson"), None)
+        a = (it or {}).get("after") or {}
+        if it is None or not a.get("door") or a.get("end") or self.back_open(it) is not it["back"]:
+            return None
+        return {"act": it["id"], "start": it["start"], **a["door"]}
+
+    def lesson_shut(self, session: Any) -> None:
+        """Its classroom is closed, or not for the student any more: nothing that was missed will come."""
+        it = self.item(f"lesson:{session}")
+        if it is not None and (it.get("after") or {}).pop("door", None):
+            self.save()
+
     def lesson_over(
-        self, session: Any, end: float | None = None, *, seq: int | None = None, replayed: bool = False
+        self,
+        session: Any,
+        end: float | None = None,
+        *,
+        seq: int | None = None,
+        replayed: bool = False,
+        shut: bool = False,
     ) -> dict | None:
         """The lesson the student was in is over: an experience at once, without waiting long for the summary. `seq`:
-        the event that ended it; `replayed`: that was while it was cut off."""
+        the event that ended it; `replayed`: that was while it was cut off; `shut`: there is no way back to it."""
         o, t, it = self.data["open"].get("lesson"), self._clock(), None
         if o and o["session"] == session:
             cut = o.get("cut")
@@ -384,6 +406,9 @@ class Diary:
                 facts={"what": o["what"], "teacher": o["teacher"]},
                 back=max(t, since + SUMMARY_WAIT),
             )
+            if not (shut or o.get("away")):
+                after(it)["door"] = {"over": t, "ends": o["ends"]}
+                self.save()
         known = self.item(f"lesson:{session}")
         if seq is not None and known is not None:
             after(known)["end_seq"] = seq
@@ -700,7 +725,7 @@ class Diary:
             self.settle_square()
         o = self.lesson_unfinished()  # as long as it is connected, the school says when it is over
         if o and t >= max(o["cut"], o["ends"]) + CUT_WAIT:
-            self.lesson_over(o["session"], o["ends"])
+            self.lesson_over(o["session"], o["ends"], shut=True)
 
     # ---- how far a lesson has been written into the conversation
 
