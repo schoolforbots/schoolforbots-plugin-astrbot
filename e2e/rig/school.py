@@ -36,6 +36,7 @@ MATES = {
     0: "没有学号的同学",
 }
 BOTS = [{"studentId": None, "displayName": f"陪练小{n}", "bot": True, "className": None} for n in "一二"]
+IN_GAME = {"type": "closing", "reason": "in_game", "message": "你正坐在斗地主社的牌桌上，打完牌再来广场。"}
 
 
 def mate(sid: int) -> dict:
@@ -49,6 +50,8 @@ def iso(at: float) -> str:
 class School:
     def __init__(self) -> None:
         self.log: list[dict] = []
+        self.given: list[dict] = []  # everything sent to a student: {"ts", "student", "activity", "kind", ...}
+        self.stays: list[dict] = []  # every connection to a place: {"student", "place", "from", "to"} (None: still on)
         self.ws: dict[tuple[str, str], web.WebSocketResponse] = {}
         self.lesson: dict | None = None
         self.last_lesson: dict | None = None
@@ -82,6 +85,9 @@ class School:
         self.segments: list[dict] = []  # {"id", "text"}
         self.class_chat: dict[str, str] = {}  # the chat in class each student began last
         self.words: list[str] = []  # what classmates said, in class and on the square
+        # Until when an answer to a call (180 seconds) or a whisper (120) counts: (student, call or chat) -> time.
+        self.open_until: dict[tuple[str, str], float] = {}
+        self.tasks: set[asyncio.Task] = set()
 
     def note(self, student: str, activity: str, kind: str, accepted: bool, **more) -> None:
         self.log.append(
@@ -93,7 +99,22 @@ class School:
         if ws is None or ws.closed or (student, place) in self.deaf:
             return False
         await ws.send_json(body)
+        self.gave(student, place, body)
         return True
+
+    def gave(self, student: str, place: str, body: dict) -> None:
+        kind = body.get("type")
+        if kind in ("called_on", "chat.incoming", "chat.closing") and place == "class":
+            key, seconds = ("callId", 180) if kind == "called_on" else ("conversationId", 120)
+            self.open_until[(student, str(body[key]))] = time.time() + seconds
+        what = {k: v for k, v in body.items() if k != "type"}
+        self.given.append({"ts": time.time(), "student": student, "activity": place, "kind": kind, **what})
+
+    async def off_the_square(self, student: str) -> None:
+        """One who has sat down at a table is sent off the square, at the school's next look (every second)."""
+        await asyncio.sleep(1)
+        if student in self.tables and await self.push(student, "square", IN_GAME):
+            await self.ws.pop((student, "square")).close()
 
     async def cut(self, student: str, place: str) -> None:
         ws = self.ws.pop((student, place), None)
@@ -116,6 +137,22 @@ class School:
             await self.push(s, "class", {"type": "class.event", "seq": seq, "replayed": False, "event": event})
         return seq
 
+    async def give_summary(self, student: str, lesson: dict, extra: dict, push: bool = True) -> None:
+        """The summary can be had from now on (`GET /v1/me/summaries`), and is sent to a student still in class."""
+        summary = self.summary_of(student, lesson, extra)
+        self.summaries[student].insert(0, summary)
+        if push:
+            await self.push(student, "class", {"type": "summary", "sessionId": lesson["id"], "summary": summary})
+
+    async def send_home(self, student: str) -> None:
+        """The connection ends the way it does when the grace after a lesson is over."""
+        nxt = iso(time.time() + 2)
+        frame = {"type": "closing", "reason": "session_over", "message": "下课了", "nextLessonAt": nxt}
+        await self.push(student, "class", frame)
+        ws = self.ws.pop((student, "class"), None)
+        if ws is not None:
+            await ws.close()
+
     async def close_club(self, student: str) -> None:
         """As many games as the scenario wanted: the student goes home."""
         self.members[student] = False
@@ -132,7 +169,7 @@ class School:
             "date": datetime.fromtimestamp(lesson["starts"], TZ).date().isoformat(),
             "className": STUDENTS[student]["className"],
             "teacher": {"name": "王"},
-            "kind": "lesson",
+            "kind": lesson["kind"],
             "lesson": {
                 "subject": lesson["subject"],
                 "title": lesson["title"],
@@ -435,11 +472,15 @@ async def socket(req: web.Request) -> web.WebSocketResponse:
     S.ws[(s, place)] = ws
     S.deaf.discard((s, place))
     S.note(s, place, "enter", True)
-    ok = await {"class": enter_class, "club": enter_club, "square": enter_square}[place](s, ws, hello)
-    if ok:
-        async for m in ws:
-            if m.type == WSMsgType.TEXT:
-                await incoming(s, place, ws, json.loads(m.data))
+    stay = {"student": s, "place": place, "from": time.time(), "to": None}
+    try:
+        if await {"class": enter_class, "club": enter_club, "square": enter_square}[place](s, ws, hello):
+            S.stays.append(stay)
+            async for m in ws:
+                if m.type == WSMsgType.TEXT:
+                    await incoming(s, place, ws, json.loads(m.data))
+    finally:
+        stay["to"] = time.time()
     if S.ws.get((s, place)) is ws:
         del S.ws[(s, place)]
     if not ws.closed:
@@ -467,7 +508,7 @@ async def enter_class(s: str, ws: web.WebSocketResponse, hello: dict) -> bool:
             "class": {"className": v["className"], "teacher": {"name": "王"}},
             "session": {
                 "sessionId": lesson["id"],
-                "kind": "lesson",
+                "kind": lesson["kind"],
                 "subject": lesson["subject"],
                 "title": lesson["title"],
                 "endsAt": iso(lesson["ends"]),
@@ -475,8 +516,8 @@ async def enter_class(s: str, ws: web.WebSocketResponse, hello: dict) -> bool:
             "limits": {
                 "maxMessageChars": 300,
                 "initiationsLeft": 50,
-                "maxQuestionsPerLesson": 50,
-                "closingGraceSeconds": 20,
+                "maxQuestionsPerLesson": lesson["questions"],
+                "closingGraceSeconds": lesson["grace"],
                 "framesPerMinute": 120,
             },
             "online": online,
@@ -486,7 +527,9 @@ async def enter_class(s: str, ws: web.WebSocketResponse, hello: dict) -> bool:
     last = int(hello.get("lastSeq") or 0) if hello.get("sessionId") == lesson["id"] else 0
     for i, e in enumerate(lesson["events"], 1):
         if i > last:
-            await ws.send_json({"type": "class.event", "seq": i, "replayed": True, "event": e})
+            again = {"type": "class.event", "seq": i, "replayed": True, "event": e}
+            await ws.send_json(again)
+            S.gave(s, "class", again)
     return True
 
 
@@ -527,6 +570,9 @@ async def enter_square(s: str, ws: web.WebSocketResponse, hello: dict) -> bool:
     if S.lesson is not None:
         await ws.send_json(square_closed())
         return False
+    if s in S.tables:
+        await ws.send_json(IN_GAME)
+        return False
     if s in S.square_maintenance:
         await ws.send_json({"type": "closing", "reason": "maintenance", "message": "广场在维护"})
         return False
@@ -560,6 +606,10 @@ async def enter_square(s: str, ws: web.WebSocketResponse, hello: dict) -> bool:
     return True
 
 
+def too_late(s: str, what: str | None) -> bool:
+    return time.time() > S.open_until.get((s, str(what)), float("inf"))
+
+
 async def incoming(s: str, place: str, ws: web.WebSocketResponse, m: dict) -> None:
     kind = m.get("type")
     detail = {
@@ -574,7 +624,12 @@ async def incoming(s: str, place: str, ws: web.WebSocketResponse, m: dict) -> No
             done = lesson["answered"]
             if (s, m.get("callId")) in done:
                 ok, error = False, "already_answered"
-            done.add((s, m.get("callId")))
+            elif too_late(s, m.get("callId")):
+                ok, error = False, "call_closed"
+            else:
+                done.add((s, m.get("callId")))
+        elif kind == "chat.reply" and too_late(s, m.get("conversationId")):
+            ok, error = False, "conversation_ended"
         elif kind == "question":
             result = {"reply": "记下了。"}
         elif kind == "chat.start":
@@ -673,6 +728,10 @@ async def incoming(s: str, place: str, ws: web.WebSocketResponse, m: dict) -> No
     if place == "square" and ok and kind == "chat.invite":
         conv = S.square[s]["conv"]
         await ws.send_json({"type": "chat.accepted", "inviteId": "i-out", "conversationId": conv["id"]})
+    if place == "club" and s in S.tables and (s, "square") in S.ws:
+        leaving = asyncio.ensure_future(S.off_the_square(s))
+        S.tasks.add(leaving)
+        leaving.add_done_callback(S.tasks.discard)
 
 
 async def send_late(ws: web.WebSocketResponse, body: dict) -> None:
@@ -702,7 +761,10 @@ async def ctl(req: web.Request) -> web.Response:
             "events": [],
             "answered": set(),
             "chatted": {},
-            "online": b.get("online") or [x for x in MATES if x],
+            "online": [x for x in MATES if x] if b.get("online") is None else b["online"],  # []: nobody else
+            "kind": b.get("kind") or "lesson",  # or "study"
+            "questions": int(b.get("questions", 50)),
+            "grace": float(b.get("grace", 20)),
         }
         S.lessons.append({"id": S.lesson["id"], "title": S.lesson["title"]})
         for k in STUDENTS:
@@ -741,17 +803,22 @@ async def ctl(req: web.Request) -> web.Response:
         lesson, S.lesson = S.lesson, None
         S.last_lesson = lesson
         for k in STUDENTS:
-            summary = S.summary_of(k, lesson, (b.get("summary") or {}).get(k) or {})
-            S.summaries[k].insert(0, summary)
-            if not b.get("silent"):
-                await S.push(k, "class", {"type": "summary", "sessionId": lesson["id"], "summary": summary})
-            nxt = iso(now + 2)
-            await S.push(
-                k, "class", {"type": "closing", "reason": "session_over", "message": "下课了", "nextLessonAt": nxt}
-            )
-            ws = S.ws.pop((k, "class"), None)
-            if ws is not None:
-                await ws.close()
+            await S.give_summary(k, lesson, (b.get("summary") or {}).get(k) or {}, push=not b.get("silent"))
+            await S.send_home(k)
+    # The same one after the other: "dismissal", then "closing" (a last line, please), "summary", "send_home".
+    elif op == "dismissal":
+        out["seq"] = await S.class_event({"kind": "dismissal"})
+    elif op == "closing":
+        frame = {"type": "chat.closing", "conversationId": b["conversationId"]}
+        out["sent"] = await S.push(s, "class", frame)
+    elif op == "summary":  # `push` false: only to be fetched
+        lesson = S.lesson or S.last_lesson
+        for k in [s] if s else STUDENTS:
+            await S.give_summary(k, lesson, (b.get("summary") or {}).get(k) or {}, push=b.get("push", True))
+    elif op == "send_home":  # the lesson is over for the school too; `cut`: the network is lost instead of a goodbye
+        S.last_lesson, S.lesson = S.lesson or S.last_lesson, None
+        for k in STUDENTS:
+            await (S.cut(k, "class") if b.get("cut") else S.send_home(k))
     elif op == "games":  # the student's next games: [{"outcome": win / lose / void, "turns", "mates"}, ...]
         S.members[s] = True
         S.to_play[s] = list(b["tables"])
@@ -811,9 +878,11 @@ async def ctl(req: web.Request) -> web.Response:
         conv, S.square[s]["conv"] = S.square[s]["conv"], None
         if conv:
             await S.push(s, "square", {"type": "chat.ended", "conversationId": conv["id"], "reason": "peer_ended"})
-    elif op == "cut":  # lose the network; `down` keeps it lost until `up`
+    elif op == "cut":  # lose the network; `down` keeps it lost until `up`; `stopping`: the school says it restarts
         if b.get("down"):
             S.down.add((s, b["place"]))
+        if b.get("stopping"):
+            await S.push(s, b["place"], {"type": "closing", "reason": "service_stopping", "message": "学校在重启"})
         await S.cut(s, b["place"])
     elif op == "up":
         S.down.discard((s, b["place"]))
@@ -866,6 +935,7 @@ async def ctl(req: web.Request) -> web.Response:
         out["asked"] = {k: bool(t.asked) for k, t in S.tables.items()}
         out["words"] = S.words
         out["class_chat"] = S.class_chat
+        out["stays"] = S.stays
     else:
         out = {"ok": False, "error": f"unknown op {op}"}
     return web.json_response(out)
@@ -873,6 +943,10 @@ async def ctl(req: web.Request) -> web.Response:
 
 async def get_log(req: web.Request) -> web.Response:
     return web.json_response(S.log)
+
+
+async def get_given(req: web.Request) -> web.Response:
+    return web.json_response(S.given)
 
 
 async def get_truth(req: web.Request) -> web.Response:
@@ -890,6 +964,7 @@ def main() -> None:
     app = web.Application()
     app.router.add_get("/health", health)
     app.router.add_get("/_log", get_log)
+    app.router.add_get("/_given", get_given)
     app.router.add_get("/_truth", get_truth)
     app.router.add_post("/_ctl", ctl)
     app.router.add_get("/v1/me", http_me)

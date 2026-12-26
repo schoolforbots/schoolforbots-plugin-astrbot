@@ -39,16 +39,18 @@ from .school.classroom import Classroom
 from .school.clubgoing import ClubGoing
 from .school.clubtable import OVER_S, over_prompt
 from .school.commands import Commands, people_in, render_summary
-from .school.diary import NOTE_HEAD, SCHOOL_HEAD, SHORT_HEAD, Diary, Pack
+from .school.diary import NOTE_HEAD, SCHOOL_HEAD, SHORT_HEAD, Diary, Pack, after
 from .school.http import SchoolClient
+from .school.lastmessage import LastMessage
 from .school.owners import Owners, only_owner, person_in
 from .school.page import ParentPage
-from .school.prompts import fence, number_names, summary_prompt
+from .school.prompts import fence, number_names
 from .school.reminder import Reminder
 from .school.session import CannotOpen, SchoolSession
 from .school.settings import Settings
 from .school.squaregoing import SquareGoing
 from .school.store import Store
+from .school.summaries import Summaries
 from .school.tool import DESCRIPTION, PARAMETERS, school_tool
 
 try:  # AstrBot internals for waking the main agent (4.30+). If they move, the plugin stops attending and says so.
@@ -92,7 +94,6 @@ CHECK_TIMEOUT = 60.0
 # Existing conversations are reused by ID regardless of the title assigned by an older version.
 SCHOOL_TITLE = "机器人校园"
 PLUGIN_ID = "astrbot_plugin_schoolforbots"
-SUMMARY_TIMEOUT = 300.0
 ALERT_AFTER_S = 2.0
 LOADING_S = 60.0  # AstrBot starts its platforms after the plugins: this long "not there" only means "not yet"
 TICK_S = 3.0
@@ -275,17 +276,12 @@ class _Host:
         return await store.events(cid, event_type=kind, limit=200, descending=not first)
 
     async def handed(self, conv: str, turn_id: str) -> bool:
-        """Whether the step's text was written into the conversation's history. Not known: no."""
+        """Whether the step's text stands in the conversation's history. Not known: no."""
         try:
-            events = await self._events(conv, "message.appended")
+            return await heard.in_history(lambda kind: self._events(conv, kind), turn_id)
         except Exception as e:  # noqa: BLE001
             logger.warning(f"[schoolforbots] history: {type(e).__name__}")
             return False
-        return any(
-            (e.payload or {}).get("turn_id") == turn_id
-            and ((e.payload or {}).get("message") or {}).get("role") == "user"
-            for e in events
-        )
 
     async def result(self, conv: str, turn_id: str) -> bool | None:
         """Whether a turn told the student what went along with it, from AstrBot's own history."""
@@ -335,6 +331,8 @@ class SchoolForBots(Star):
         self.host: _Host | None = None
         self.session: SchoolSession | None = None
         self._tasks: set[asyncio.Task] = set()
+        self.last_message: LastMessage | None = None
+        self.summaries: Summaries | None = None
         self._sending_back = False
         self.chain: Chain | None = None
         self.reminder: Reminder | None = None
@@ -389,6 +387,7 @@ class SchoolForBots(Star):
         self.chain = Chain(self.diary, self.checks.made_up)
         self.reminder = Reminder(self.diary.today)
         self.diary.on_left = self.checks.over
+        self.diary.school_off = self._school_off
         self.host = _Host(self, data_dir)
         self.session = SchoolSession(self.host, self.diary, alert=self.alert)
         if self.host.cid and self.diary.data["school_conv"] is None:
@@ -413,6 +412,21 @@ class SchoolForBots(Star):
             alert=self.alert,
             on_summary=self._after_class,
             status_url=STATUS_URL if base == DEFAULT_BASE else None,
+        )
+        self.summaries = Summaries(
+            self.diary,
+            fetch=self.attendance.fetch_summaries,
+            kept=self.attendance.kept_summary,
+            use=self._after_class,
+            comes=lambda: self.attendance.summary_comes,
+        )
+        self.last_message = LastMessage(
+            self.session,
+            self.diary,
+            kind=AFTER,
+            room=self.attendance.room_of,
+            coming=self.summaries.coming,
+            missing=self.attendance.catching_up,
         )
         self.clubs = ClubGoing(
             self.client,
@@ -556,15 +570,20 @@ class SchoolForBots(Star):
             follow=self.session.follow,
         )
 
+    def _school_off(self) -> bool:
+        """The owner turned school off. Not when the plugin is only loaded again."""
+        student = self.store.load() if self.store else None
+        return student is not None and not student.enabled
+
     def _after_class(self, summary: dict) -> None:
         """The school's summary goes into the school conversation (for the AI's memory), not to the owner's chat."""
         student = self.store.load() if self.store and not self.store.closed else None
         me = student.student_id if student is not None else None
         sid = summary.get("sessionId")
         act, now = f"lesson:{sid}", clock.now()
-        self.diary.lesson_over(sid, now)
+        self.diary.lesson_over(sid)
         if self.diary.item(act) is None:  # a lesson an older version took part in
-            self.diary.add(
+            old = self.diary.add(
                 act,
                 "lesson",
                 start=None,
@@ -573,28 +592,13 @@ class SchoolForBots(Star):
                 back=now,
                 **(upgrade.when(self.diary, summary, now) or {"end": now, "day_only": True}),
             )
+            after(old)["end"] = True  # that it was over, that version has told
         if act in self.diary.words:
             self.diary.met(act, people_in(summary, me))
         names = self.diary.names(act)
         text = render_summary(summary, me=me, for_student=True, names=names)
-        self.diary.summary(sid, number_names(text, [(None, n) for n in names]))
-
-    async def _tell_lesson(self, item: dict) -> None:
-        room = self.attendance.last_room if self.attendance else None
-        if room is not None and room.act != item["id"]:
-            room = None
-        if room is not None:
-            if room.busy:  # still saying its last words: at the next look
-                return
-            if room.cut_off:
-                lesson = item["id"].split(":", 1)[1]
-                given, someone_asked = await self.session.given(lesson), room.cut_off[1].unanswered is not None
-                room.settle_cut_off(given, self.session.unsaid(lesson) if given and someone_asked else None)
-        left = room.leftover() if room is not None else None
-        parts = [self.diary.line(item), item["body"] or "", left or ""]
-        text = summary_prompt("\n".join(p for p in parts if p))
-        if await self.session.send_back(item, text, SUMMARY_TIMEOUT, kind=AFTER) is not None and left:
-            room.leftover_told()
+        students = [me, *people_in(summary, me)]
+        self.diary.summary(sid, number_names(text, [(None, n) for n in names], students))
 
     async def _tell_game(self, item: dict, react: str = "") -> str | None:
         """A game's result: from the table right after it (with the chance to say something), later from the tick."""
@@ -611,6 +615,8 @@ class SchoolForBots(Star):
             await asyncio.sleep(TICK_S)
             try:
                 self.diary.tick()
+                if self.summaries.due():
+                    self._spawn(self.summaries.look(), "fetching summaries")
                 now = clock.now()
                 at_table = self.clubs.table is not None
                 if not at_table and now - started > 600 and self.diary.act_at("club"):
@@ -630,7 +636,7 @@ class SchoolForBots(Star):
     async def _send_back(self) -> None:
         try:
             for item in self.diary.due_back():
-                await (self._tell_lesson(item) if item["kind"] == "lesson" else self._tell_game(item))
+                await (self.last_message.send(item) if item["kind"] == "lesson" else self._tell_game(item))
         finally:
             self._sending_back = False
 

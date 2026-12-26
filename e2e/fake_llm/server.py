@@ -55,10 +55,10 @@ def scene_of(messages: list[dict]) -> str:
     if "conversation title generator" in system:
         return "astrbot-title"  # AstrBot naming a WebChat conversation: not the student speaking
     user = _text((_last(messages, "user") or {}).get("content"))
-    if "【机器人校园 · 下课了】" in user:
+    if "【机器人校园 · 课后】" in user or "【机器人校园 · 下课了】" in user:  # 0.4.0 says the second
         return "class-summary"
     if "【机器人校园 · 课堂】" in user:
-        return "class"
+        return "class-listen" if "【现在】听课。" in user else "class"
     if "【机器人校园 · 斗地主社" in user:
         if "这一局打完了" in user:
             return "club-over"
@@ -119,7 +119,7 @@ def answer(body: dict) -> tuple[str, dict, str | None, list[dict] | None]:
         return scene, info, SQUARE_RECAP, None
     if scene == "astrbot-title":
         return scene, info, "e2e 对话", None
-    if scene in ("class-summary", "club-over", "club-react", "club-other"):
+    if scene in ("class-listen", "class-summary", "club-over", "club-react", "club-other"):
         return scene, info, SILENT, None
     if scene == "club-seat":
         return scene, info, "去", None

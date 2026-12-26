@@ -112,7 +112,7 @@ async def test_no_question_when_dice_say_no():
     room.handle(welcome())
     room.handle(event(1, {"kind": "segment", "index": 1, "text": "a"}))
     await settle()
-    assert fake.thought == [] and fake.sent == []
+    assert [p for p, _, _ in fake.thought] == ["listen"] and fake.sent == []
     room.stop()
 
 
@@ -684,3 +684,14 @@ async def test_an_answer_on_its_way_when_the_lesson_ended_may_have_arrived():
     await settle()
     assert room.cut_off is None
     assert room.leftover() == "（你刚才回答点名的话，不确定有没有发出去）"
+
+
+async def test_the_school_sends_the_summary_only_where_the_end_was_heard():
+    for how, comes in (("heard", True), ("missed", False), ("cut off since", False)):
+        room = make(Fake())
+        room.handle(welcome())
+        room.handle(event(1, {"kind": "dismissal"}, replayed=how == "missed"))
+        if how == "cut off since":
+            room.handle(welcome())
+        assert (room.summary_comes, room.dismissed) == (comes, True), how
+        room.stop()

@@ -21,6 +21,7 @@ AT_SCHOOL = os.environ.get("RIG_SCHOOL")
 PLUGIN = "astrbot_plugin_schoolforbots"
 PASSWORD = os.environ.get("RIG_DASHBOARD_PASSWORD", "Rig-test-only-Passw0rd")
 SCHOOL_TZ = timezone(timedelta(hours=8))
+NOBODY = {"#0300", "#0500"}  # numbers of nobody she was told of, maybe a thing's: as often as they were written
 PERSONAS = {
     "a": "你叫小甲，说话慢吞吞，口头禅是琥珀罗盘。",
     "b": "你叫小乙，说话很快，口头禅是翡翠沙漏。",
@@ -45,6 +46,13 @@ class Failed(Exception):
 def need(cond, message: str) -> None:
     if not cond:
         raise Failed(message)
+
+
+def apart(text: str) -> tuple[str, str]:
+    """What stands in one message of a private chat: the answer, and what the plugin sent by itself. A message that
+    comes just as an answer ends is kept by WebChat as the end of that answer."""
+    at = 0 if text.startswith(OURS) else text.find(f"\n\n{OURS}")
+    return (text, "") if at < 0 else (text[:at], text[at:].strip())
 
 
 async def until(label: str, fn, seconds: float = 40.0, every: float = 0.3):
@@ -80,6 +88,15 @@ class Clock:
     async def move(cls, seconds: float) -> None:
         cls.path.write_text(f"{cls.offset() + seconds:+.0f}")
         await asyncio.sleep(2.2)  # everyone reads the file once a second
+
+    @classmethod
+    async def past_midnight(cls, within: float) -> None:
+        """Goes on to the next day when it would begin `within` seconds: a lesson that lasts beyond midnight is not in
+        the timetable of the new day, and she would not go back to it. The lessons of the school end in the evening."""
+        now = datetime.fromtimestamp(time.time(), SCHOOL_TZ)
+        left = 86400 - (now.hour * 3600 + now.minute * 60 + now.second)
+        if left < within:
+            await cls.move(left + 60)
 
 
 class Instance:
@@ -220,9 +237,21 @@ class Instance:
         umo = f"webchat:FriendMessage:webchat!astrbot!{chat}"
         await self.api("/api/plug/astrbot_plugin_rig_switches/admin", {"umo": umo, "on": on, "who": who})
 
-    async def talks(self, chance: float) -> None:
-        """How likely the student is to begin a chat with a classmate in class (0 in every other scenario)."""
-        await self.api("/api/plug/astrbot_plugin_rig_switches/talks", {"chance": chance})
+    async def talking(self, on: bool, chat: str = "home") -> None:
+        """Whether the host answers anybody with a model at all. Off: it neither begins a turn nor refuses it."""
+        umo = f"webchat:FriendMessage:webchat!astrbot!{chat}"
+        await self.api("/api/plug/astrbot_plugin_rig_switches/talking", {"umo": umo, "on": on})
+
+    async def talks(self, chance: float = 0, questions: float = 0, wait: float = 1) -> None:
+        """How likely the student is to begin a chat with a classmate in class, and to ask a question (0 in every other
+        scenario), and the longest it waits before."""
+        body = {"chance": chance, "questions": questions, "wait": wait}
+        await self.api("/api/plug/astrbot_plugin_rig_switches/talks", body)
+
+    def stops(self) -> list[float]:
+        """When somebody asked the host to stop a turn of this student."""
+        path = RIG / f"stops-{self.student}.jsonl"
+        return [json.loads(x)["ts"] for x in path.read_text().splitlines()] if path.exists() else []
 
     async def looks_at_once(self) -> None:
         """At the square it looks round after two seconds, until the plugin is loaded again."""
@@ -239,11 +268,24 @@ class Instance:
         await self.ready()
 
     async def crash(self) -> None:
-        try:
-            await self.api("/api/plug/astrbot_plugin_rig_switches/crash", {})
-        except (aiohttp.ClientError, OSError):
-            pass
-        await asyncio.sleep(1)
+        starts = RIG / f"starts-{self.student}.jsonl"
+        before = len(starts.read_text().splitlines())
+
+        async def again():
+            """A connection from before the last start may be broken: then the host never heard of it."""
+            try:
+                said = await self.api("/api/plug/astrbot_plugin_rig_switches/crash", {})
+            except (aiohttp.ClientError, OSError):
+                pass
+            else:  # one that ends answers nothing
+                raise Failed(f"实例 {self.student} 没有被强制结束：{said}")
+            for _ in range(24):
+                if len(starts.read_text().splitlines()) > before:
+                    return True
+                await asyncio.sleep(0.25)
+            return False
+
+        await until(f"实例 {self.student} 被强制结束后又启动", again, 60)
         await self.ready()
         await self.say("/school help")  # the chats are there too: only now may the clock be moved
 
@@ -319,7 +361,8 @@ class Instance:
             content = json.loads(content) if isinstance(content, str) else content
             parts = content.get("message") if isinstance(content, dict) else content
             text = "".join(str(p.get("text") or "") for p in parts or [] if isinstance(p, dict))
-            if (isinstance(content, dict) and content.get("type") == "user") or not text.startswith(OURS):
+            text = apart(text)[1]
+            if (isinstance(content, dict) and content.get("type") == "user") or not text:
                 continue
             at = datetime.fromisoformat(str(created)).replace(tzinfo=UTC).astimezone(SCHOOL_TZ).isoformat()
             out.append(notice(at, text))
@@ -415,7 +458,7 @@ class Rig:
         if state["lesson"]:
             await self.school("dismiss")
         for x in who or (self.a, self.b):
-            x.switch(persona="on", memory="on", school="open")
+            x.switch(persona="on", memory="on", school="open", history="")
             await self.school("up", student=x.student, place="square")
 
     async def tidy(self) -> None:
@@ -432,6 +475,7 @@ class Rig:
             await self.school("up", student=x.student, place="club")
             await x.ready()
             await x.session(False)
+            await x.talks()
             await x.page("notes", on=True)
             await x.say("/school on")
             await x.say("/school square on")

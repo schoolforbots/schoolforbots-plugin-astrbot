@@ -415,6 +415,8 @@ class ClubGoing:
             nxt = self._next_hours()
             self._set("waiting", f"社团活动时间是每天 {hours_text(self.hours())}，{fmt_time(nxt)} 再去。")
             return min(max(nxt - now, 1.0), HOUR)
+        if self._busy() or self._lesson_soon():  # meanwhile: asking the school took a moment
+            return MIN
         return await self.play(key)
 
     async def play(self, key: str) -> float:

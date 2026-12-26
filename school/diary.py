@@ -38,7 +38,8 @@ WORDS_FOR = 7 * DAY
 DETAILED = 5  # the latest ones in detail, older ones a line each
 SQUARE_WAIT = 10 * MIN  # cut off the square: back within this, it is still the same visit
 CAST_WAIT = 10 * MIN  # an important broadcast attached to a turn nobody heard of again
-SUMMARY_WAIT = 10 * MIN  # a lesson goes back to its conversation with the school's summary, or without it after this
+SUMMARY_WAIT = 2 * MIN  # a lesson goes back to its conversation with the school's summary, or without it after this
+CUT_WAIT = 5 * MIN  # cut off, and the timetable says it is over: so long it may still go on
 RETRIES = (1 * MIN, 5 * MIN, 15 * MIN)
 MAX_CHECKS = 200
 GIST = 120
@@ -61,16 +62,32 @@ class Pack:
 
     items: list[dict] = field(default_factory=list)
     states: list[tuple[dict, str]] = field(default_factory=list)  # (state, "in" or "left")
+    summaries: list[str] = field(default_factory=list)  # told here on their own account: see `summary_id`
+    known: set[str] = field(default_factory=set)  # items told before, here only for their summary
 
     def __bool__(self) -> bool:
         return bool(self.items or self.states)
 
     def ids(self) -> list[str]:
-        return [i["id"] for i in self.items] + [state_id(s, w) for s, w in self.states]
+        items = [i["id"] for i in self.items if i["id"] not in self.known]
+        return items + self.summaries + [state_id(s, w) for s, w in self.states]
 
 
 def state_id(state: dict, which: str) -> str:
     return f"state:{state['place']}:{state['act']}:{which}"
+
+
+def summary_id(item_id: str) -> str:
+    """The school's summary of a lesson, in the lesson's own conversation: it may come after the lesson was told."""
+    return f"{item_id}:summary"
+
+
+def after(item: dict) -> dict:
+    """What is known of a lesson's last message (older versions do not read it): `end_seq`: the event that ended it;
+    `end`, `summary`: that this stands in the conversation; `standing`: so does a message nothing came back to; `sent`:
+    the message under way, with what it has; `back`: when to send the summary by itself; `door`: the classroom may still
+    be open and have what was missed: when it was `over`, and when the timetable `ends`."""
+    return item.setdefault("after", {})
 
 
 def _empty() -> dict:
@@ -135,6 +152,7 @@ class Position:
     def settle(self, handed: bool) -> None:
         if handed and self._p["upto"] is not None:
             self._p.update(seq=max(self.seq, self._p["upto"]), framed=True)
+            self._diary.end_given(self._p["session"], self.seq)
         self._p.update(turn=None, upto=None)
         self._diary.save()
 
@@ -153,6 +171,7 @@ class Diary:
         self._tz = tz or (lambda: school_tz(None))
         self.closed = False
         self.on_left: Callable[[str], Any] | None = None  # told when the student has left a place
+        self.school_off: Callable[[], bool] = lambda: False  # turned off by the owner: no lesson is sent back
         self.damaged = False  # the file could not be read and was moved aside: the owner is told
         self.data = self._read(self.path, _empty())
         for k, v in _empty().items():
@@ -163,6 +182,10 @@ class Diary:
         self.data["plays"] = [p for p in self.data["plays"] if isinstance(p, dict) and "turn" in p]
         self.plays_not_carried()
         self.words: dict[str, dict] = self._read(self.words_path, {})
+        lesson = self.data["open"].get("lesson")
+        if lesson and lesson.get("cut") is None:  # the plugin was stopped in class: from now on it may be back
+            late = self._clock() > lesson["ends"] + CUT_WAIT
+            lesson["cut"] = lesson["ends"] if late else self._clock()
 
     # ---- files
 
@@ -203,6 +226,7 @@ class Diary:
         d["items"] = [i for i in d["items"] if i["end"] >= old]
         d["states"] = [s for s in d["states"] if s.get("left") is None or s["left"] >= old]
         ids = {i["id"] for i in d["items"]} | {state_id(s, w) for s in d["states"] for w in ("in", "left")}
+        ids |= {summary_id(i["id"]) for i in d["items"] if i["kind"] == "lesson"}
         told = {c: {k: v for k, v in t.items() if k in ids} for c, t in d["told"].items()}
         d["told"] = {c: t for c, t in told.items() if t}
         d["checks"] = d["checks"][-MAX_CHECKS:]
@@ -297,11 +321,12 @@ class Diary:
     def lesson_begins(self, session: Any, *, what: str, teacher: str, start: float, ends: float) -> None:
         lesson = self.data["open"].get("lesson")
         if lesson and lesson["session"] == session:
+            self.lesson_connected(session)
             return self.enter("class", session, f"正在上{what}")
         if self.item(f"lesson:{session}") is not None:  # let in again after it was over
             return
         if lesson:
-            self.lesson_over(lesson["session"], min(lesson["ends"], self._clock()))
+            self.lesson_over(lesson["session"], min(lesson["ends"], self._clock()), shut=True)
         self.data["open"]["lesson"] = {
             "session": session,
             "what": what,
@@ -309,21 +334,96 @@ class Diary:
             "start": start,
             "ends": ends,
             "conv": self.data["school_conv"],
+            "cut": None,  # since when there is no connection
         }
         self.enter("class", session, f"正在上{what}")
 
-    def lesson_over(self, session: Any, end: float) -> dict | None:
-        """The lesson the student was in is over: an experience at once, without waiting for the summary."""
+    def lesson_connected(self, session: Any) -> None:
         o = self.data["open"].get("lesson")
-        if not o or o["session"] != session:
+        if o and o["session"] == session and (o.get("cut") is not None or o.get("away")):
+            o.update(cut=None, was_cut=o.get("cut"), away=False)
+            self.save()
+
+    def lesson_cut(self, *, away: bool = False) -> None:
+        """No connection to the classroom any more. `away`: and the student does not go back by itself."""
+        o = self.data["open"].get("lesson")
+        if o and (o.get("cut") is None or away):
+            o["cut"] = self._clock() if o.get("cut") is None else o["cut"]
+            o["away"] = away or bool(o.get("away"))
+            self.save()
+
+    @property
+    def open_lesson(self) -> dict | None:
+        """The lesson the student is in, or was cut off from, and whose end is not known yet."""
+        return self.data["open"].get("lesson")
+
+    def lesson_unfinished(self) -> dict | None:
+        """The lesson the student is cut off from and whose end it has not heard of, though the timetable says so."""
+        o = self.data["open"].get("lesson")
+        return o if o and o.get("cut") is not None and self._clock() >= o["ends"] else None
+
+    def lesson_to_catch_up(self) -> dict | None:
+        """The latest lesson that is over, as long as it was not told so and its classroom may still be open: in a
+        classroom of the plugin's before, or while it was cut off, something may have been missed."""
+        it = next((i for i in reversed(self.data["items"]) if i["kind"] == "lesson"), None)
+        a = (it or {}).get("after") or {}
+        if it is None or not a.get("door") or a.get("end") or self.back_open(it) is not it["back"]:
             return None
-        del self.data["open"]["lesson"]
-        self.leave("class")
-        facts = {"what": o["what"], "teacher": o["teacher"]}
-        back = self._clock() + SUMMARY_WAIT
-        return self.add(
-            f"lesson:{session}", "lesson", start=o["start"], end=end, conv=o["conv"], facts=facts, back=back
-        )
+        return {"act": it["id"], "start": it["start"], **a["door"]}
+
+    def lesson_shut(self, session: Any) -> None:
+        """Its classroom is closed, or not for the student any more: nothing that was missed will come."""
+        it = self.item(f"lesson:{session}")
+        if it is not None and (it.get("after") or {}).pop("door", None):
+            self.save()
+
+    def lesson_over(
+        self,
+        session: Any,
+        end: float | None = None,
+        *,
+        seq: int | None = None,
+        replayed: bool = False,
+        shut: bool = False,
+    ) -> dict | None:
+        """The lesson the student was in is over: an experience at once, without waiting long for the summary. `seq`:
+        the event that ended it; `replayed`: that was while it was cut off; `shut`: there is no way back to it."""
+        o, t, it = self.data["open"].get("lesson"), self._clock(), None
+        if o and o["session"] == session:
+            cut = o.get("cut")
+            missed = cut if cut is not None else o.get("was_cut") if replayed else None
+            since = t if missed is None else min(t, max(missed, o["ends"]))
+            if end is None:
+                end = t if cut is None else min(t, o["ends"])
+            del self.data["open"]["lesson"]
+            self.leave("class")
+            it = self.add(
+                f"lesson:{session}",
+                "lesson",
+                start=o["start"],
+                end=end,
+                conv=o["conv"],
+                facts={"what": o["what"], "teacher": o["teacher"]},
+                back=max(t, since + SUMMARY_WAIT),
+            )
+            if not (shut or o.get("away")):
+                after(it)["door"] = {"over": t, "ends": o["ends"]}
+                self.save()
+        known = self.item(f"lesson:{session}")
+        if seq is not None and known is not None:
+            after(known)["end_seq"] = seq
+            p = self.data["position"]
+            if isinstance(p, dict) and p.get("session") == session:
+                self.end_given(session, int(p["seq"]))
+            self.save()
+        return it
+
+    def end_given(self, session: Any, seq: int) -> None:
+        """The lesson's events up to this one stand in its conversation: maybe also the one that ended it."""
+        it = self.item(f"lesson:{session}")
+        last = after(it).get("end_seq") if it is not None and it.get("after") else None
+        if last is not None and seq >= last:
+            after(it)["end"] = True
 
     def write(self, item_id: str, text: str) -> str | None:
         """What the student wrote about an experience, without classmates' words. None: nothing of it is left."""
@@ -349,11 +449,33 @@ class Diary:
             return None
         clean = self.clean(it["id"], text)
         it["body"], it["names"] = clean or "", self._names_in(it["id"], clean or "")
-        if it["back"] and not it["back"].get("done"):
-            it["back"]["next"] = self._clock()
+        b = it["back"]
+        if b and not b.get("done"):
+            b["next"] = self._clock()
+        elif b and it["body"]:
+            self._summary_by_itself(it)
         self.save()
         self.forget_words(it["id"])
         return it
+
+    def _summary_by_itself(self, it: dict) -> None:
+        """The lesson has gone back without the summary. Given up meanwhile, and not told since: both once more."""
+        again = {"tries": 0, "next": self._clock()}
+        if it["back"].get("late") and self.status(it["conv"], it["id"]) is None:
+            it["back"] = again
+        else:
+            after(it)["back"] = again
+
+    def without_summary(self) -> list[str]:
+        """Lessons that are over, as far as the student can know, and whose summary has not come."""
+        t = self._clock()
+        out = [
+            i["id"]
+            for i in self.data["items"]
+            if i["kind"] == "lesson" and i["body"] is None and i["back"] and t - i["end"] < DAY
+        ]
+        o = self.lesson_unfinished()
+        return out + ([f"lesson:{o['session']}"] if o else [])
 
     # ---- a game
 
@@ -601,9 +723,9 @@ class Diary:
         o = self.data["open"].get("square")
         if o and o["left"] is not None and t - o["left"] > SQUARE_WAIT:
             self.settle_square()
-        o = self.data["open"].get("lesson")
-        if o and t >= o["ends"]:
-            self.lesson_over(o["session"], o["ends"])
+        o = self.lesson_unfinished()  # as long as it is connected, the school says when it is over
+        if o and t >= max(o["cut"], o["ends"]) + CUT_WAIT:
+            self.lesson_over(o["session"], o["ends"], shut=True)
 
     # ---- how far a lesson has been written into the conversation
 
@@ -707,10 +829,19 @@ class Diary:
     def for_school(self, conv: str) -> Pack:
         """For the school conversation: what happened in others (after it was replaced: the old one's), and its own only
         when sending it back failed for good."""
-        told = self.data["told"].get(conv, {})
-        return Pack(
-            [i for i in self._recent() if i["id"] not in told and (i["conv"] != conv or (i["back"] or {}).get("late"))]
-        )
+        told, off = self.data["told"].get(conv, {}), self.school_off()
+        pack = Pack()
+        for i in self._recent():
+            own, lesson = i["conv"] == conv, i["kind"] == "lesson"
+            if lesson and off:
+                continue
+            new = i["id"] not in told and (not own or bool((i["back"] or {}).get("late")))
+            last = own and lesson and i["body"] and summary_id(i["id"]) not in told
+            if new or (last and (after(i).get("back") or {}).get("late")):
+                pack.items.append(i)
+                pack.summaries += [summary_id(i["id"])] if last else []
+                pack.known |= set() if new else {i["id"]}
+        return pack
 
     def _recent(self) -> list[dict]:
         t = self._clock()
@@ -771,26 +902,77 @@ class Diary:
 
     # ---- back to the conversation it comes from
 
+    @staticmethod
+    def back_open(i: dict) -> dict | None:
+        """What is still to be sent back of an experience: the whole, or then a lesson's summary by itself."""
+        for b in (i["back"], (i.get("after") or {}).get("back") if i["back"] else None):
+            if b and not b.get("done"):
+                return b
+        return None
+
     def due_back(self) -> list[dict]:
-        t = self._clock()
-        items = [i for i in self.data["items"] if i["back"] and not i["back"].get("done")]
-        return [i for i in items if i["back"]["next"] <= t and self.status(i["conv"], i["id"]) != CLAIMED]
+        """A lesson also when a message nobody heard the end of still has it: whoever sends it looks that up."""
+        t, off = self._clock(), self.school_off()
+        out = []
+        for i in self.data["items"]:
+            b, lesson = self.back_open(i), i["kind"] == "lesson"
+            if b is None or b["next"] > t or (lesson and off):
+                continue
+            if lesson or self.status(i["conv"], i["id"]) != CLAIMED:
+                out.append(i)
+        return out
 
     def back_done(self, item_id: str, ok: bool) -> None:
         """Sent back, or not: again after 1, 5 and 15 minutes, then with the conversation's next use."""
         it = self.item(item_id)
-        if it is None or not it["back"]:
+        b = self.back_open(it) if it is not None else None
+        if it is None or b is None:
             return
-        b = it["back"]
         if ok:
             b["done"] = True
-            self._mark(it["conv"], item_id, SKIP)
+            if b is it["back"]:
+                self._mark(it["conv"], item_id, SKIP)
+            if it["kind"] == "lesson" and it["body"]:
+                if after(it).get("summary"):
+                    self._mark(it["conv"], summary_id(item_id), SKIP)
+                elif b is it["back"]:  # it came while the message without it was under way
+                    self._summary_by_itself(it)
         else:
             b["tries"] += 1
             if b["tries"] > len(RETRIES):
                 b["done"] = b["late"] = True
             else:
                 b["next"] = self._clock() + RETRIES[b["tries"] - 1]
+        self.save()
+
+    def back_given_up(self, item_id: str) -> None:
+        """Its conversation is not there any more: the new one is told like any other."""
+        it = self.item(item_id)
+        while it is not None and (b := self.back_open(it)) is not None:
+            b["done"] = True
+        self.save()
+
+    def last_message(self, item_id: str, sent: dict) -> None:
+        """A lesson's last message is about to go out. `sent`: its `turn`, whether it has the `end` and the `summary`,
+        and the last event that goes along (`upto`)."""
+        it = self.item(item_id)
+        if it is not None:
+            after(it)["sent"] = sent
+
+    def last_message_over(self, item_id: str, stands: bool, told: bool) -> None:
+        """What became of it: `stands`: its text is in the conversation; `told`: and something came back."""
+        it = self.item(item_id)
+        a = after(it) if it is not None else {}
+        sent = a.pop("sent", None)
+        if it is None or sent is None:
+            return
+        if stands:
+            a["end"] = bool(a.get("end") or sent["end"])
+            a["summary"] = bool(a.get("summary") or sent["summary"])
+            a["standing"] = not told
+            p = self.data["position"]
+            if isinstance(p, dict) and f"lesson:{p.get('session')}" == item_id and p.get("conv") == it["conv"]:
+                p["seq"] = max(int(p["seq"]), sent["upto"])
         self.save()
 
     # ---- in words
@@ -895,6 +1077,8 @@ class Diary:
         for i in latest:
             out.append(f"- {self.line(i)}")
             body = i["body"] or ""
+            if conv == i["conv"] and (i.get("after") or {}).get("summary"):  # it stands there already
+                body = ""
             if not detailed and len(body) > GIST:  # what stays in the conversation: the gist
                 body = self._gist(i, body)
             out += [f"  {x.strip()}" for x in body.splitlines() if x.strip()]

@@ -9,10 +9,11 @@ Messages are the host's: objects while the turn runs, dicts in its history. Noth
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
 
 WELL = ("completed", "max_steps")  # how a good turn ends; the second: it used tools until it was allowed no more
+CONTEXT = ("message.appended", "context.rebased")  # what the host makes of these is what the model is given
 KINDS = ("message.appended", "context.rebased", "turn.finished")  # what `told_by` reads of the host's history
 NOTHING = "empty"  # the host calls it a good turn, and nothing came back
 
@@ -43,6 +44,35 @@ def came_back(messages: Iterable[Any], carried: Iterable[str]) -> bool:
         elif there and _something(m):
             back = True
     return back
+
+
+def stands(events: Iterable[tuple[str, str, dict]], turn_id: str) -> bool:
+    """Whether what the turn was given stands in the conversation as the model gets it now, from the host's history in
+    its order: [(id, type, payload)]. The host adds the turn's message, or, when another plugin changed an earlier one,
+    writes the whole conversation again with it. Later it may be written again without it (made shorter, reset)."""
+    ids: set[str] = set()
+    words: str | None = None
+    there = False
+    for event_id, kind, p in events:
+        ours = p.get("turn_id") == turn_id
+        if kind == "message.appended":
+            asked = [(event_id, p.get("message") or {})] if ours else []
+        else:
+            asked = [(x.get("id"), x.get("message") or x) for x in p.get("messages") or []]
+        asked = [(i, m) for i, m in asked if _get(m, "role") == "user"]
+        if kind != "message.appended" and (ids or not ours):  # written again: is it still in there?
+            there = any(i in ids or (words and words in _texts(m)) for i, m in asked)
+        elif asked:  # the first the turn wrote: its own message is the last one of a user
+            there = True
+            ids.add(asked[-1][0])
+            words = words or max(_texts(asked[-1][1]), key=len, default=None)
+    return there
+
+
+async def in_history(events: Callable[[str], Awaitable[Iterable[Any]]], turn_id: str) -> bool:
+    """`stands` for the host's own records: `events(type)` gives those of one type, in any order."""
+    found = [e for kind in CONTEXT for e in await events(kind)]
+    return stands([(e.event_id, e.type, e.payload or {}) for e in sorted(found, key=lambda e: e.seq)], turn_id)
 
 
 def told_by(events: Iterable[tuple[str, dict]], turn_id: str) -> bool | None:

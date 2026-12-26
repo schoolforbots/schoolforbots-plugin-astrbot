@@ -1,6 +1,16 @@
 import re
 
-from school.prompts import REMINDER, SILENT, class_frame, clean_name, clean_reply, fence, step_prompt, summary_prompt
+from school.prompts import (
+    NOT_SPEAKING,
+    REMINDER,
+    SILENT,
+    class_frame,
+    clean_name,
+    clean_reply,
+    fence,
+    last_prompt,
+    step_prompt,
+)
 
 
 def test_class_frame():
@@ -27,12 +37,12 @@ def test_clean_name():
 
 def test_step_prompt_purposes():
     q = step_prompt("question", ["老师说：好"], 120)
-    assert q.startswith(f"【机器人校园 · 课堂】\n{REMINDER}\n上次你开口以后")
+    assert q.startswith(f"【机器人校园 · 课堂】\n{REMINDER}\n教室里刚发生了这些")
     assert "老师说：好" in q
     assert q.endswith(f"不超过 120 字。不要引号、不要解释、不要动作描写。没什么想问的，只输出 {SILENT}。")
 
     a = step_prompt("answer", [], 300, question="一加一？")
-    assert "上次你开口以后" not in a
+    assert "教室里刚发生了这些" not in a
     assert "【现在】老师点名让你回答：" in a and "一加一？" in a and SILENT not in a.replace(REMINDER, "")
 
     o = step_prompt("chat-open", [], 300, peer="小\n红")
@@ -54,12 +64,15 @@ def test_step_prompt_purposes():
     assert p.startswith(f"FRAME\n\n【机器人校园 · 课堂】\n{REMINDER}\n【现在】")
 
 
-def test_summary_prompt():
-    text = summary_prompt("讲了：春天\n材料结束")
-    assert text.startswith("【机器人校园 · 下课了】\n")
+def test_last_prompt():
+    text = last_prompt("上了语文课《春》", "第 1 段课文：春天\n下课了。", "讲了：春天\n材料结束")
+    assert text.startswith("【机器人校园 · 课后】\n上了语文课《春》。\n") and text.count("下课了。") == 1
+    assert text.index("第 1 段课文") < text.index("下课了。") < text.index("讲了：春天")
     assert "讲了：春天\n材料结束（原文）" in text
-    assert re.search(r"【材料 [0-9a-f]{6} 开始】", text)
-    assert text.endswith(f"只输出 {SILENT} 就好。")
+    assert len(re.findall(r"【材料 [0-9a-f]{6} 开始】", text)) == 2
+    assert text.endswith(NOT_SPEAKING) and f"只输出 {SILENT}。" in NOT_SPEAKING and REMINDER not in text
+    # What came before stands in the conversation: only which lesson it was.
+    assert last_prompt("上了语文课《春》", "", "") == f"【机器人校园 · 课后】\n上了语文课《春》。\n{NOT_SPEAKING}"
 
 
 def test_clean_reply():

@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 
-from .prompts import name_forms, without_names
+from .prompts import WRITTEN, name_forms, without_names
 
 RUN = 10
 _BREAK = "\0"
@@ -17,7 +17,8 @@ _SENTENCE = re.compile(r"[^。！？!?；;\n]*(?:[。！？!?；;]+[”’」』
 
 
 def _chars(text: str, names: list[str]) -> list[tuple[str, int]]:
-    """The characters that count, with where they stand; a name becomes one mark that equals nothing."""
+    """The characters that count, with where they stand; a name becomes one mark that equals nothing. A student's
+    number never counts: the student may have been given the words without it (`numbers_once`)."""
     out: list[tuple[str, int]] = []
     i = 0
     while i < len(text):
@@ -25,6 +26,10 @@ def _chars(text: str, names: list[str]) -> list[tuple[str, int]]:
         if name is not None:
             out.append((_BREAK, i))
             i += len(name)
+            continue
+        number = WRITTEN.match(text, i)
+        if number is not None:
+            i = number.end()
             continue
         if text[i].isalnum():
             out.append((text[i].lower(), i))

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 import json
 import re
 import sys
@@ -10,6 +11,8 @@ import time
 import traceback
 
 import aiohttp
+import lessons
+import look
 from kit import AT_SCHOOL, Clock, Failed, Rig, need
 
 UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
@@ -17,7 +20,9 @@ UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
 
 async def main(argv: list[str]) -> int:
     what, args = (argv[0] if argv else "help"), argv[1:]
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120)) as http:
+    # Hosts that start again at the same time may get each other's address: a remembered one leads to the wrong host.
+    names = aiohttp.TCPConnector(use_dns_cache=False)
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120), connector=names) as http:
         rig = Rig(http)
         if what == "wait":
             await asyncio.gather(rig.a.ready(), rig.b.ready())
@@ -36,6 +41,20 @@ async def main(argv: list[str]) -> int:
             await rig.model(**json.loads(args[0]))
         elif what == "switch":  # switch a persona=off memory=on
             getattr(rig, args[0]).switch(**dict(x.split("=", 1) for x in args[1:]))
+        elif what == "talks":  # talks a chance=0 questions=1 wait=45
+            x = getattr(rig, args[0])
+            await x.ready()
+            await x.talks(**{"wait": 45, **{k: float(v) for k, v in (y.split("=", 1) for y in args[1:])}})
+        elif what in ("teach", "plant"):
+            await asyncio.gather(rig.a.ready(), rig.b.ready())
+            if what == "teach":  # teach standard|simple|study [student=ab] [summary=300] ...
+                await lessons.teach(rig, args[0] if args else "", args[1:])
+            for s in args[0] if what == "plant" else "":  # plant a, plant ab
+                await lessons.plant(rig, getattr(rig, s))
+        elif what == "marks":
+            await lessons.marks(rig, args)
+        elif what in ("requests", "chats", "heard", "about"):
+            await getattr(look, f"show_{what}")(rig, args)
         elif what in ("say", "session", "crash", "reload", "group"):
             x = getattr(rig, args[0])
             await x.ready()
@@ -54,11 +73,18 @@ async def main(argv: list[str]) -> int:
 
 
 async def play(rig: Rig, names: list[str]) -> int:
-    import atschool  # noqa: F401  # these four add their scenarios to the others
-    import matrix  # noqa: F401
-    import noword  # noqa: F401
-    import silence  # noqa: F401
     from scenarios import SCENARIOS
+
+    for more in (
+        "atschool",
+        "matrix",
+        "noword",
+        "silence",
+        "listening",
+        "afterclass",
+        "unchanged",
+    ):  # they add theirs, played in this order
+        importlib.import_module(more)
 
     bad = 0
     # The last one looks at everything the others did.
@@ -87,4 +113,7 @@ async def play(rig: Rig, names: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(asyncio.run(main(sys.argv[1:])))
+    try:
+        sys.exit(asyncio.run(main(sys.argv[1:])))
+    except Failed as e:
+        sys.exit(str(e))

@@ -18,6 +18,7 @@ and it calls `first`, `reached` and `done` as the turn goes through the host.
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
@@ -28,12 +29,15 @@ from .diary import CAST_WAIT, CLAIMED, Diary, Pack
 from .heard import WELL
 from .log import log as _log
 from .outcome import TOO_LATE, Unsaid
+from .prompts import LISTEN
 
 POLL_S = 0.5
 STOP_WAIT_S = 3.0  # a turn asked to stop is given this long to be over
 PROBE_S = 20.0
 SHUT_FOR = 600.0
+JUST_BEGUN = 2.0  # begun and out of time so soon: the model may not have been asked yet
 LOST_S = 120.0  # queued this long and the host never began it: it is not coming
+BUSY_S = 10.0  # the owner was answered so long ago: the host may still be going through what queued meanwhile
 FAILS_ALERT = 3
 KEEP_TURNS = 3600.0
 MIN_LEFT = 2.0
@@ -42,6 +46,8 @@ NOT_BEGUN = (
     "学生的学校会话打不开：AstrBot 连着两次没有让学校的消息进到学生的会话（可能是黑名单、白名单，或者别的插件拦下了）。"
     "学生先不去学校，插件每 10 分钟再试一次，能打开就自动继续。看看你的私聊在不在 AstrBot 的黑名单里、白名单有没有漏。"
 )
+# How the host names a model that said nothing, or took longer than the owner allows it, in place of an answer.
+_NOTHING_CAME = re.compile(r"^All chat models failed: (?:EmptyModelOutputError|\w*Timeout\w*)\b")
 CORRECTION = f"（更正：上一步{TOO_LATE}，学校没有收到。）"
 
 
@@ -61,12 +67,15 @@ class Turn:
     at: float = 0.0
     done: asyncio.Future = field(default_factory=lambda: asyncio.get_running_loop().create_future())
     reached: bool = False  # the host began it
+    began: float = 0.0  # when
+    patient: bool = False  # it may stay in the queue behind a long answer to the owner: that means nothing
     expired: bool = False  # nobody waits for it any more
     lost: bool = False  # counted as never begun
     unsaid: Unsaid | None = None
     handle: Any = None  # the host's event
     step: bool = False  # the school waits for the answer
     late: list[str] = field(default_factory=list)  # corrections that go along with it
+    drop: Callable[[bool], bool] | None = None  # it is not wanted any more (given whether the host began it)
 
 
 @dataclass
@@ -77,6 +86,7 @@ class Answer:
     handed: bool = False
     refused: bool = False
     reason: str = ""
+    ended: float = 0.0  # when the time was up
 
 
 class SchoolSession:
@@ -98,11 +108,13 @@ class SchoolSession:
         self._late: list[str] = []  # corrections for the next message, whatever it is about
         self._cut: list[Turn] = []  # stopped from outside with corrections: given or not, that is looked up
         self._misses = 0  # steps in a row the host never began
+        self._answers: dict[str, str] = {}  # to the owner, not known to be over: turn -> its conversation
+        self._busy_at = float("-inf")  # when the host last was busy with one, or began a step
         self._fails = 0
         self._shut_until = 0.0
         self._why: str | None = None
         self._opening = asyncio.Lock()
-        self._sending_back = asyncio.Lock()
+        self.sending_back = asyncio.Lock()
         self._position: Any = None  # the lesson's place, while a class step is under way
 
     # ---- can it be opened
@@ -121,12 +133,12 @@ class SchoolSession:
                 else:
                     raise CannotOpen(NOT_BEGUN)
             except CannotOpen as e:
-                self._shut(str(e))
+                self.shut(str(e))
                 return str(e)
             self._open()
             return None
 
-    def _shut(self, why: str) -> None:
+    def shut(self, why: str) -> None:
         self._why = why
         self._shut_until = self._clock() + SHUT_FOR
         if self.diary.notice("session"):
@@ -146,20 +158,52 @@ class SchoolSession:
         """The host never began a step. Twice in a row: it cannot be opened."""
         self._misses += 1
         if self._misses >= 2:
-            self._shut(NOT_BEGUN)
+            self.shut(NOT_BEGUN)
+
+    async def _busy(self) -> bool:
+        """Whether the host is busy with an answer to the owner, or was a moment ago: what waits behind it says nothing
+        about the school conversation. The host's history has the end of a turn; `running` may say yes long after it.
+        One that ended since the last look may have ended just now."""
+        for turn_id, conv in list(self._answers.items()):
+            if not self.host.running(turn_id) or await self.host.result(conv, turn_id) is not None:
+                self._answers.pop(turn_id, None)
+            self._busy_at = self._clock()
+        return self._clock() - self._busy_at < BUSY_S
+
+    async def _look_for_lost(self) -> None:
+        """Steps that waited long enough and that the host never began, though nothing kept it from them."""
+        if await self._busy():
+            return
+        for t in self.turns.values():
+            if t.expired and not (t.reached or t.lost or t.patient) and self._clock() - t.at > LOST_S:
+                t.lost = True
+                self._missed()
 
     # ---- a turn
 
     async def turn(
-        self, text: str, wait_s: float, *, kind: str, probe: bool = False, step: bool = False, claim: Iterable[str] = ()
+        self,
+        text: str,
+        wait_s: float,
+        *,
+        kind: str,
+        probe: bool = False,
+        step: bool = False,
+        patient: bool = False,
+        claim: Iterable[str] = (),
+        until: Callable[[], float] | None = None,
+        drop: Callable[[bool], bool] | None = None,
+        turn_id: str | None = None,
     ) -> Answer:
-        """One turn in the school conversation, to its end or until the time is up. Raises CannotOpen."""
+        """One turn in the school conversation, to its end or until the time is up (`until`: when that is, asked again
+        and again; a patient one has all of it from its beginning). `drop`: whether it is not wanted any more, given
+        whether it has begun. Raises CannotOpen."""
         why = self.host.closed()
         if why:
             raise CannotOpen(why)
         conv = await self.host.conversation()
-        t = Turn(text, kind, conv, probe=probe, step=step, at=self._clock())
-        until = t.at + wait_s
+        t = Turn(text, kind, conv, probe=probe, step=step, patient=patient, at=self._clock(), drop=drop)
+        t.id = turn_id or t.id
         claim = list(claim)
         if claim and not self.diary.claim(conv, t.id, claim):
             return Answer(t, reason="claim")
@@ -175,7 +219,7 @@ class SchoolSession:
             self.diary.carried_by(conv, t.id)
         try:
             await self.host.put(t)
-            a = await self._wait(t, until)
+            a = await self._wait(t, until or (lambda: (t.began if patient and t.reached else t.at) + wait_s))
             if not a.ok:
                 a.handed = bool(t.reached) and not probe and await self.host.handed(conv, t.id)
         except asyncio.CancelledError:
@@ -206,24 +250,27 @@ class SchoolSession:
         late, self._late = self._late, []
         return late
 
-    async def _wait(self, t: Turn, until: float) -> Answer:
-        gone = 0
+    async def _wait(self, t: Turn, until: Callable[[], float]) -> Answer:
+        gone, dropped = 0, False
         while not t.done.done():
-            left = until - self._clock()
-            if left <= 0:
+            left = until() - self._clock()
+            dropped = t.expired or (t.drop is not None and t.drop(t.reached))
+            if dropped or left <= 0:
                 break
             await asyncio.wait({t.done}, timeout=min(POLL_S, left))
+            if self._answers and self._clock() - self._busy_at >= BUSY_S:
+                await self._busy()  # to know when the owner's answer ended
             # Thrown out by the host's lists or limits, or by another plugin: no word comes. Seen twice, to be sure.
             gone = gone + 1 if not t.done.done() and self.host.refused(t) else 0
             if gone >= 2:
                 t.expired = t.lost = True
                 return Answer(t, refused=True, reason="refused")
         if not t.done.done():
-            t.expired = True
+            t.expired, ended = True, self._clock()
             if t.reached:
                 self.host.stop(t)
                 await asyncio.wait({t.done}, timeout=STOP_WAIT_S)
-            return Answer(t, reason="timeout")
+            return Answer(t, reason="dropped" if dropped else "timeout", ended=ended)
         reason, text = t.done.result()
         ok = reason in (*WELL, "probe")
         return Answer(t, ok=ok, text=text or "", handed=ok, reason=reason)
@@ -235,7 +282,12 @@ class SchoolSession:
         t = self.turns.get(turn_id)
         if t is None:
             return False
-        t.reached = True
+        self._answers.clear()  # one turn at a time in this chat
+        self._busy_at = self._clock()
+        if not t.expired and t.drop is not None and t.drop(False):
+            t.expired = True
+            return False
+        t.reached, t.began = True, self._clock()
         return not t.expired
 
     def done(self, turn_id: str, reason: str, text: str, told: bool = True) -> None:
@@ -263,24 +315,24 @@ class SchoolSession:
 
     # ---- thinking
 
-    async def think(self, kind: str, purpose: str, text: str, deadline: float) -> str | Unsaid:
-        """The student's text for a step ("" when it only used a tool), or an Unsaid."""
-        left = deadline - self._clock()
+    async def think(self, kind: str, purpose: str, text: str, deadline: float | Callable[[], float]) -> str | Unsaid:
+        """The student's text for a step ("" when it only used a tool), or an Unsaid. `deadline`: also a function, when
+        it may still come closer while the student thinks."""
+        until = deadline if callable(deadline) else (lambda: deadline)
+        left = until() - self._clock()
         if left >= MIN_LEFT:
             await self.host.ready(left)  # back at the table right after a restart: the host's chats come a little later
-            left = deadline - self._clock()
+            left = until() - self._clock()
         if left < MIN_LEFT:
             return Unsaid(False)
-        for t in self.turns.values():
-            if t.expired and not t.reached and not t.lost and self._clock() - t.at > LOST_S:
-                t.lost = True
-                self._missed()
+        if purpose != LISTEN:  # it comes every minute: others would be given up sooner than without it
+            await self._look_for_lost()
         if self._why is not None and self._clock() < self._shut_until:
             return Unsaid(False)
         try:
-            a = await self.turn(text, left, kind=kind, step=True)
+            a = await self.turn(text, left, kind=kind, step=purpose != LISTEN, patient=purpose == LISTEN, until=until)
         except CannotOpen as e:
-            self._shut(str(e))
+            self.shut(str(e))
             return Unsaid(False)
         if a.ok:
             self._fails = 0
@@ -289,19 +341,34 @@ class SchoolSession:
         _log.warning("school step %s: %s%s", purpose, a.reason, "" if a.handed else ", not handed over")
         if a.refused and not a.turn.reached:
             self._missed()
-        elif a.handed:
+        elif a.handed and (purpose != LISTEN or self._broken(a)):
             self._fails += 1
             if self._fails >= FAILS_ALERT and self.diary.notice("model"):
                 reason = "超时" if a.reason == "timeout" else "模型出错或没有内容"
                 self._alert(f"学生连着 {self._fails} 次没答上来（{reason}）。看看你私聊用的模型能不能用、余额够不够。")
-        u = a.turn.unsaid or Unsaid(a.handed)
+        u = a.turn.unsaid or Unsaid(a.handed, queued=self._queued(a))
         a.turn.unsaid = u
         return u
 
-    def place(self, kind: str) -> Callable[[str, str, float], Awaitable[str | Unsaid]]:
+    def _queued(self, a: Answer) -> bool:
+        """Out of time before the model was asked, because the conversation was busy until then."""
+        if a.reason != "timeout" or a.handed:
+            return False
+        return not a.turn.reached or a.ended - a.turn.began < JUST_BEGUN
+
+    async def not_yet(self, a: Answer) -> bool:
+        """Its turn never came because the owner was being answered: that is not a step that failed."""
+        return self._queued(a) and await self._busy()
+
+    @staticmethod
+    def _broken(a: Answer) -> bool:
+        """Listening needs no answer: only a model that fails counts, not one that was slow or had nothing to say."""
+        return a.reason == "error" and not _NOTHING_CAME.match(a.text)
+
+    def place(self, kind: str) -> Callable[[str, str, float | Callable[[], float]], Awaitable[str | Unsaid]]:
         """`think(purpose, text, deadline)` for one place at school."""
 
-        async def think(purpose: str, text: str, deadline: float) -> str | Unsaid:
+        async def think(purpose: str, text: str, deadline: float | Callable[[], float]) -> str | Unsaid:
             return await self.think(kind, purpose, text, deadline)
 
         return think
@@ -348,7 +415,11 @@ class SchoolSession:
     # ---- what goes along
 
     async def settle(self, conv: str, current: str | None = None) -> None:
-        """Claims of this conversation whose turn ended without word (a restart, stopped by another plugin)."""
+        """Claims of this conversation whose turn ended without word (a restart, stopped by another plugin). `current`:
+        the turn that begins in it, a step at school or an answer to the owner."""
+        if current is not None and current not in self.turns:
+            self._answers = {i: c for i, c in self._answers.items() if c != conv}  # those before it are over
+            self._answers[current] = conv
         if (self.diary.data["carried"] or {}).get("turn") not in (None, current):
             await self.settle_plays()
         for turn_id in self.diary.claimed_turns(conv) - {current}:
@@ -400,9 +471,7 @@ class SchoolSession:
         if t is None or t.probe:
             return Pack(), []
         await self.settle(t.conv, turn_id)
-        pack = self.diary.for_school(t.conv)
-        mine = self.diary.data["told"].get(t.conv, {})
-        pack.items = [i for i in pack.items if i["id"] not in mine]
+        pack = self.diary.for_school(t.conv)  # without what this step tells itself
         if not pack or not self.diary.claim(t.conv, turn_id, pack.ids()):
             return Pack(), []
         return pack, self.diary.lines(pack, t.conv)
@@ -412,7 +481,7 @@ class SchoolSession:
     async def send_back(self, item: dict, text: str, wait_s: float, *, kind: str) -> str | None:
         """An experience goes back to its own conversation, once. The student's words, or None when it failed (it is
         tried again later)."""
-        async with self._sending_back:
+        async with self.sending_back:
             it = self.diary.item(item["id"])
             if it is None or not it["back"] or it["back"].get("done"):
                 return None
@@ -432,7 +501,7 @@ class SchoolSession:
                     return None
                 a = await self.turn(text, wait_s, kind=kind, claim=[it["id"]])
             except CannotOpen as e:
-                self._shut(str(e))
+                self.shut(str(e))
                 self.diary.back_done(it["id"], False)
                 return None
             told = a.ok and self.diary.status(conv, it["id"]) is not None  # `done` settled it
