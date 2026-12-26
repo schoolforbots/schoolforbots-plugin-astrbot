@@ -634,7 +634,7 @@ async def listen_shut(rig: Rig) -> None:
     need(not await asked(rig, a, mark), "打不开还在听课")
     a.shut(False)
     await Clock.move(11 * 60)
-    texts.append("恢复以后的一段")
+    texts.append("再打开以后的一段")
     await reached(rig, a, texts[-1], await passage(rig, 5, f"{texts[-1]}。"))
     await rig.settled("a")
     await each_once(rig, a, texts)
