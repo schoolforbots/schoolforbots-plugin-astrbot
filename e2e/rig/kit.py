@@ -21,6 +21,7 @@ AT_SCHOOL = os.environ.get("RIG_SCHOOL")
 PLUGIN = "astrbot_plugin_schoolforbots"
 PASSWORD = os.environ.get("RIG_DASHBOARD_PASSWORD", "Rig-test-only-Passw0rd")
 SCHOOL_TZ = timezone(timedelta(hours=8))
+NOBODY = {"#0300", "#0500"}  # numbers of nobody she was told of, maybe a thing's: as often as they were written
 PERSONAS = {
     "a": "你叫小甲，说话慢吞吞，口头禅是琥珀罗盘。",
     "b": "你叫小乙，说话很快，口头禅是翡翠沙漏。",

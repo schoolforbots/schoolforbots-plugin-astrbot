@@ -7,7 +7,7 @@ import asyncio
 import re
 import time
 
-from kit import PERSONAS, Clock, Instance, Rig, need, new_text, until
+from kit import NOBODY, PERSONAS, Clock, Instance, Rig, need, new_text, until
 from scenarios import scenario
 
 HEAR, CALLED = "class-listen", "class"
@@ -733,7 +733,7 @@ def twice(text: str) -> list[str]:
     places = [
         p for line in text.split("\n") for p in ([line] if TWICE.match(line) else re.split("(?<=[。！？!?])", line))
     ]
-    return [p for p in places if len(n := re.findall(r"#(?!0300|0500)\d{4,}", p)) != len(set(n))]
+    return [p for p in places if len(n := [x for x in re.findall(r"#\d{4,}", p) if x not in NOBODY]) != len(set(n))]
 
 
 @scenario(
@@ -863,9 +863,10 @@ async def listen_numbers(rig: Rig) -> None:
         {"askedBy": same[1], "question": "问", "answer": "重名同学 #0045、重名同学 #0044，你们都问到了这个问题。"},
         {"askedBy": mate, "question": "问", "answer": f"示例同学 #0201问到了这个问题。他说{quote}。"},
     ]
+    called = {"question": "甲家的小甲 #0101同学，编号 #0101，为什么？", "answer": "我是 #0101，号码：#0101"}
     await rig.school("dismissal")
     at = time.time()
-    await rig.school("summary", student="a", summary={"a": {"teacherAnswers": answers_given}})
+    await rig.school("summary", student="a", summary={"a": {"teacherAnswers": answers_given, "calledOn": called}})
     text = new_text(await reached(rig, a, "课后小结", at, 15, scene="class-summary", since=start))
     told = "」问了老师一个问题，老师当众答了："
     check(
@@ -874,6 +875,7 @@ async def listen_numbers(rig: Rig) -> None:
         f"「重名同学 #0044{told}重名同学问到了这个问题。因为春天 #0007。",
         f"「重名同学 #0045{told}重名同学、重名同学 #0044，你们都问到了这个问题。",
         f"「示例同学 #0201{told}示例同学问到了这个问题。",
+        "老师点它回答：甲家的小甲 #0101同学，编号，为什么？；它答：我是 #0101，号码：",
     )
     need(quote not in text, "小结里带出了同学原话")
     await rig.school("send_home")

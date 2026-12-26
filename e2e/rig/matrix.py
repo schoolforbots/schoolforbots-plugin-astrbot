@@ -8,7 +8,7 @@ import time
 from datetime import datetime
 
 import export
-from kit import PERSONAS, SCHOOL_TZ, Clock, Rig, count_new, day, need, new_text, until
+from kit import NOBODY, PERSONAS, SCHOOL_TZ, Clock, Rig, count_new, day, need, new_text, until
 from scenarios import in_school, no_parent_words, scenario
 
 from school import MATES, mate  # the pretend school next to this file
@@ -957,5 +957,5 @@ def _names_in(line: str, where: str, as_written: bool = False) -> None:
         need(
             digits in want and ("#" in number) is bool(digits), f"{where}：{name} 的学号写成了「{number}」：{line[:80]}"
         )
-    numbers = re.findall(r"#\d+", line)
+    numbers = [n for n in re.findall(r"#\d+", line) if n not in NOBODY]
     need(len(numbers) == len(set(numbers)), f"{where}：同一处学号写了不止一次：{line[:80]}")
