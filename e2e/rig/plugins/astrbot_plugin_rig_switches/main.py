@@ -6,7 +6,8 @@
   school   open | closed (only the student's school conversation cannot be opened: the owner's chats go on)
   history  as it is | touched (at every request something said before is changed, as other plugins do)
   loading  0 | how many seconds after the start the host's chats can be found (read once, at the start)
-Set over HTTP: the owner's whole chat refused, as the host's blacklist does (`/session`).
+Set over HTTP: the owner's whole chat refused, as the host's blacklist does (`/session`); no model for anybody, as the
+host's own switch does (`/talking`).
 
 `/rig/stops-<student>.jsonl` has the time of every "stop" somebody asked the host for.
 """
@@ -46,6 +47,7 @@ class RigSwitches(Star):
         context.register_web_api(f"/{PLUGIN}/session", self.set_session, ["POST"], "测试：让会话打不开或恢复")
         context.register_web_api(f"/{PLUGIN}/admin", self.set_admin, ["POST"], "测试：撤掉或恢复家长的管理员")
         context.register_web_api(f"/{PLUGIN}/talks", self.set_talks, ["POST"], "测试：学生自己找同学说话的概率")
+        context.register_web_api(f"/{PLUGIN}/talking", self.set_talking, ["POST"], "测试：关掉或打开大模型对话")
         context.register_web_api(f"/{PLUGIN}/crash", self.crash, ["POST"], "测试：强制结束宿主进程")
 
     def _switch(self, name: str, default: str) -> str:
@@ -125,6 +127,14 @@ class RigSwitches(Star):
         config = self.context.get_config(umo=str(body.get("umo") or ""))
         others = [x for x in config.get("admins_id") or [] if x != "astrbot"]
         config["admins_id"] = [*others, "astrbot"] if body.get("on") else others
+        return json_response({"status": "ok"})
+
+    async def set_talking(self):
+        from astrbot.api.web import json_response, request
+
+        body = await request.json(default={})
+        config = self.context.get_config(umo=str(body.get("umo") or ""))
+        config["provider_settings"]["enable"] = bool(body.get("on"))
         return json_response({"status": "ok"})
 
     async def set_talks(self):

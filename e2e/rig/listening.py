@@ -463,15 +463,12 @@ async def listen_timeouts(rig: Rig) -> None:
     await leave(rig, a)
 
 
-@scenario(
-    "listen_long_answer",
-    "课上家长的一轮回答占了 5 分钟：不提醒家长，答完 10 秒内开始听，讲过的各 1 次；中间和之后的点名都答上",
-    alone=True,
-)
-async def listen_long_answer(rig: Rig) -> None:
+async def _behind_the_owner(rig: Rig, title: str, when: dict[int, tuple[str, str]], late: str) -> None:
+    """The owner is answered for five minutes, a passage and answers every minute; `when`: at this second a call or a
+    whisper (kind, id). `late`: the call that is still answered."""
     a = rig.a
-    await in_class(rig, a, title="家长聊了很久")
-    before, title = len(a.alerts()), rig.lesson_id
+    await in_class(rig, a, title=title)
+    before, lesson = len(a.alerts()), rig.lesson_id
     # Two requests in one turn, as the host waits three minutes for each.
     await rig.model(student="a", scenes=["owner"], mode="tool", tool="rig_drawer", args={}, seconds=150, times=1)
     await rig.model(student="a", scenes=["owner-tool-result"], seconds=150, times=1)
@@ -483,35 +480,97 @@ async def listen_long_answer(rig: Rig) -> None:
         async def at(seconds: float) -> None:
             await asyncio.sleep(max(0.0, begun + seconds - time.time()))
 
-        for n in range(1, 6):
-            await at(60 * n - 55)
-            await passage(rig, n, f"占线时的第 {n} 段（{title}）。")
-            if n == 4:
-                await at(200)
-                await rig.school("call", student="a", callId="n1", question="占线时点到你？")
-            await at(60 * n - 30)
-            await answers(rig, f"占线时第 {n} 批")
-            texts += [f"占线时的第 {n} 段（{title}）", *three(f"占线时第 {n} 批")]
-        await owner
+        async def teach() -> None:
+            for n in range(1, 6):
+                await at(60 * n - 55)
+                await passage(rig, n, f"占线时的第 {n} 段（{lesson}）。")
+                await at(60 * n - 30)
+                await answers(rig, f"占线时（{lesson}）第 {n} 批")
+                texts.extend([f"占线时的第 {n} 段（{lesson}）", *three(f"占线时（{lesson}）第 {n} 批")])
+
+        async def come() -> None:
+            for second, (kind, key) in sorted(when.items()):
+                await at(second)
+                if kind == "call":
+                    await rig.school("call", student="a", callId=key, question=f"占线时点到你（{key}）？")
+                else:
+                    text = f"占线时的悄悄话 {key}"
+                    await rig.school("whisper", student="a", conversationId=key, text=text, **{"from": 201})
+
+        await asyncio.gather(teach(), come(), owner)
     finally:
         owner.cancel()
     done = (await rig.requests("a", "owner-tool-result"))[-1]["replied"]
     need(done - begun >= 299, f"家长那轮只有 {done - begun:.0f} 秒")
-    need(a.alerts()[before:] == [], f"提醒了家长：{a.alerts()[before:]}")
 
     async def next_one():
         return [r for r in await asked(rig, a) if r["ts"] >= done]
 
+    await asyncio.sleep(3)
+    need(a.alerts()[before:] == [], f"提醒了家长：{a.alerts()[before:]}")
     first = (await until("家长那轮以后她又听课了", next_one, 30))[0]["ts"]
-    numbers("家长那轮答完到她再听课", [first - done])
+    numbers("家长那轮答完到她再听课或开口", [first - done])
     need(first - done <= 10, f"过了 {first - done:.1f} 秒才开始")
-    await said(rig, a, "answer", "callId", "n1", 20)
+    await said(rig, a, "answer", "callId", late, 20)
     await at(360)
     await rig.settled("a")
     await each_once(rig, a, texts)
-    await rig.school("call", student="a", callId="n2", question="现在在听吗？")
-    await said(rig, a, "answer", "callId", "n2")
+    await rig.school("call", student="a", callId="after", question="现在在听吗？")
+    await said(rig, a, "answer", "callId", "after")
     need(a.alerts()[before:] == [], f"提醒了家长：{a.alerts()[before:]}")
+    await leave(rig, a)
+
+
+@scenario(
+    "listen_long_answer",
+    "课上家长的一轮回答占了 5 分钟：不提醒家长，答完 10 秒内开始听，讲过的各 1 次；中间和之后的点名都答上",
+    alone=True,
+)
+async def listen_long_answer(rig: Rig) -> None:
+    await _behind_the_owner(rig, "家长聊了很久", {200: ("call", "n1")}, "n1")
+
+
+@scenario(
+    "listen_long_answer_whispers",
+    "家长的一轮占了 5 分钟，中间两句悄悄话都没轮到：还是不提醒家长，第 250 秒的点名按时答上，讲过的各 1 次",
+    alone=True,
+)
+async def listen_long_answer_whispers(rig: Rig) -> None:
+    when = {20: ("whisper", "w1"), 100: ("whisper", "w2"), 250: ("call", "n2")}
+    await _behind_the_owner(rig, "家长又聊了很久", when, "n2")
+
+
+@scenario(
+    "listen_unheeded",
+    "宿主关掉了大模型对话，学校的消息没人理也没人拒绝：家长刚聊完一轮，照样提醒 1 次并停下；打开后恢复",
+    alone=True,
+)
+async def listen_unheeded(rig: Rig) -> None:
+    a = rig.a
+    await in_class(rig, a, title="没人理", minutes=90)
+    await a.say("先聊一句")
+    await rig.settled("a")
+    before, mark, begun = len(a.alerts()), await rig.mark(), time.time()
+    await a.talking(False)
+    try:
+        for n in range(1, 7):
+            await passage(rig, n, f"没人理的第 {n} 段。")
+            await rig.school("call", student="a", callId=f"u{n}", question=f"没人理的第 {n} 问？")
+            await asyncio.sleep(80)
+            if _closed_told(a, before):
+                break
+        need(len(_closed_told(a, before)) == 1, f"提醒了 {len(_closed_told(a, before))} 次")
+        print(f"  {time.time() - begun:.0f} 秒以内提醒了家长", flush=True)
+        need(not await asked(rig, a, mark), "关掉以后还有请求到了模型")
+        await passage(rig, 8, "停下以后的一段。")
+        await asyncio.sleep(12)
+    finally:
+        await a.talking(True)
+    await Clock.move(11 * 60)
+    await reached(rig, a, "恢复以后的一段", await passage(rig, 9, "恢复以后的一段。"))
+    await rig.settled("a")
+    await each_once(rig, a, ["没人理的第 1 段", "停下以后的一段", "恢复以后的一段"])
+    need(len(_closed_told(a, before)) == 1, "恢复以后又提醒了")
     await leave(rig, a)
 
 
