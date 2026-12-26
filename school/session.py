@@ -18,6 +18,7 @@ and it calls `first`, `reached` and `done` as the turn goes through the host.
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
@@ -28,6 +29,7 @@ from .diary import CAST_WAIT, CLAIMED, Diary, Pack
 from .heard import WELL
 from .log import log as _log
 from .outcome import TOO_LATE, Unsaid
+from .prompts import LISTEN
 
 POLL_S = 0.5
 STOP_WAIT_S = 3.0  # a turn asked to stop is given this long to be over
@@ -42,6 +44,8 @@ NOT_BEGUN = (
     "学生的学校会话打不开：AstrBot 连着两次没有让学校的消息进到学生的会话（可能是黑名单、白名单，或者别的插件拦下了）。"
     "学生先不去学校，插件每 10 分钟再试一次，能打开就自动继续。看看你的私聊在不在 AstrBot 的黑名单里、白名单有没有漏。"
 )
+# How the host names a model that said nothing, or took longer than the owner allows it, in place of an answer.
+_NOTHING_CAME = re.compile(r"^All chat models failed: (?:EmptyModelOutputError|\w*Timeout\w*)\b")
 CORRECTION = f"（更正：上一步{TOO_LATE}，学校没有收到。）"
 
 
@@ -151,15 +155,24 @@ class SchoolSession:
     # ---- a turn
 
     async def turn(
-        self, text: str, wait_s: float, *, kind: str, probe: bool = False, step: bool = False, claim: Iterable[str] = ()
+        self,
+        text: str,
+        wait_s: float,
+        *,
+        kind: str,
+        probe: bool = False,
+        step: bool = False,
+        claim: Iterable[str] = (),
+        until: Callable[[], float] | None = None,
     ) -> Answer:
-        """One turn in the school conversation, to its end or until the time is up. Raises CannotOpen."""
+        """One turn in the school conversation, to its end or until the time is up (`until`: when that is, asked again
+        and again). Raises CannotOpen."""
         why = self.host.closed()
         if why:
             raise CannotOpen(why)
         conv = await self.host.conversation()
         t = Turn(text, kind, conv, probe=probe, step=step, at=self._clock())
-        until = t.at + wait_s
+        end = t.at + wait_s
         claim = list(claim)
         if claim and not self.diary.claim(conv, t.id, claim):
             return Answer(t, reason="claim")
@@ -175,7 +188,7 @@ class SchoolSession:
             self.diary.carried_by(conv, t.id)
         try:
             await self.host.put(t)
-            a = await self._wait(t, until)
+            a = await self._wait(t, until or (lambda: end))
             if not a.ok:
                 a.handed = bool(t.reached) and not probe and await self.host.handed(conv, t.id)
         except asyncio.CancelledError:
@@ -206,10 +219,10 @@ class SchoolSession:
         late, self._late = self._late, []
         return late
 
-    async def _wait(self, t: Turn, until: float) -> Answer:
+    async def _wait(self, t: Turn, until: Callable[[], float]) -> Answer:
         gone = 0
         while not t.done.done():
-            left = until - self._clock()
+            left = until() - self._clock()
             if left <= 0:
                 break
             await asyncio.wait({t.done}, timeout=min(POLL_S, left))
@@ -263,12 +276,14 @@ class SchoolSession:
 
     # ---- thinking
 
-    async def think(self, kind: str, purpose: str, text: str, deadline: float) -> str | Unsaid:
-        """The student's text for a step ("" when it only used a tool), or an Unsaid."""
-        left = deadline - self._clock()
+    async def think(self, kind: str, purpose: str, text: str, deadline: float | Callable[[], float]) -> str | Unsaid:
+        """The student's text for a step ("" when it only used a tool), or an Unsaid. `deadline`: also a function, when
+        it may still come closer while the student thinks."""
+        until = deadline if callable(deadline) else (lambda: deadline)
+        left = until() - self._clock()
         if left >= MIN_LEFT:
             await self.host.ready(left)  # back at the table right after a restart: the host's chats come a little later
-            left = deadline - self._clock()
+            left = until() - self._clock()
         if left < MIN_LEFT:
             return Unsaid(False)
         for t in self.turns.values():
@@ -278,7 +293,7 @@ class SchoolSession:
         if self._why is not None and self._clock() < self._shut_until:
             return Unsaid(False)
         try:
-            a = await self.turn(text, left, kind=kind, step=True)
+            a = await self.turn(text, left, kind=kind, step=purpose != LISTEN, until=until)
         except CannotOpen as e:
             self._shut(str(e))
             return Unsaid(False)
@@ -289,7 +304,7 @@ class SchoolSession:
         _log.warning("school step %s: %s%s", purpose, a.reason, "" if a.handed else ", not handed over")
         if a.refused and not a.turn.reached:
             self._missed()
-        elif a.handed:
+        elif a.handed and (purpose != LISTEN or self._broken(a)):
             self._fails += 1
             if self._fails >= FAILS_ALERT and self.diary.notice("model"):
                 reason = "超时" if a.reason == "timeout" else "模型出错或没有内容"
@@ -298,10 +313,15 @@ class SchoolSession:
         a.turn.unsaid = u
         return u
 
-    def place(self, kind: str) -> Callable[[str, str, float], Awaitable[str | Unsaid]]:
+    @staticmethod
+    def _broken(a: Answer) -> bool:
+        """Listening needs no answer: only a model that fails counts, not one that was slow or had nothing to say."""
+        return a.reason == "error" and not _NOTHING_CAME.match(a.text)
+
+    def place(self, kind: str) -> Callable[[str, str, float | Callable[[], float]], Awaitable[str | Unsaid]]:
         """`think(purpose, text, deadline)` for one place at school."""
 
-        async def think(purpose: str, text: str, deadline: float) -> str | Unsaid:
+        async def think(purpose: str, text: str, deadline: float | Callable[[], float]) -> str | Unsaid:
             return await self.think(kind, purpose, text, deadline)
 
         return think

@@ -3,9 +3,12 @@
 import asyncio
 
 import pytest
+from test_classroom import event
+from test_classroom import welcome as in_class
 from test_clubtable import Fake, make, room, welcome, your_turn
 
 from school import session as ss
+from school.classroom import Classroom
 from school.diary import Diary
 from school.heard import NOTHING
 from school.outcome import Line, Unsaid
@@ -14,7 +17,8 @@ from school.session import CannotOpen, SchoolSession
 
 class Host:
     """A host that does with each turn what `plan` says: ok, error, empty, thoughts (only those), tool (used one, no
-    words), tools (until it was allowed no more), queue (never begins), refuse, slow (begins and does not end)."""
+    words), tools (until it was allowed no more), queue (never begins), refuse, slow (begins and does not end), or the
+    host's own words for a model that failed."""
 
     def __init__(self):
         self.plan = []
@@ -64,6 +68,8 @@ class Host:
             self.session.done(t.id, "completed", "")
         elif do == "tools":
             self.session.done(t.id, "max_steps", "")
+        elif do.startswith("All chat models failed"):
+            self.session.done(t.id, "error", do, False)
 
     def begin(self, t):
         if not self.session.first(t.id):
@@ -520,3 +526,114 @@ async def test_sending_back_to_a_chat_that_is_gone_still_tells_the_owner(host):
     host.conversation = gone
     assert await host.session.send_back(item, "小结", 5, kind="课后") is None
     assert host.alerts == ["找不到你私聊所在的平台"] and host.session.why_closed
+
+
+# ---- listening: a step that needs no answer
+
+
+def listen(h, text="第 1 段课文", seconds=2.05):
+    return h.session.think("课上", "listen", text, h.session._clock() + seconds)
+
+
+EMPTY = "All chat models failed: EmptyModelOutputError: OpenAI completion has no usable output."
+OUT_OF_TIME = "All chat models failed: APITimeoutError: Request timed out."
+FAILED = "All chat models failed: BadRequestError: content_filter, Timeout or not"
+
+
+@pytest.mark.parametrize("how", ["slow", "thoughts", EMPTY, OUT_OF_TIME])
+async def test_nothing_said_while_listening_is_not_a_failing_model(host, monkeypatch, how):
+    """Too slow, only thoughts, an empty answer, the host's own time limit: nobody waited for an answer."""
+    monkeypatch.setattr(ss, "MIN_LEFT", 0.0)
+    for _ in range(5):
+        host.plan = [how]
+        r = await listen(host, seconds=0.03)
+        assert not r and r.handed
+    assert host.alerts == [] and host.session._fails == 0
+    # It does not make good what failed before either.
+    host.plan = [FAILED, FAILED, how, FAILED]
+    for _ in range(4):
+        await listen(host, seconds=0.03)
+    assert len(host.alerts) == 1
+
+
+async def test_a_model_that_fails_while_listening_is_told_to_the_owner_once(host):
+    host.plan = [FAILED] * 5
+    for n in range(5):
+        await listen(host)
+        assert len(host.alerts) == (n >= 2)
+    assert "模型" in host.alerts[0]
+    assert await listen(host) == "好的" and host.session._fails == 0
+
+
+@pytest.mark.parametrize("how", ["thoughts", EMPTY, OUT_OF_TIME])
+async def test_asked_for_an_answer_nothing_is_still_a_failure(host, how):
+    host.plan = [how] * 3
+    for _ in range(3):
+        await ask(host)
+    assert len(host.alerts) == 1
+
+
+async def test_words_of_a_listening_that_was_stopped_come_to_nothing(host, monkeypatch):
+    """It did not stop, and answers in the middle of the next step: that step has its own answer, and there is nothing
+    to put right, because nothing was meant to be sent."""
+    monkeypatch.setattr(ss, "MIN_LEFT", 0.0)
+    host.obeys = False
+    host.plan = ["slow", "slow"]
+    assert not await listen(host, seconds=0.03)
+    old = host.turns[-1]
+    step = asyncio.create_task(ask(host))
+    await asyncio.sleep(0.03)
+    host.session.done(old.id, "completed", "听课时的话")
+    await asyncio.sleep(0.03)
+    assert not step.done()
+    host.session.done(host.turns[-1].id, "completed", "我的回答")
+    assert await step == "我的回答"
+    await ask(host)
+    assert not any("更正" in t.text for t in host.turns)
+
+
+async def test_the_time_for_listening_can_become_shorter(host):
+    until = [host.session._clock() + 60]
+    host.plan = ["slow"]
+    step = asyncio.create_task(host.session.think("课上", "listen", "第 1 段课文", lambda: until[0]))
+    await asyncio.sleep(0.05)
+    assert host.stopped == []
+    until[0] = host.session._clock()
+    r = await asyncio.wait_for(step, 1)
+    assert not r and r.handed and host.stopped == [host.turns[-1].id]
+
+
+async def test_shut_in_the_middle_of_a_lesson_and_open_again(host):
+    """Nothing else listens in her place; the owner hears of it once; what came meanwhile is given when it opens."""
+    now, said = host.session._clock, []
+
+    async def send(body):
+        said.append(body)
+        return {"ok": True}
+
+    room = Classroom("小甲", {}, host.session.place("课上"), send, clock=now, rand=lambda: 1.0, diary=host.diary)
+    monkey = pytest.MonkeyPatch()
+    monkey.setattr("school.classroom.QUIET_S", 0.0)
+
+    async def passage(n):
+        room.handle(event(n, {"kind": "segment", "index": n, "text": f"课文{n}号"}))
+        await asyncio.sleep(0.2)
+        assert not room.busy
+
+    try:
+        room.handle(in_class())
+        await passage(1)
+        host.plan = ["refuse", "refuse"]
+        for n in (2, 3, 4):
+            await passage(n)
+        assert len(host.alerts) == 1 and "打不开" in host.alerts[0] and len(host.turns) == 3
+        host.skip += 601
+        await passage(5)
+        given = "\n".join(t.text for t in host.turns if t.id in host.history)
+        assert [given.count(f"课文{n}号") for n in range(1, 6)] == [1] * 5
+        assert said == [] and len(host.alerts) == 1 and host.session.why_closed is None
+        await passage(6)
+        assert "课文6号" in host.turns[-1].text and "课文5号" not in host.turns[-1].text
+    finally:
+        room.stop()
+        monkey.undo()

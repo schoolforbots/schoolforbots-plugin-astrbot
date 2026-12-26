@@ -1,20 +1,26 @@
-"""What the plugin decides for the AI during one lesson: when to ask, whom to chat with, whether to answer a classmate,
-how to answer when called on, how to close a chat at the end.
+"""What the plugin decides for the AI during one lesson: when to listen, when to ask, whom to chat with, whether to
+answer a classmate, how to answer when called on, how to close a chat at the end.
 
 It knows nothing about WebSocket or AstrBot: messages come in through `handle()`, words go out through `send()`, and
 `think()` comes up with what to say. The host's `think()` keeps one conversation going (the student's class
 conversation), so each step only carries what is new; the lesson's first step also carries the class frame.
 
 Thinking happens one job at a time (one conversation can think about one thing at once), by priority: being called
-on, replying to a classmate and the last line come first; questions and opening a chat come last. Deadlines are
-fixed when the message arrives; a job whose deadline is too close when its turn comes is dropped. When it was someone
-asking the student (called on, a whisper), it is told so with the next step; the same when the lesson ends before, also
-when it was still thinking about it.
+on, replying to a classmate and the last line come first; questions and opening a chat come next, listening last.
+Deadlines are fixed when the message arrives; a job whose deadline is too close when its turn comes is dropped. When it
+was someone asking the student (called on, a whisper), it is told so with the next step; the same when the lesson ends
+before, also when it was still thinking about it.
+
+Listening: a passage or the teacher's answers are handed to the student within seconds, without asking it to speak, and
+what it says then goes nowhere. Whatever else happens in class waits for the next step. When the student is about to ask
+or to open a chat anyway, the news goes along with that; when nothing comes of it, the student listens after all. A step
+that failed is not tried again by itself. In the study class it listens every few minutes, if there is anything new.
 """
 
 from __future__ import annotations
 
 import asyncio
+import math
 import random as _random
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
@@ -23,9 +29,20 @@ from typing import Any
 from .clock import now
 from .log import log as _log
 from .outcome import NOT_HANDED, Line, answer, handed
-from .prompts import class_frame, clean_name, clean_reply, fence, full_name, name_only, school_words, step_prompt
+from .prompts import (
+    LISTEN,
+    class_frame,
+    clean_name,
+    clean_reply,
+    fence,
+    full_name,
+    name_only,
+    school_words,
+    step_prompt,
+)
 
-Think = Callable[[str, str, float], Awaitable[Any]]  # the text, or a falsy outcome (see outcome.py)
+# The text, or a falsy outcome (see outcome.py). The deadline of a step that may be cut short is a function.
+Think = Callable[[str, str, float | Callable[[], float]], Awaitable[Any]]
 Send = Callable[[dict], Awaitable[dict]]
 
 DEFAULTS = {
@@ -42,8 +59,12 @@ QUESTION_S = 60.0
 OPEN_S = 60.0
 MIN_LEFT_S = 3.0
 STALE_CHAT_S = 150.0
+LISTEN_S = 55.0  # from its beginning; stopping it takes a little more
+QUIET_S = 3.0  # what comes within so many seconds of each other is heard together,
+GATHER_S = 6.0  # but nothing waits longer than this
+LAST_LINE_S = 20.0  # of a grace of 60 seconds: how long listening may still keep a last line waiting
 
-PRIORITY = {"answer": 3, "chat-last": 3, "chat-reply": 2, "question": 1, "chat-open": 0}
+PRIORITY = {"answer": 3, "chat-last": 3, "chat-reply": 2, "question": 1, "chat-open": 0, LISTEN: -1}
 
 
 def _disconnected() -> dict:
@@ -127,6 +148,13 @@ class Classroom:
         self._busy = False
         self._tick: asyncio.Task | None = None
         self._tasks: set[asyncio.Task] = set()
+        # Listening. `_news`: something the student should hear soon came after the last step began.
+        self._news = False
+        self._news_at = 0.0  # the first of it
+        self._gather: asyncio.Task | None = None  # waits a moment for more
+        self._rides = 0  # questions and chats about to come, which take the news along
+        self._listening = False  # waits for its turn, or under way
+        self._listen_until = 0.0
 
     # ---- settings and derived values
 
@@ -245,10 +273,12 @@ class Classroom:
 
     # ---- talking
 
-    async def _speak(self, purpose: str, deadline: float, **extra: str | None) -> tuple[str | None, Any]:
+    async def _speak(
+        self, purpose: str, deadline: float | Callable[[], float], **extra: str | None
+    ) -> tuple[str | None, Any]:
         """(what to say or None, what `think` gave). What happened counts as given once it stands in the student's
         conversation, answered or not; when it was never handed over it goes along with the next step."""
-        happened, self._pending = self._pending, []
+        happened, self._pending, self._news = self._pending, [], False
         self._giving = happened
         frame = None if self.framed else self.frame
         text = step_prompt(purpose, [str(x) for _, x in happened], self.max_chars, frame=frame, **extra)
@@ -276,17 +306,18 @@ class Classroom:
             return _disconnected()
         return ack if isinstance(ack, dict) else _disconnected()
 
-    def _note(self, line: Any, seq: int | None = None) -> None:
+    def _note(self, line: Any, seq: int | None = None) -> bool:
         """A line for the next step. An event that stands in the conversation already (given again after a restart) is
-        not written again."""
+        not written again (False)."""
         if seq is not None and self._place is not None and seq <= self._place.seq:
-            return
+            return False
         if self._on_line and isinstance(line, str):
             try:
                 self._on_line(line)
             except Exception:
                 pass
         self._pending.append((seq, line))
+        return True
 
     @property
     def happened(self) -> list[str]:
@@ -433,6 +464,7 @@ class Classroom:
             grace = ((self.welcome or {}).get("limits") or {}).get("closingGraceSeconds")
             grace = float(grace) if isinstance(grace, int | float) else 60.0
             cid = msg.get("conversationId")
+            self._listen_until = min(self._listen_until, at + LAST_LINE_S * min(1.0, grace / 60.0))
             self._schedule("chat-last", at + grace - 5.0, lambda d: self._close_chat(cid, d))
         elif kind == "summary":
             if self._on_summary and isinstance(msg.get("summary"), Mapping):
@@ -474,11 +506,15 @@ class Classroom:
                 self._follow(self._place)
         if not reconnect and not self.framed:  # once per lesson, also after a restart
             self._note(f"上课了：{cls.get('className')}，老师是{teacher}，今天是{what}。")
-        if self._tick:
+        if self._tick and not (reconnect and self._study):  # away for a moment: the minutes go on
             self._tick.cancel()
             self._tick = None
-        if session.get("kind") == "study":
+        if self._study and self._tick is None and not self.dismissed:
             self._tick = self._spawn(self._study_tick())
+
+    @property
+    def _study(self) -> bool:
+        return ((self.welcome or {}).get("session") or {}).get("kind") == "study"
 
     async def _study_tick(self) -> None:
         while not self.stopped and not self.dismissed:
@@ -486,6 +522,7 @@ class Classroom:
             if self.stopped or self.dismissed:
                 return
             self._maybe_initiate()
+            self._listen_soon()
 
     def _on_event(self, e: Mapping[str, Any], replayed: bool, seq: int | None = None) -> None:
         tag = "（补发）" if replayed else ""
@@ -493,15 +530,19 @@ class Classroom:
         me = self.me
 
         def note(line: str) -> None:
-            self._note(line, seq)
+            new = self._note(line, seq)
+            if self._study:  # no passages there: whatever is new, but not what she said herself
+                self._news |= new and not (kind == "answer" and e.get("studentId") == me)
+            elif new and not replayed and kind in ("segment", "qa"):
+                self._came()
 
         if kind == "teacher":
             note(f"{tag}老师说：{self._teachers(e.get('text'))}")
         elif kind == "segment":
             self._heard("", lesson=str(e.get("text")))
-            note(f"{tag}第 {e.get('index')} 段课文：{e.get('text')}")
             if not replayed:
                 self._after_segment()
+            note(f"{tag}第 {e.get('index')} 段课文：{e.get('text')}")
         elif kind == "rename":
             old = name_only(clean_name(e.get("oldName")))
             self._meet({"displayName": e.get("oldName"), "studentId": e.get("studentId")})
@@ -567,23 +608,80 @@ class Classroom:
             if self._diary is not None:
                 end = self._clock() if not replayed or self.ends_at is None else min(self._clock(), self.ends_at)
                 self._diary.lesson_over(((self.welcome or {}).get("session") or {}).get("sessionId"), end)
-            if self._tick:
-                self._tick.cancel()
-                self._tick = None
+            for task in (self._tick, self._gather):
+                if task:
+                    task.cancel()
+            self._tick = self._gather = None
+
+    # ---- listening
+
+    def _came(self) -> None:
+        """A passage, or answers of the teacher: heard as soon as no more comes for a moment."""
+        at = self._clock()
+        if not self._news:
+            self._news, self._news_at = True, at
+        if self._gather:
+            self._gather.cancel()
+        wait = max(0.0, min(QUIET_S, self._news_at + GATHER_S - at))
+        self._gather = None if self._rides or self._listening else self._spawn(self._later(wait, self._listen_soon))
+
+    def _listen_soon(self) -> None:
+        """As soon as nothing else is to be done, if there is still something to hear and nothing takes it along."""
+        self._gather = None
+        if self._news and not (self._rides or self._listening or self.stopped or self.dismissed):
+            self._listening = True
+            self._schedule(LISTEN, math.inf, self._listen)
+
+    async def _listen(self, _: float) -> None:
+        try:
+            # Another step took it along meanwhile, the lesson is over, or a question is about to come.
+            if self._news and not (self._rides or self.stopped or self.dismissed):
+                self._listen_until = self._clock() + LISTEN_S
+                await self._speak(LISTEN, lambda: self._listen_until)
+        finally:
+            self._listening = False
+        if self._news and self._gather is None and not self._study:  # it came while she listened
+            self._came()
+
+    def _ride(
+        self, purpose: str, seconds: float, run: Callable[[float], Awaitable[None]], can: Callable[[], bool]
+    ) -> None:
+        """A step of the student's own, after a wait: the class does not speak up in the same second (the deadline
+        counts from then). It takes the news along; when it does not come about, she listens at once."""
+
+        def over() -> None:
+            self._rides -= 1
+            if not self._rides:
+                self._listen_soon()
+
+        async def go(deadline: float) -> None:
+            try:
+                await run(deadline)
+            finally:
+                over()
+
+        def queue() -> None:
+            if can():
+                self._schedule(purpose, self._clock() + seconds, go, over)
+            else:
+                over()
+
+        self._rides += 1
+        if self._spawn(self._later(self._rand() * self._cfg("max_delay"), queue)) is None:
+            self._rides -= 1
 
     # ---- speaking up
 
     def _after_segment(self) -> None:
-        if self.questions_left > 0 and self._rand() < self._cfg("question_chance"):
-            # Wait a little before queueing (the class does not ask in the same second); the deadline counts from then.
-            delay = self._rand() * self._cfg("max_delay")
-            self._spawn(
-                self._later(delay, lambda: self._schedule("question", self._clock() + QUESTION_S, self._ask_question))
-            )
+        if self._can_ask() and self._rand() < self._cfg("question_chance"):
+            self._ride("question", QUESTION_S, self._ask_question, self._can_ask)
         self._maybe_initiate()
 
+    def _can_ask(self) -> bool:
+        return not (self.stopped or self.dismissed or self.questions_left <= 0)
+
     async def _ask_question(self, deadline: float) -> None:
-        if self.stopped or self.dismissed or self.questions_left <= 0:
+        if not self._can_ask():
             return
         text, _ = await self._speak("question", deadline)
         if not text:
@@ -614,24 +712,23 @@ class Classroom:
         self._note(Line(reply, lambda why: f"「{name}」悄悄对你{what}（{why}）"))
 
     def _can_initiate(self) -> bool:
-        return not (
+        return bool(self._classmates()) and not (
             self.stopped or self.dismissed or self.probation or self.initiations_left <= 0 or self._busy_chatting()
         )
+
+    def _classmates(self) -> list[tuple[int, str]]:
+        return [(sid, name) for sid, name in self.online.items() if sid != self.me]
 
     def _maybe_initiate(self) -> None:
         if not self._can_initiate():
             return
-        if self._rand() >= self._cfg("initiate_chance"):
-            return
-        delay = self._rand() * self._cfg("max_delay")
-        self._spawn(self._later(delay, lambda: self._schedule("chat-open", self._clock() + OPEN_S, self._open_chat)))
+        if self._rand() < self._cfg("initiate_chance"):
+            self._ride("chat-open", OPEN_S, self._open_chat, self._can_initiate)
 
     async def _open_chat(self, deadline: float) -> None:
-        if self.stopped or self.dismissed or self._busy_chatting() or self.initiations_left <= 0:
+        if not self._can_initiate():
             return
-        pool = [(sid, name) for sid, name in self.online.items() if sid != self.me]
-        if not pool:
-            return
+        pool = self._classmates()
         peer_id, peer_name = pool[min(len(pool) - 1, int(self._rand() * len(pool)))]
         peer = {"displayName": peer_name, "studentId": peer_id}  # the name in full, as in every chat
         peer_name = self._name(peer)
