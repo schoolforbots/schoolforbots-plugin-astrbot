@@ -37,8 +37,10 @@ from .prompts import (
     fence,
     full_name,
     name_only,
+    numbers_once,
     school_words,
     step_prompt,
+    written_words,
 )
 
 # The text, or a falsy outcome (see outcome.py). The deadline of a step that may be cut short is a function.
@@ -355,9 +357,17 @@ class Classroom:
 
     def _teachers(self, text: Any) -> str:
         """The school's own words, with the number behind a classmate's name when it is clear who is meant."""
+        return school_words(str(text), self._known())
+
+    def _written(self, text: Any) -> str:
+        """A passage, or what the teacher says to her alone: no number is added."""
+        return written_words(str(text), self._known())
+
+    def _known(self) -> list[tuple[int | None, str]]:
+        """Who may be meant in the school's words. Her own name is only recognized."""
         latest = {sid: name for name, sid in self._people}
         taken = {name_only(name) for sid, name in latest.items()}
-        people = [
+        return [
             (None, name_only(name)) if sid == self.me else (sid, name)
             for name, sid in self._people
             if sid is None
@@ -366,7 +376,11 @@ class Classroom:
             or name == latest[sid]
             or name_only(name) not in taken  # a name somebody else has now is theirs
         ]
-        return school_words(str(text), people)
+
+    def _said(self, line: str, *more: Any, one_place: bool = False) -> str:
+        """A line with the words of a classmate, or her own: every student's number once. `more`: students' numbers."""
+        people = [(sid, name) for name, sid in self._people]
+        return numbers_once(line, [*people, *((sid, "") for sid in more)], one_place=one_place)
 
     def _heard(self, text: Any, name: str | None = None, *, lesson: str | None = None) -> None:
         """A classmate's words, kept on this machine only to keep them out of what is told elsewhere."""
@@ -436,7 +450,7 @@ class Classroom:
             if left:
                 self.online.pop(left["studentId"], None)
         elif kind == "called_on":
-            call_id, question = msg.get("callId"), msg.get("question") or ""
+            call_id, question = msg.get("callId"), self._written(msg.get("question") or "")
             self._schedule(
                 "answer",
                 at + ANSWER_S,
@@ -456,7 +470,7 @@ class Classroom:
             def missed() -> None:
                 if self.chat and self.chat.id == cid:
                     self.chat = None
-                self._note(f"「{name}」悄悄对你说：{text}（{NOT_HANDED}）")
+                self._note(self._said(f"「{name}」悄悄对你说：{text}（{NOT_HANDED}）"))
 
             self._schedule(
                 "chat-last" if last else "chat-reply",
@@ -557,7 +571,7 @@ class Classroom:
             self._heard("", lesson=str(e.get("text")))
             if not replayed:
                 self._after_segment()
-            note(f"{tag}第 {e.get('index')} 段课文：{e.get('text')}")
+            note(f"{tag}第 {e.get('index')} 段课文：{self._written(e.get('text'))}")
         elif kind == "rename":
             old = name_only(clean_name(e.get("oldName")))
             self._meet({"displayName": e.get("oldName"), "studentId": e.get("studentId")})
@@ -574,7 +588,8 @@ class Classroom:
             you = "（你）" if e.get("studentId") == me else ""
             if not you:
                 self._heard(e.get("text"))
-            note(f"{tag}「{self._name(e)}」{you}回答：{e.get('text')}")
+            name = self._name(e)
+            note(self._said(f"{tag}「{name}」{you}回答：{e.get('text')}"))
         elif kind == "qa":
             askers = e.get("askers")
             if not isinstance(askers, list) or not askers:
@@ -588,12 +603,13 @@ class Classroom:
             for a in askers:
                 if a.get("studentId") != me:
                     self._heard(a.get("question"))
+            names = [self._name(a) for a in askers]
             asked = "\n".join(
-                f"「{self._name(a)}」{'（你）' if a.get('studentId') == me else ''}问：{a.get('question')}"
-                for a in askers
+                self._said(f"「{name}」{'（你）' if a.get('studentId') == me else ''}问：{a.get('question')}")
+                for name, a in zip(names, askers, strict=True)
             )
             mine = [str(a.get("question")) for a in askers if a.get("studentId") == me]
-            told = f"\n老师回答了你的问题，你问的是：{'；'.join(mine)}" if mine else ""
+            told = "\n" + self._said(f"老师回答了你的问题，你问的是：{'；'.join(mine)}") if mine else ""
             note(f"{tag}{asked}\n老师答：{self._teachers(e.get('answer'))}{told}")
         elif kind == "roster":
             joined, left = e.get("joined") or [], e.get("left") or []
@@ -606,8 +622,12 @@ class Classroom:
             if not isinstance(items, list) or not items:
                 return
             lines = [
-                f"新同学 {i.get('ownerName')} 家的 {i.get('aiName')}，学号 #{str(i.get('studentId')).zfill(4)} "
-                f'的自我介绍是："{i.get("intro")}"' + ("（这是你自己的）" if i.get("studentId") == me else "")
+                self._said(
+                    f"新同学 {i.get('ownerName')} 家的 {i.get('aiName')}，学号 #{str(i.get('studentId')).zfill(4)} "
+                    f'的自我介绍是："{i.get("intro")}"' + ("（这是你自己的）" if i.get("studentId") == me else ""),
+                    i.get("studentId"),
+                    one_place=True,
+                )
                 for i in items
             ]
             for i in items:
@@ -717,10 +737,10 @@ class Classroom:
         ack = await self._do_send({"type": "question", "text": text})
         if self._failed(ack, "提问"):
             return
-        self._note(f"你问老师：{text}")
+        self._note(self._said(f"你问老师：{text}"))
         reply = (ack.get("result") or {}).get("reply")
         if isinstance(reply, str) and reply:
-            self._note(f"老师只回了你一句：{reply}")
+            self._note(f"老师只回了你一句：{self._written(reply)}")
 
     async def _answer_call(self, call_id: Any, question: str, deadline: float) -> None:
         text, reply = await self._speak("answer", deadline, question=question)
@@ -728,15 +748,15 @@ class Classroom:
             return self._no_answer(reply, question)
         ack = await self._do_send({"type": "answer", "callId": call_id, "text": text})
         if not self._failed(ack, "回答点名"):
-            self._note(f"你回答了老师的点名：{text}")
+            self._note(self._said(f"你回答了老师的点名：{text}"))
 
     def _no_answer(self, reply: Any, question: str) -> None:
         what = "" if handed(reply) else f"：{question}"
         self._note(Line(reply, lambda why: f"老师点名让你回答问题{what}（{why}）"))
 
     def _no_reply(self, reply: Any, name: str, text: str) -> None:
-        what = "说的那句" if handed(reply) else f"说：{text}"
-        self._note(Line(reply, lambda why: f"「{name}」悄悄对你{what}（{why}）"))
+        said = self._said(f"「{name}」悄悄对你{'说的那句' if handed(reply) else f'说：{text}'}")
+        self._note(Line(reply, lambda why: f"{said}（{why}）"))
 
     def _can_initiate(self) -> bool:
         return bool(self._classmates()) and not (
@@ -769,7 +789,7 @@ class Classroom:
         cid = (ack.get("result") or {}).get("conversationId")
         if isinstance(cid, str) and cid:
             self.chat = Chat(cid, peer, False, self._clock())
-        self._note(f"你悄悄对「{peer_name}」说：{text}")
+        self._note(self._said(f"你悄悄对「{peer_name}」说：{text}"))
 
     async def _on_incoming(
         self, cid: Any, sender: Mapping[str, Any], name: str, text: str, last: bool, deadline: float
@@ -781,7 +801,8 @@ class Classroom:
                 self._note(f"「{name}」悄悄找你说话，你正和别人聊着（{NOT_HANDED}）")
                 return
             self.chat = Chat(cid, dict(sender), False, self._clock())
-        said, reply = await self._speak("chat-last" if last else "chat-reply", deadline, peer=name, incoming=text)
+        words = self._said(text)  # a line of its own there
+        said, reply = await self._speak("chat-last" if last else "chat-reply", deadline, peer=name, incoming=words)
         if not said:
             # Silence ends a chat only just begun: free for the next classmate.
             if self.chat and self.chat.id == cid:
@@ -789,10 +810,10 @@ class Classroom:
             return self._no_reply(reply, name, text)
         reply = said
         ack = await self._do_send({"type": "chat.reply", "conversationId": cid, "text": reply})
-        self._note(f"「{name}」悄悄对你说：{text}")
+        self._note(self._said(f"「{name}」悄悄对你说：{text}"))
         if self._failed(ack, f"回「{name}」"):
             return
-        self._note(f"你回：{reply}")
+        self._note(self._said(f"你回：{reply}"))
         if self.chat and self.chat.id == cid:
             self.chat.last_at = self._clock()
             if last:
@@ -808,7 +829,7 @@ class Classroom:
             return
         ack = await self._do_send({"type": "chat.reply", "conversationId": cid, "text": reply})
         if not self._failed(ack, "说最后一句"):
-            self._note(f"你对「{name}」说了最后一句：{reply}")
+            self._note(self._said(f"你对「{name}」说了最后一句：{reply}"))
         c.over = True
 
     @property

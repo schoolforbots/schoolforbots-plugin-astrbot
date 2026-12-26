@@ -22,8 +22,10 @@ NAME_MAX = 30
 _NUMBER = re.compile(r"\s*#(\d+)$")
 _MARKS = "。！？!?"
 _END = re.compile(f"[{_MARKS}\\n]")
-_WRITTEN = re.compile(r"[ \t]*#\d{4,}")  # the school writes a student's number with at least four digits
+WRITTEN = re.compile(r"[ \t]*#\d{4,}")  # the school writes a student's number with at least four digits
 _NAME_ROOM = 40  # so much before a number may be a name nobody told us
+_ANY_NUMBER = re.compile(r"[ \t]*#(\d+)")
+_OTHER_NUMBER = re.compile(r"(?:[编色序型房]号|号码)[：:]?$")  # what stands before a number that is no student's
 _NAME = r"[^#，！？：；（）\n]+"  # what a name may be made of: the school turns the other marks into their ASCII forms
 _TAG = r" #\d{4,}"
 # The school's own sentences about students, which say who is meant: the student is given them as they are.
@@ -118,7 +120,7 @@ def _name_spans(text: str, names: Iterable[str]) -> list[tuple[int, int]]:
     forms = name_forms(names)
     if not forms:
         return []
-    return [m.span() for m in re.finditer(f"(?:{'|'.join(map(re.escape, forms))})(?:{_WRITTEN.pattern})?", text)]
+    return [m.span() for m in re.finditer(f"(?:{'|'.join(map(re.escape, forms))})(?:{WRITTEN.pattern})?", text)]
 
 
 def without_names(text: str, names: Iterable[str]) -> str:
@@ -130,7 +132,7 @@ def without_names(text: str, names: Iterable[str]) -> str:
 
     for start, end in _name_spans(text, names):
         text = text[:start] + "\0" * (end - start) + text[end:]
-    return re.sub(f"[{_MARKS}；;]*{_WRITTEN.pattern}", blank, text)
+    return re.sub(f"[{_MARKS}；;]*{WRITTEN.pattern}", blank, text)
 
 
 def cut_text(text: str, n: int, names: Iterable[str] = ()) -> str:
@@ -139,7 +141,7 @@ def cut_text(text: str, n: int, names: Iterable[str] = ()) -> str:
     if len(text) <= n:
         return text
     spans, before = _name_spans(text, names), 0
-    for m in _WRITTEN.finditer(text):
+    for m in WRITTEN.finditer(text):
         if not any(start < m.end() <= end for start, end in spans):
             spans.append((max(before, m.start() - _NAME_ROOM), m.end()))
         before = m.end()
@@ -149,6 +151,55 @@ def cut_text(text: str, n: int, names: Iterable[str] = ()) -> str:
     return text[:n]
 
 
+class _Place:
+    """The students' numbers in one place (a sentence of the school's, a line of a classmate's), from its beginning."""
+
+    def __init__(self) -> None:
+        self.numbers: set[str] = set()
+        self._behind: dict[str, str] = {}
+
+    def again(self, number: str, before: str, after: str, known: Iterable[str]) -> bool:
+        """Whether the number between `before` and `after` stood here already, and is a student's: `known`, written the
+        way only the school does, or behind the same name both times."""
+        before = before.rstrip()
+        if _OTHER_NUMBER.search(before):
+            return False
+        if number not in self.numbers:
+            self.numbers.add(number)
+            self._behind[number] = before
+            return False
+        first = self._behind.get(number)
+        if number in known or first is None:  # None: it stood behind a name that is known
+            return True
+        if len(number) > 5 or re.match("[0-9A-Za-z]", after):
+            return False
+        same = len(before) > 1 and first[-2:] == before[-2:] and re.search(r"\w", before[-2:]) is not None
+        return same or (len(number) == 4 and number[0] == "0")
+
+
+def numbers_once(text: str, people: Iterable[tuple[int | None, str | None]], *, one_place: bool = False) -> str:
+    """What a classmate said, or the student itself, with whatever stands before it in the line: a student's number that
+    stands in the line already is taken out. Nothing else is changed, and no number is added: these are their words.
+    `people` as in `number_names`. `one_place`: all of the text, not every line by itself."""
+    text = str(text)
+    names: dict[str, set[str]] = {}
+    for sid, name in people:
+        base, _, number = _name_parts(name, sid)
+        if number is not None:
+            names.setdefault(number, set()).update(n for n in (base, base[:NAME_MAX].strip()) if n)
+    out, at, place = [], 0, _Place()
+    for m in _ANY_NUMBER.finditer(text):
+        if not one_place and "\n" in text[at : m.start()]:
+            place = _Place()
+        out.append(text[at : m.start()])
+        at, number, before = m.end(), m.group(1).zfill(4), text[: m.start()]
+        # `#12` is a number of theirs only right behind the name.
+        real = len(m.group(1)) >= 4 or before.endswith(tuple(names.get(number, ())))
+        if not (real and place.again(number, before, text[at : at + 1], names)):
+            out.append(m.group(0))
+    return "".join([*out, text[at:]])
+
+
 def school_words(text: str, people: Iterable[tuple[int | None, str | None]]) -> str:
     """The school's own words, with the numbers of `number_names`. A sentence of the school's that names students says
     who is meant and stays as it is."""
@@ -156,12 +207,20 @@ def school_words(text: str, people: Iterable[tuple[int | None, str | None]]) -> 
     return number_names(text, people, kept=m.end() if m else 0)
 
 
-def number_names(text: str, people: Iterable[tuple[int | None, str | None]], *, kept: int = 0) -> str:
+def written_words(text: str, people: Iterable[tuple[int | None, str | None]]) -> str:
+    """A passage of the lesson, or the question she is called on with: written long before, so a word in it may only
+    look like a classmate's name. No number is added; one that stands in a sentence already is taken out."""
+    return number_names(text, people, add=False)
+
+
+def number_names(text: str, people: Iterable[tuple[int | None, str | None]], *, kept: int = 0, add: bool = True) -> str:
     """A text of the school's or a recap of the student's, with each classmate's number behind its name, once in every
     sentence. Only when it is clear who is meant: not with two of the same name, and not in a sentence with a number
-    that belongs to no name of `people` (somebody else's name may begin or end like one of theirs).
+    that belongs to no name of `people` (somebody else's name may begin or end like one of theirs). A number written
+    more than once in a sentence stays only where it is first, whoever it belongs to.
     `people`: names in full (a long one is also found the way the student is given it, cut), with the number or the id;
-    without either the name is only recognized. The first `kept` characters are not changed."""
+    without either the name is only recognized. The first `kept` characters are not changed. Without `add` a number is
+    only taken out where it stands again, never written or corrected."""
     text = str(text)
     known: dict[str, set[str]] = {}
     wrong: dict[tuple[str, str], str] = {}  # a number written behind the name that is not the student's
@@ -178,12 +237,11 @@ def number_names(text: str, people: Iterable[tuple[int | None, str | None]], *, 
                 cut.add(form)
             if written != number and written is not None:
                 wrong[form, written] = number
-    if not known:
-        return text
     for form in whole & cut:
         known[form].add("")  # one of the two is meant, and only one has a number
     # All names in one go, the longest first: a name inside a longer one is not that name.
-    names = re.compile(f"({'|'.join(re.escape(n) for n in sorted(known, key=len, reverse=True))})(\\s*#(\\d+))?")
+    either = "|".join(re.escape(n) for n in sorted(known, key=len, reverse=True)) or "(?!)"
+    names = re.compile(f"({either})(\\s*#(\\d+))?")
 
     def ends(m: re.Match) -> int:
         """Where the name is over: before the mark when it may be `小鱼!`, or 小鱼 and the end of the sentence."""
@@ -208,40 +266,43 @@ def number_names(text: str, people: Iterable[tuple[int | None, str | None]], *, 
         if of_another(m):
             continue
         flat = flat[: m.start()] + "\0" * (ends(m) - m.start()) + flat[ends(m) :]
-    for m in _WRITTEN.finditer(flat):
-        strangers.append(m.start())
+    for m in WRITTEN.finditer(flat):
+        strangers.append(m)
         name = re.search(r"[^#，！？：；（）。\n]*。?$", flat[max(0, m.start() - _NAME_ROOM) : m.start()])
         start = m.start() - (len(name.group(0)) if name else 0)
         flat = flat[:start] + "\0" * (m.end() - start) + flat[m.end() :]
     marks = [m.start() for m in _END.finditer(flat)]
-    unclear = {bisect_left(marks, at) for at in strangers}  # sentences, counted from 0
+    unclear = {bisect_left(marks, m.start()) for m in strangers}  # sentences, counted from 0
+    theirs = {n for numbers in known.values() for n in numbers if n}
 
     sentence = None
     named: set[str] = set()  # in this sentence
-    numbered: set[str] = set()
+    place = _Place()
 
     def put(m: re.Match) -> str:
-        nonlocal sentence
-        at = bisect_left(marks, m.start())
+        nonlocal sentence, place
+        at, numbered = bisect_left(marks, m.start()), place.numbers
         if at != sentence:
-            sentence = at
+            sentence, place = at, _Place()
             named.clear()
-            numbered.clear()
+            numbered = place.numbers
+        if m.re is WRITTEN:
+            number = m.group(0).strip()[1:]
+            again = place.again(number, text[: m.start()], text[m.end() : m.end() + 1], theirs)
+            return "" if again and m.start() >= kept else m.group(0)
         base, had = m.group(1), number_of(m)
         numbers, key = known[base], base[:NAME_MAX].strip()
-        if of_another(m):
-            return m.group(0)
         if had is None:
-            if key in named or len(numbers) != 1 or numbers <= numbered:
+            if not add or key in named or len(numbers) != 1 or numbers <= numbered:
                 return m.group(0)
             if sentence in unclear or ends(m) != m.end() or m.start() < kept:
                 return m.group(0)
             number, out = next(iter(numbers)), None
         else:
             number, out = had, m.group(0)
-            if number not in numbers and (base, number) in wrong:
+            if add and number not in numbers and (base, number) in wrong:
                 number, out = wrong[base, number], None
-            if number in numbered and len(numbers) < 2 and m.start() >= kept:
+            if number in numbered and m.start() >= kept:
                 return base
         named.add(key)
         numbered.add(number)
@@ -249,7 +310,12 @@ def number_names(text: str, people: Iterable[tuple[int | None, str | None]], *, 
         rest = "" if had else m.group(2) or ""
         return out or f"{base} #{number}{rest}{after}"
 
-    return names.sub(put, text)
+    # The names, and the numbers behind no name of theirs, in the order they stand.
+    out, at = [], 0
+    for m in sorted([*strangers, *(m for m in names.finditer(text) if not of_another(m))], key=lambda m: m.start()):
+        out += [text[at : m.start()], put(m)]
+        at = m.end()
+    return "".join([*out, text[at:]])
 
 
 def step_prompt(
