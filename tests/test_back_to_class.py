@@ -460,6 +460,43 @@ def test_a_lesson_begins_while_the_club_is_asked_whether_she_may_come(play):
     play(scene, -60, club=True)
 
 
+@pytest.mark.parametrize("hint", [None, STARTS])  # after the lesson before, the school said that this one is next
+@pytest.mark.parametrize("shut", [0, 90, 1000])  # for how long her conversation cannot be opened
+def test_turned_on_again_when_her_conversation_cannot_be_opened(play, shut, hint):
+    """The school is asked now and then, not without a pause. She goes back as soon as it can be opened; after five
+    minutes the lesson is over, and that is given once and in time."""
+
+    async def scene(x):
+        await in_class(x, "课文1号")
+        x.att._hint = hint
+        await x.until(30)
+        await x.turn(False)
+        at, asked, opens = x.clock() - ENDS, len(x.asked), x.att._can_open
+
+        async def can_open():
+            await asyncio.sleep(0.05)
+            return "打不开" if x.clock() - ENDS < at + shut else await opens()
+
+        x.att._can_open = can_open
+        await x.turn(True)
+        await x.until(at + 120)
+        assert len(x.asked) - asked <= 10
+        await x.until(at + 160)
+        assert (x.places == ["class"]) is (shut < 1000)
+        await x.until(at + 290)
+        assert x.lasts == []
+        if shut < 1000:
+            x.teach("课文2号", END)
+            x.at_school = [{"sessionId": 7, "text": SUMMARY}]
+            x.send_home()
+        await x.until(3000)
+        ((when, _),) = x.lasts
+        assert shut < 1000 or at + 300 <= when <= at + 310
+        x.once("课文1号", *(["课文2号", SUMMARY] if shut < 1000 else []), END)
+
+    play(scene, -60)
+
+
 # ---- what she missed comes first
 
 

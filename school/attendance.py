@@ -448,7 +448,9 @@ class Attendance:
         weekend = (school if isinstance(school, bool) else True) and (mine if isinstance(mine, bool) else True)
         back = self._back_to(slot, cal, now)
         if back is not None:
-            await self._go_in(key, back, lambda: self._back_to(slot, cal, self._clock()) is not None)
+            wait = await self._go_in(key, back, lambda: self._back_to(slot, cal, self._clock()) is not None)
+            if wait is not None:  # not in: she may be let in any moment, but the school is not asked without a pause
+                return min(wait, MIN)
             return 0 if self._hint is not None else MIN
         w = next_lesson(now, slot, {**cal, "weekendStudy": weekend})
         if w is None:
