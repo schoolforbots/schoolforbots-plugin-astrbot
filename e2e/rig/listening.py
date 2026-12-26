@@ -729,11 +729,11 @@ TWICE = re.compile(r"^(?:（补发）)?(?:「[^」\n]*」(?:（你）)?(?:悄悄
 
 
 def twice(text: str) -> list[str]:
-    """The places in which a number stands more than once: a classmate's line, else a sentence."""
+    """The places in which a student's number stands more than once: a classmate's line, else a sentence."""
     places = [
         p for line in text.split("\n") for p in ([line] if TWICE.match(line) else re.split("(?<=[。！？!?])", line))
     ]
-    return [p for p in places if len(n := re.findall(r"#\d{4,}", p)) != len(set(n))]
+    return [p for p in places if len(n := re.findall(r"#(?!0300|0500)\d{4,}", p)) != len(set(n))]
 
 
 @scenario(
@@ -770,8 +770,11 @@ async def listen_numbers(rig: Rig) -> None:
         {"kind": "teacher", "text": "春天来得早，旁注同学也早。"},
         {"kind": "teacher", "text": "重名同学 #0044读，重名同学 #0045读，重名同学 #0044又读。"},
         {"kind": "teacher", "text": "路人甲 #0300走了，路人甲 #0300又来了。"},
+        {"kind": "teacher", "text": "编号 #0201的示例同学 #0201先读，旁注同学 #0202等着，编号 #0202。"},
         {"kind": "segment", "index": 1, "text": again},
         {"kind": "segment", "index": 2, "text": "春天来了，旁注同学在读诗，翻到 #12 页。"},
+        {"kind": "segment", "index": 3, "text": "编号 #0500 的展品在左边，编号 #0500 的说明在右边。"},
+        {"kind": "segment", "index": 4, "text": "示例同学 #0201和春天\n#2 示例同学 #0201又读。"},
         {
             "kind": "qa",
             "askers": [{**mate, "question": "为什么"}],
@@ -791,9 +794,12 @@ async def listen_numbers(rig: Rig) -> None:
         f"老师说：{once}",
         "老师说：春天 #0007来得早，旁注同学 #0202也早。",
         "老师说：重名同学 #0044读，重名同学 #0045读，重名同学又读。",
-        "老师说：路人甲 #0300走了，路人甲又来了。",
+        "老师说：路人甲 #0300走了，路人甲 #0300又来了。",
+        "老师说：编号 #0201的示例同学先读，旁注同学 #0202等着，编号。",
         f"第 1 段课文：{once}",
         "第 2 段课文：春天来了，旁注同学在读诗，翻到 #12 页。",
+        "第 3 段课文：编号 #0500 的展品在左边，编号 #0500 的说明在右边。",
+        "第 4 段课文：示例同学 #0201和春天\n#2 示例同学 #0201又读。",
         "「示例同学 #0201」问：为什么\n老师答：示例同学 #0201问到了这个问题。因为春天 #0007。",
         "「重名同学 #0044」问：重名同学想问\n「示例同学 #0201」问：示例同学也想问\n"
         "老师答：重名同学 #0044、示例同学 #0201，你们都问到了这个问题。重名同学 #0044说，重名同学坐下。",
@@ -804,13 +810,22 @@ async def listen_numbers(rig: Rig) -> None:
     intro = {
         "ownerName": "某某",
         "aiName": "新来的",
+        "displayName": "某某家的新来的",
         "studentId": 310,
         "intro": "我是新来的 #0310，学号 #0310，认识春天",
     }
     for e in (
         {"kind": "answer", **mate, "text": f"我是示例同学 #0201，重名同学 #0044和重名同学 #0044都说{quote}"},
         {"kind": "answer", **mate, "text": "春天来了，旁注同学也来了"},
+        {"kind": "answer", **mate, "text": "我是示例同学，编号 #0201，号码：#0201"},
         {"kind": "intros", "intros": [intro]},
+        {"kind": "teacher", "text": "欢迎新同学 某某 家的 小新（学号 #0311）！"},
+        {
+            "kind": "teacher",
+            "text": "某某家的新来的 #0310读，某某家的新来的 #0310又读。某某家的小新 #0311读，编号 #0311。",
+        },
+        {"kind": "teacher", "text": "某某家的新来的坐下。某某家的小新也坐下。"},
+        {"kind": "answer", **mate, "text": "我是示例同学 #201"},
     ):
         await rig.school("event", event=e)
     text = await given("同学说的话到这里", mark)
@@ -819,7 +834,11 @@ async def listen_numbers(rig: Rig) -> None:
         text,
         f"「示例同学 #0201」回答：我是示例同学，重名同学 #0044和重名同学都说{quote}",
         "「示例同学 #0201」回答：春天来了，旁注同学也来了",
+        "「示例同学 #0201」回答：我是示例同学，编号，号码：",
         '学号 #0310 的自我介绍是："我是新来的，学号，认识春天"',
+        "老师说：某某家的新来的 #0310读，某某家的新来的又读。某某家的小新 #0311读，编号。",
+        "老师说：某某家的新来的 #0310坐下。某某家的小新 #0311也坐下。",
+        "「示例同学 #0201」回答：我是示例同学 #201",
     )
     whispered = "我是示例同学 #0201，示例同学 #0201找你"
     await rig.school("whisper", student="a", conversationId="n1", text=whispered, **{"from": 201})
