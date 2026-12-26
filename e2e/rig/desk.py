@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 import json
 import re
 import sys
@@ -54,11 +55,10 @@ async def main(argv: list[str]) -> int:
 
 
 async def play(rig: Rig, names: list[str]) -> int:
-    import atschool  # noqa: F401  # these four add their scenarios to the others
-    import matrix  # noqa: F401
-    import noword  # noqa: F401
-    import silence  # noqa: F401
     from scenarios import SCENARIOS
+
+    for more in ("atschool", "matrix", "noword", "silence", "listening"):  # they add theirs, played in this order
+        importlib.import_module(more)
 
     bad = 0
     # The last one looks at everything the others did.

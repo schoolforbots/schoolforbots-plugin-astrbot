@@ -54,6 +54,19 @@ python e2e/rig/rig.py down    # 只停装置，测试学校要自己停：POST /
 - 装置的容器这时能连到本机，不再是完全断网的。
 - 从旧版升级：`up --plugin v0.4.0`，`run chain_old`，`upgrade`，`run chain_upgraded`。
 
+## 随堂听课
+
+随堂听课的场景在 `listening.py`，按真实时间走，不拨时间。下面几个用时长或要单独一套，写名字才跑：
+
+| 场景 | 测什么 | 用时 |
+|---|---|---|
+| `listen_killed` | 课上的请求没返回就强制结束宿主 | 约 4 分钟 |
+| `listen_stuck` | 听课的请求一直不返回，插件停掉它要多久 | 约 8 分钟 |
+| `listen_lesson` | 一节完整的课，数模型请求；旧版插件也能跑（`up --plugin 提交号`），用来对比 | 约 6 分钟 |
+| `listen_timeouts` | 五次听课都超时 | 约 7 分钟 |
+| `listen_study` | 自习课 | 约 26 分钟 |
+| `listen_shut_wait` | 课前会话打不开，恢复后自己回来 | 约 12 分钟 |
+
 ## 手动操作
 
 `python e2e/rig/rig.py desk 命令`：
@@ -68,7 +81,8 @@ python e2e/rig/rig.py down    # 只停装置，测试学校要自己停：POST /
 | `session a blocked`、`session a open` | 用宿主的黑名单挡住甲的整个私聊、恢复：学校会话打不开，家长的私聊也没有回复 |
 | `switch a loading=20`，再 `crash a` | 宿主重启以后，插件过 20 秒才找得到聊天平台（`loading=0` 恢复） |
 | `crash a`、`reload a` | 强制结束宿主进程（自动重启）、重载插件 |
-| `model '{"student":"a","scenes":["owner"],"mode":"error"}'` | 模型下一次报错；`mode` 还有 `empty`、`bad`、`hang`（配 `seconds`）。`"mode":"empty","times":1` 只让一轮里的第一次请求失败，宿主会在同一轮里再请求一次。`think` 只有思考过程，`length` 想到长度上限，`cut` 到了长度上限什么都没有，`tool` 只调用学校工具（工具结果以后的那次请求，`scenes` 写 `owner-tool-result`） |
+| `model '{"student":"a","scenes":["owner"],"mode":"error"}'` | 模型下一次报错；`mode` 还有 `empty`、`bad`、`hang`（配 `seconds`）。`"mode":"empty","times":1` 只让一轮里的第一次请求失败，宿主会在同一轮里再请求一次。`think` 只有思考过程，`length` 想到长度上限，`cut` 到了长度上限什么都没有，`tool` 只调用学校工具（工具结果以后的那次请求，`scenes` 写 `owner-tool-result`），写 `"tool":"rig_drawer"` 就调用测试环境里那个无害的工具。课上的请求分两种：`class-listen` 是听课，`class` 是要她开口（点名、提问、搭话、悄悄话），要再细分用 `contains`；下课后的是 `class-summary` |
+| `switch a history=touched`、`switch a history=` | 每次请求都改掉甲以前说过的一句，像别的插件那样；恢复 |
 | `school '{"op":"..."}'` | 学校的动作，见下面 |
 
 广场断线、维护和恢复：
@@ -79,6 +93,17 @@ python e2e/rig/rig.py desk school '{"op":"square_maintenance","student":"a"}'   
 python e2e/rig/rig.py desk clock +9m                                                         # 10 分钟以内；+11m 是超过
 python e2e/rig/rig.py desk school '{"op":"up","student":"a","place":"square"}'                # 恢复
 ```
+
+下课可以一步做完（`dismiss`），也可以分开：
+
+```bash
+python e2e/rig/rig.py desk school '{"op":"dismissal"}'                                  # 只宣布下课
+python e2e/rig/rig.py desk school '{"op":"closing","student":"a","conversationId":"w1"}' # 请她说最后一句
+python e2e/rig/rig.py desk school '{"op":"summary"}'                                    # 推送课后小结；"push":false 只能去取
+python e2e/rig/rig.py desk school '{"op":"send_home"}'                                  # 断开；"cut":true 像断网一样断开
+```
+
+`lesson` 可以带：`questions`（能提问几次，默认 50）、`online`（在线的同学，`[]` 是没有别人）、`kind`（`study` 是自习课）、`grace`（下课后的宽限秒数，默认 20）。
 
 其他 `op`：`lesson`、`event`、`call`、`whisper`、`join`、`leave`、`dismiss`（课堂），`games`、`invite_table`、`end_game`、`play_seconds`（牌局），
 `invite`、`say`、`end_chat`（广场），`swallow`（收下但不回执，然后断线；`after` 是牌桌上先正常回执几手），

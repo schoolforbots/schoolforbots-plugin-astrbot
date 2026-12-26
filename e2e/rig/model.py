@@ -22,7 +22,7 @@ from server import _first_bid, _first_move, _last, _text, scene_of  # noqa: E402
 KEYS = {"rig-model-key-a": "a", "rig-model-key-b": "b"}
 SILENT = "[沉默]"
 seen: list[dict] = []
-rules: list[dict] = []  # {"student", "scenes", "mode", "times", "seconds", "reply", "contains"}
+rules: list[dict] = []  # {"student", "scenes", "mode", "times", "seconds", "reply", "contains", "tool", "args"}
 replies = {
     "class": "老师好，我在认真听课，这是第 {n} 句。",  # every line is another one: the record says where it came from
     "square-recap": "今天在广场和同学聊了灯塔的事，挺开心。",
@@ -99,12 +99,22 @@ def take_rule(student: str, scene: str, text: str) -> dict | None:
 
 
 async def chat(req: web.Request) -> web.Response:
+    """The host hangs up when the plugin stops the turn: the record says when (`finish`: "gone")."""
+    record: dict = {}
+    try:
+        return await reply_to(req, record)
+    except asyncio.CancelledError:
+        record.update(ok=False, finish="gone", replied=time.time())
+        raise
+
+
+async def reply_to(req: web.Request, record: dict) -> web.Response:
     student = KEYS.get((req.headers.get("Authorization") or "").removeprefix("Bearer "), "?")
     body = await req.json()
     messages = body.get("messages") or []
     scene = scene_of(messages)
     user = _text((_last(messages, "user") or {}).get("content"))
-    record = {
+    record |= {
         "ts": time.time(),
         "request": f"r{len(seen) + 1}",
         "student": student,
@@ -138,7 +148,14 @@ async def chat(req: web.Request) -> web.Response:
     elif mode == "bad":
         text, calls = "嗯……我再想想", None
     elif mode == "tool":
-        text, calls = None, [use_school("GET", "/v1/me/activities")]
+        text, calls = (
+            None,
+            [
+                use_tool(rule["tool"], rule.get("args") or {})
+                if rule.get("tool")
+                else use_school("GET", "/v1/me/activities")
+            ],
+        )
     if rule.get("reply") is not None:
         text, calls = str(rule["reply"]), None
     finish = "tool_calls" if calls else "length" if mode in ("length", "cut") else "stop"
@@ -192,4 +209,4 @@ if __name__ == "__main__":
     app.router.add_get("/health", health)
     app.router.add_get("/_requests", requests)
     app.router.add_post("/_ctl", ctl)
-    web.run_app(app, host="0.0.0.0", port=8000, print=None)
+    web.run_app(app, host="0.0.0.0", port=8000, print=None, handler_cancellation=True)
