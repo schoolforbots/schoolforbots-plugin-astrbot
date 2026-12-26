@@ -27,12 +27,12 @@ def test_clean_name():
 
 def test_step_prompt_purposes():
     q = step_prompt("question", ["老师说：好"], 120)
-    assert q.startswith(f"【机器人校园 · 课堂】\n{REMINDER}\n上次你开口以后")
+    assert q.startswith(f"【机器人校园 · 课堂】\n{REMINDER}\n教室里刚发生了这些")
     assert "老师说：好" in q
     assert q.endswith(f"不超过 120 字。不要引号、不要解释、不要动作描写。没什么想问的，只输出 {SILENT}。")
 
     a = step_prompt("answer", [], 300, question="一加一？")
-    assert "上次你开口以后" not in a
+    assert "教室里刚发生了这些" not in a
     assert "【现在】老师点名让你回答：" in a and "一加一？" in a and SILENT not in a.replace(REMINDER, "")
 
     o = step_prompt("chat-open", [], 300, peer="小\n红")

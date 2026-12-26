@@ -112,7 +112,7 @@ async def test_no_question_when_dice_say_no():
     room.handle(welcome())
     room.handle(event(1, {"kind": "segment", "index": 1, "text": "a"}))
     await settle()
-    assert fake.thought == [] and fake.sent == []
+    assert [p for p, _, _ in fake.thought] == ["listen"] and fake.sent == []
     room.stop()
 
 
