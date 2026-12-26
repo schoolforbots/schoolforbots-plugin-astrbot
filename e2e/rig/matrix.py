@@ -880,6 +880,12 @@ NAME = re.compile(
 )
 NUMBERS = {"示例同学": {"0201"}, "旁注同学": {"0202"}, "同名同学": {"0042", "0077"}, "没有学号的同学": {""}}
 NUMBERS |= {"重名同学": {"0044", "0045"}, "阿标家的问号": {"0301"}, "阿标家的叹号": {"0302"}}
+# A passage, the question she is called on with, and what a classmate says may have a name without its number: nothing
+# is added there.
+ALONE = re.compile(r"(?<=老师点名让你回答：\n)(【材料 \w+ 开始】\n)")
+AS_WRITTEN = re.compile(
+    r"\W*(?:（补发）)?(?:第 \d+ 段课文|老师点名让你回答问题|「[^」]*」(?:（你）)?(?:回答|问|悄悄对你说))："
+)
 MARKED = {"阿标!家的问号": "阿标家的问号", "阿标家的叹号!": "阿标家的叹号"}  # a mark in a name ends no sentence
 
 
@@ -909,7 +915,7 @@ async def everything(rig: Rig) -> None:
                 need(export.quote_hits(told, words, passages, truth["names"]) == 0, f"{r['request']} 里有同学的原话")
                 for w in words:  # a name in a classmate's own words stands there as it was said
                     text = text.replace(w, "")
-                for line in text.splitlines():
+                for line in ALONE.sub(r"\1老师点名让你回答问题：", text).splitlines():
                     _names(line, r["request"])
     need(seen > 20, "先跑几个场景再看")
     lost = export.unexplained(lines)
@@ -932,15 +938,19 @@ def _names(line: str, where: str) -> None:
     """In one sentence each classmate has the right number where it is named first, and no number twice."""
     for name, plain in MARKED.items():
         line = line.replace(name, plain)
+    begin = AS_WRITTEN.match(line)
+    if begin and "「" in begin.group(0):  # the line is one place, and who says it has the number
+        _names_in(begin.group(0), where)
+        return _names_in(line, where, as_written=True)
     for part in re.split(r"(?<=[。！？!?])", line):
-        _names_in(part, where)
+        _names_in(part, where, as_written=begin is not None)
 
 
-def _names_in(line: str, where: str) -> None:
+def _names_in(line: str, where: str, as_written: bool = False) -> None:
     met = set()
     for name, number in NAME.findall(line):
         digits = number.strip(" #")
-        if name in met and not number:
+        if not number and (as_written or name in met):
             continue
         met.add(name)
         want = {"0203"} if name.startswith("很长") else NUMBERS.get(name) or {f"{int(name[2:]):04d}"}

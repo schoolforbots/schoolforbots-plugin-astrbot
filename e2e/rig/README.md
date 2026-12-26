@@ -69,6 +69,7 @@ python e2e/rig/rig.py down    # 只停装置，测试学校要自己停：POST /
 | `listen_unheeded` | 宿主关掉大模型对话，学校的消息没人理 | 约 7 分钟 |
 | `listen_study` | 自习课 | 约 26 分钟 |
 | `listen_shut_wait` | 课前会话打不开，恢复后自己回来 | 约 12 分钟 |
+| `listen_numbers` | 同学的学号在每句、每行只带一次，老师的回答和小结照真实学校的写法发；旧版插件也能跑，用来对比 | 约 1 分钟 |
 
 ## 下课以后
 

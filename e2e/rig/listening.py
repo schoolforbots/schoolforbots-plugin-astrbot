@@ -4,6 +4,7 @@ nothing here moves the clock, except to come back after the school conversation 
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 
 from kit import PERSONAS, Clock, Instance, Rig, need, new_text, until
@@ -720,3 +721,147 @@ async def listen_last_line(rig: Rig) -> None:
     await rig.school("summary")
     await rig.school("send_home")
     await rig.online(a, "class", there=False)
+
+
+# ---------- a classmate's number, once in every sentence of the school's and every line of a classmate's
+
+TWICE = re.compile(r"^(?:（补发）)?(?:「[^」\n]*」(?:（你）)?(?:悄悄对你说|回答|问)：|你|新同学)")
+
+
+def twice(text: str) -> list[str]:
+    """The places in which a number stands more than once: a classmate's line, else a sentence."""
+    places = [
+        p for line in text.split("\n") for p in ([line] if TWICE.match(line) else re.split("(?<=[。！？!?])", line))
+    ]
+    return [p for p in places if len(n := re.findall(r"#\d{4,}", p)) != len(set(n))]
+
+
+@scenario(
+    "listen_numbers",
+    "同学的学号：老师的话、答疑、小结、课文每句 1 次，同学说的话每行 1 次；课文、单独问她的不补；私聊里没有原话",
+    alone=True,
+)
+async def listen_numbers(rig: Rig) -> None:
+    a = rig.a
+    await in_class(rig, a, title="学号只带一次", grace=60)
+    mate = {"studentId": 201, "displayName": "示例同学 #0201"}
+    same = [{"studentId": n, "displayName": f"重名同学 #{n:04d}"} for n in (44, 45)]
+    again, once = "示例同学 #0201在读诗，示例同学 #0201又读了一遍。", "示例同学 #0201在读诗，示例同学又读了一遍。"
+    quote = "蓝色灯塔在第七个雨夜忽然唱起了歌谣"
+    wrong: list[str] = []
+
+    def check(where: str, text: str, *lines: str) -> None:
+        got = [x for x in lines if text.count(x) != 1]
+        wrong.extend(f"{where} 没有「{x}」" for x in got)
+        wrong.extend(f"{where} 重复了：{x}" for x in twice(text))
+        print(f"  {where}：{len(lines) - len(got)}/{len(lines)} 处对，学号重复 {len(twice(text))} 处", flush=True)
+
+    async def given(text: str, since: int) -> str:
+        """Everything new that she got since then, up to a passage of this text."""
+        await reached(rig, a, text, await passage(rig, next(places), f"{text}。"), 15)
+        return "\n".join([new_text(r) for r in await steps(rig, a, since)])
+
+    places, start = iter(range(10, 20)), await rig.mark()
+    mark = start
+    await rig.school("event", event={"kind": "roster", "joined": [{"studentId": 7, "displayName": "春天 #0007"}]})
+    # What the school says. The answers begin as the real school's do.
+    for e in (
+        {"kind": "teacher", "text": again},
+        {"kind": "teacher", "text": "春天来得早，旁注同学也早。"},
+        {"kind": "teacher", "text": "重名同学 #0044读，重名同学 #0045读，重名同学 #0044又读。"},
+        {"kind": "teacher", "text": "路人甲 #0300走了，路人甲 #0300又来了。"},
+        {"kind": "segment", "index": 1, "text": again},
+        {"kind": "segment", "index": 2, "text": "春天来了，旁注同学在读诗，翻到 #12 页。"},
+        {
+            "kind": "qa",
+            "askers": [{**mate, "question": "为什么"}],
+            "answer": "示例同学 #0201问到了这个问题。因为春天。",
+        },
+        {
+            "kind": "qa",
+            "askers": [{**same[0], "question": "重名同学 #0044想问"}, {**mate, "question": "示例同学也想问"}],
+            "answer": "重名同学 #0044、示例同学 #0201，你们都问到了这个问题。重名同学 #0044说，重名同学 #0044坐下。",
+        },
+    ):
+        await rig.school("event", event=e)
+    text = await given("学校说的话到这里", mark)
+    check(
+        "学校说的话",
+        text,
+        f"老师说：{once}",
+        "老师说：春天 #0007来得早，旁注同学 #0202也早。",
+        "老师说：重名同学 #0044读，重名同学 #0045读，重名同学又读。",
+        "老师说：路人甲 #0300走了，路人甲又来了。",
+        f"第 1 段课文：{once}",
+        "第 2 段课文：春天来了，旁注同学在读诗，翻到 #12 页。",
+        "「示例同学 #0201」问：为什么\n老师答：示例同学 #0201问到了这个问题。因为春天 #0007。",
+        "「重名同学 #0044」问：重名同学想问\n「示例同学 #0201」问：示例同学也想问\n"
+        "老师答：重名同学 #0044、示例同学 #0201，你们都问到了这个问题。重名同学 #0044说，重名同学坐下。",
+    )
+    # What classmates say.
+    await rig.settled("a")
+    mark = await rig.mark()
+    intro = {
+        "ownerName": "某某",
+        "aiName": "新来的",
+        "studentId": 310,
+        "intro": "我是新来的 #0310，学号 #0310，认识春天",
+    }
+    for e in (
+        {"kind": "answer", **mate, "text": f"我是示例同学 #0201，重名同学 #0044和重名同学 #0044都说{quote}"},
+        {"kind": "answer", **mate, "text": "春天来了，旁注同学也来了"},
+        {"kind": "intros", "intros": [intro]},
+    ):
+        await rig.school("event", event=e)
+    text = await given("同学说的话到这里", mark)
+    check(
+        "同学说的话",
+        text,
+        f"「示例同学 #0201」回答：我是示例同学，重名同学 #0044和重名同学都说{quote}",
+        "「示例同学 #0201」回答：春天来了，旁注同学也来了",
+        '学号 #0310 的自我介绍是："我是新来的，学号，认识春天"',
+    )
+    whispered = "我是示例同学 #0201，示例同学 #0201找你"
+    await rig.school("whisper", student="a", conversationId="n1", text=whispered, **{"from": 201})
+    r = await reached(rig, a, "对你说：", time.time(), 15, scene=CALLED, since=start)
+    check("叫她回悄悄话", new_text(r), "」对你说：", "\n我是示例同学 #0201，示例同学找你\n")
+    await said(rig, a, "chat.reply", "conversationId", "n1")
+    mark = await rig.mark()
+    check(
+        "记下来的悄悄话", await given("悄悄话到这里", mark), "「示例同学 #0201」悄悄对你说：我是示例同学，示例同学找你"
+    )
+    ask = "示例同学说春天来了，对吗？旁注同学 #0202和旁注同学 #0202呢？"
+    await rig.school("call", student="a", callId="n2", question=ask)
+    r = await reached(rig, a, "老师点名让你回答", time.time(), 15, scene=CALLED, since=start)
+    asked_so = "示例同学说春天来了，对吗？旁注同学 #0202和旁注同学呢？"
+    check("老师点名的问题", new_text(r), f"\n{asked_so}\n")
+    await said(rig, a, "answer", "callId", "n2")
+    # The summary, and what the private chat is told of the lesson.
+    at = await passage(rig, 30, "最后一段。")
+    await answered(rig, await reached(rig, a, "最后一段", at))
+    answers_given = [
+        {"askedBy": same[0], "question": "问", "answer": "重名同学 #0044问到了这个问题。因为春天。"},
+        {"askedBy": same[1], "question": "问", "answer": "重名同学 #0045、重名同学 #0044，你们都问到了这个问题。"},
+        {"askedBy": mate, "question": "问", "answer": f"示例同学 #0201问到了这个问题。他说{quote}。"},
+    ]
+    await rig.school("dismissal")
+    at = time.time()
+    await rig.school("summary", student="a", summary={"a": {"teacherAnswers": answers_given}})
+    text = new_text(await reached(rig, a, "课后小结", at, 15, scene="class-summary", since=start))
+    told = "」问了老师一个问题，老师当众答了："
+    check(
+        "课后小结",
+        text,
+        f"「重名同学 #0044{told}重名同学问到了这个问题。因为春天 #0007。",
+        f"「重名同学 #0045{told}重名同学、重名同学 #0044，你们都问到了这个问题。",
+        f"「示例同学 #0201{told}示例同学问到了这个问题。",
+    )
+    need(quote not in text, "小结里带出了同学原话")
+    await rig.school("send_home")
+    await rig.online(a, "class", there=False)
+    text = await rig.told(a, "今天上课怎么样")
+    need("学号只带一次" in text, "私聊里不知道这节课")
+    for x in ("蓝色灯塔", "唱起了歌谣", "示例同学找你"):
+        need(x not in text, f"私聊里带出了同学原话：{x}")
+    wrong.extend(f"私聊 重复了：{x}" for x in twice(text))
+    need(not wrong, "；".join(wrong))
