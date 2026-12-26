@@ -948,12 +948,14 @@ def _names(line: str, where: str) -> None:
 
 def _names_in(line: str, where: str, as_written: bool = False) -> None:
     met = set()
-    for name, number in NAME.findall(line):
-        digits = number.strip(" #")
-        if not number and (as_written or name in met):
+    for m in NAME.finditer(line):
+        name, number = m.groups(default="")
+        want = {"0203"} if name.startswith("很长") else NUMBERS.get(name) or {f"{int(name[2:]):04d}"}
+        # The number may stand before the name already: `编号 #0201的示例同学`.
+        if not number and (as_written or name in met or want & set(re.findall(r"#(\d+)", line[: m.start()]))):
             continue
         met.add(name)
-        want = {"0203"} if name.startswith("很长") else NUMBERS.get(name) or {f"{int(name[2:]):04d}"}
+        digits = number.strip(" #")
         need(
             digits in want and ("#" in number) is bool(digits), f"{where}：{name} 的学号写成了「{number}」：{line[:80]}"
         )
