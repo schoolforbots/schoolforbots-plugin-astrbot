@@ -52,3 +52,12 @@ def test_an_unknown_option_is_named_with_the_ones_there_are(lessons):
     assert lessons.options(["student=ab", "end=1"]) == {"student": "ab", "end": "1"}
     with pytest.raises(lessons.Failed, match="sumary(.|\n)*summary="):
         lessons.options(["sumary=5"])
+
+
+def test_a_lesson_lasts_until_the_next_one(lessons):
+    first = {"title": "春", "begun": 90}
+    data = lessons.over({"marks": 0, "lessons": [first]})
+    assert first["to"] > 90
+    first["to"] = 100
+    assert lessons.over(data)["lessons"] == [{"title": "春", "begun": 90, "to": 100}]
+    assert lessons.over({"marks": 0, "lessons": []})["lessons"] == []

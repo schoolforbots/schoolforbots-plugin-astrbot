@@ -47,6 +47,13 @@ def keep(data: dict) -> None:
     KEPT.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
 
 
+def over(data: dict) -> dict:
+    """What comes to her from now on belongs to another lesson."""
+    for r in data["lessons"][-1:]:
+        r.setdefault("to", time.time())
+    return data
+
+
 def options(args: list[str]) -> dict[str, str]:
     got = dict(x.split("=", 1) if "=" in x else (x, "") for x in args)
     bad = [k for k in got if k not in OPTIONS]
@@ -60,7 +67,7 @@ class Lesson:
 
     def __init__(self, rig: Rig, kind: str, students: str) -> None:
         self.rig = rig
-        self.data = kept()
+        self.data = over(kept())
         self.record: dict[str, Any] = {"kind": kind, "students": students, "marks": [], "begun": time.time()}
         self.data["lessons"].append(self.record)
 
@@ -201,31 +208,33 @@ async def teach(rig: Rig, kind: str, args: list[str]) -> None:
                 await x.others()
             when += float(o["third"]) if n == 2 and "third" in o else plan["every"]
         await at(said + tail)
-    over = time.time()
+    ended = time.time()
     await rig.school("dismissal")
-    x.record["over"] = over
-    x.write()
-    print(f"  {look.clock(over)}  下课", flush=True)
+    print(f"  {look.clock(ended)}  下课", flush=True)
 
     async def bring() -> None:
         if summary is not None:
-            await asyncio.sleep(max(0.0, over + summary - time.time()))
+            await asyncio.sleep(max(0.0, ended + summary - time.time()))
             now = time.time()
             await rig.school("summary", push=o.get("push") != "no")
             x.sent(gist, "课后小结" if o.get("push") != "no" else "课后小结（只能去取）", now)
 
     async def leave() -> None:
-        await asyncio.sleep(max(0.0, over + home - time.time()))
+        await asyncio.sleep(max(0.0, ended + home - time.time()))
         await rig.school("send_home", cut=o.get("cut") == "yes")
         print(f"  {look.clock(time.time())}  学校断开了连接", flush=True)
 
     await asyncio.gather(bring(), leave())
     # Then until nothing more is on its way: the last message may wait two minutes for a summary.
-    quiet = over + max(150 if summary is None or summary > 120 else 0, summary or 0, home) + 20
+    quiet = ended + max(150 if summary is None or summary > 120 else 0, summary or 0, home) + 20
     await asyncio.sleep(max(0.0, quiet - time.time()))
+    if summary is not None and o.get("push") == "no":  # the plugin has to come and get it
+        while time.time() < ended + max(summary, home) + 200:
+            seen = await look.requests(rig)
+            if all(any(gist in r["new"] for r in seen if r["student"] == s.student and r["school"]) for s in students):
+                break
+            await asyncio.sleep(5)
     await rig.settled()
-    x.record["to"] = time.time()
-    x.write()
     await marks(rig, [])
 
 
@@ -267,6 +276,7 @@ async def plant(rig: Rig, x: Instance) -> None:
     words = PLANTED[x.student]
     if (await rig.school("state"))["lesson"]:
         raise Failed("上课的时候不能放：先下课")
+    keep(over(kept()))
     title = f"放标记的课{int(time.time()) % 10000:04d}"
     await rig.model(student=x.student, scenes=["class-summary"], reply=f"我心里记着{words['class']}。", times=1)
     await rig.lesson(x, title=title, grace=60)
