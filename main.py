@@ -258,12 +258,10 @@ class _Host:
     async def handed(self, conv: str, turn_id: str) -> bool:
         """Whether the step's text stands in the conversation's history. Not known: no."""
         try:
-            events = [e for kind in heard.CONTEXT for e in await self._events(conv, kind)]
+            return await heard.in_history(lambda kind: self._events(conv, kind), turn_id)
         except Exception as e:  # noqa: BLE001
             logger.warning(f"[schoolforbots] history: {type(e).__name__}")
             return False
-        events.sort(key=lambda e: e.seq)
-        return heard.stands([(e.event_id, e.type, e.payload or {}) for e in events], turn_id)
 
     async def result(self, conv: str, turn_id: str) -> bool | None:
         """Whether a turn told the student what went along with it, from AstrBot's own history."""

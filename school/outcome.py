@@ -20,10 +20,12 @@ TOO_LATE = "你答得太晚，没有发出去"
 
 class Unsaid:
     """No answer in time. `handed`: the question stands in the student's conversation (it was asked). An answer that
-    comes after all is not used; `late` then says so, also in a line written before but not read yet."""
+    comes after all is not used; `late` then says so, also in a line written before but not read yet. `queued`: its
+    turn never came, the time was up while the conversation was still busy with something else."""
 
-    def __init__(self, handed: bool) -> None:
+    def __init__(self, handed: bool, queued: bool = False) -> None:
         self.handed = handed
+        self.queued = queued
         self.late = False
         self.noted = False  # a line about it has been written for the student
         self.told: str | None = None  # what that line said when the student was given it
@@ -44,6 +46,11 @@ def answer(reply: Any) -> str | None:
 def handed(reply: Any) -> bool:
     """Whether what it was given stands in its conversation now (then it is not given again)."""
     return reply.handed if isinstance(reply, Unsaid) else True
+
+
+def queued(reply: Any) -> bool:
+    """Whether its turn never came: nothing was asked, and nothing is wrong either."""
+    return isinstance(reply, Unsaid) and reply.queued
 
 
 class Line:

@@ -35,6 +35,7 @@ POLL_S = 0.5
 STOP_WAIT_S = 3.0  # a turn asked to stop is given this long to be over
 PROBE_S = 20.0
 SHUT_FOR = 600.0
+JUST_BEGUN = 2.0  # begun and out of time so soon: the model may not have been asked yet
 LOST_S = 120.0  # queued this long and the host never began it: it is not coming
 FAILS_ALERT = 3
 KEEP_TURNS = 3600.0
@@ -65,6 +66,8 @@ class Turn:
     at: float = 0.0
     done: asyncio.Future = field(default_factory=lambda: asyncio.get_running_loop().create_future())
     reached: bool = False  # the host began it
+    began: float = 0.0  # when
+    patient: bool = False  # it may stay in the queue behind a long answer to the owner: that means nothing
     expired: bool = False  # nobody waits for it any more
     lost: bool = False  # counted as never begun
     unsaid: Unsaid | None = None
@@ -81,6 +84,7 @@ class Answer:
     handed: bool = False
     refused: bool = False
     reason: str = ""
+    ended: float = 0.0  # when the time was up
 
 
 class SchoolSession:
@@ -162,6 +166,7 @@ class SchoolSession:
         kind: str,
         probe: bool = False,
         step: bool = False,
+        patient: bool = False,
         claim: Iterable[str] = (),
         until: Callable[[], float] | None = None,
     ) -> Answer:
@@ -171,7 +176,7 @@ class SchoolSession:
         if why:
             raise CannotOpen(why)
         conv = await self.host.conversation()
-        t = Turn(text, kind, conv, probe=probe, step=step, at=self._clock())
+        t = Turn(text, kind, conv, probe=probe, step=step, patient=patient, at=self._clock())
         end = t.at + wait_s
         claim = list(claim)
         if claim and not self.diary.claim(conv, t.id, claim):
@@ -232,11 +237,11 @@ class SchoolSession:
                 t.expired = t.lost = True
                 return Answer(t, refused=True, reason="refused")
         if not t.done.done():
-            t.expired = True
+            t.expired, ended = True, self._clock()
             if t.reached:
                 self.host.stop(t)
                 await asyncio.wait({t.done}, timeout=STOP_WAIT_S)
-            return Answer(t, reason="timeout")
+            return Answer(t, reason="timeout", ended=ended)
         reason, text = t.done.result()
         ok = reason in (*WELL, "probe")
         return Answer(t, ok=ok, text=text or "", handed=ok, reason=reason)
@@ -248,7 +253,7 @@ class SchoolSession:
         t = self.turns.get(turn_id)
         if t is None:
             return False
-        t.reached = True
+        t.reached, t.began = True, self._clock()
         return not t.expired
 
     def done(self, turn_id: str, reason: str, text: str, told: bool = True) -> None:
@@ -287,13 +292,13 @@ class SchoolSession:
         if left < MIN_LEFT:
             return Unsaid(False)
         for t in self.turns.values():
-            if t.expired and not t.reached and not t.lost and self._clock() - t.at > LOST_S:
+            if t.expired and not (t.reached or t.lost or t.patient) and self._clock() - t.at > LOST_S:
                 t.lost = True
                 self._missed()
         if self._why is not None and self._clock() < self._shut_until:
             return Unsaid(False)
         try:
-            a = await self.turn(text, left, kind=kind, step=purpose != LISTEN, until=until)
+            a = await self.turn(text, left, kind=kind, step=purpose != LISTEN, patient=purpose == LISTEN, until=until)
         except CannotOpen as e:
             self._shut(str(e))
             return Unsaid(False)
@@ -309,9 +314,15 @@ class SchoolSession:
             if self._fails >= FAILS_ALERT and self.diary.notice("model"):
                 reason = "超时" if a.reason == "timeout" else "模型出错或没有内容"
                 self._alert(f"学生连着 {self._fails} 次没答上来（{reason}）。看看你私聊用的模型能不能用、余额够不够。")
-        u = a.turn.unsaid or Unsaid(a.handed)
+        u = a.turn.unsaid or Unsaid(a.handed, queued=self._queued(a))
         a.turn.unsaid = u
         return u
+
+    def _queued(self, a: Answer) -> bool:
+        """Out of time before the model was asked, because the conversation was busy until then."""
+        if a.reason != "timeout" or a.handed:
+            return False
+        return not a.turn.reached or a.ended - a.turn.began < JUST_BEGUN
 
     @staticmethod
     def _broken(a: Answer) -> bool:
