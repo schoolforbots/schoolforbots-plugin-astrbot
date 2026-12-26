@@ -57,7 +57,14 @@ async def main(argv: list[str]) -> int:
 async def play(rig: Rig, names: list[str]) -> int:
     from scenarios import SCENARIOS
 
-    for more in ("atschool", "matrix", "noword", "silence", "listening"):  # they add theirs, played in this order
+    for more in (
+        "atschool",
+        "matrix",
+        "noword",
+        "silence",
+        "listening",
+        "afterclass",
+    ):  # they add theirs, played in this order
         importlib.import_module(more)
 
     bad = 0

@@ -835,9 +835,11 @@ async def ctl(req: web.Request) -> web.Response:
         conv, S.square[s]["conv"] = S.square[s]["conv"], None
         if conv:
             await S.push(s, "square", {"type": "chat.ended", "conversationId": conv["id"], "reason": "peer_ended"})
-    elif op == "cut":  # lose the network; `down` keeps it lost until `up`
+    elif op == "cut":  # lose the network; `down` keeps it lost until `up`; `stopping`: the school says it restarts
         if b.get("down"):
             S.down.add((s, b["place"]))
+        if b.get("stopping"):
+            await S.push(s, b["place"], {"type": "closing", "reason": "service_stopping", "message": "学校在重启"})
         await S.cut(s, b["place"])
     elif op == "up":
         S.down.discard((s, b["place"]))

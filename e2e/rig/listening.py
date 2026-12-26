@@ -223,7 +223,7 @@ async def listen_lesson(rig: Rig) -> None:
     a = rig.a
     prompts = a.data / "plugins" / "astrbot_plugin_schoolforbots" / "school" / "prompts.py"
     listens = "NOT_SPEAKING" in prompts.read_text(encoding="utf-8")
-    await in_class(rig, a, title="一节完整的课", grace=60)
+    await in_class(rig, a, title="一节完整的课", gist="完整的课讲完了", grace=60)
     waits: list[float] = []
     for n in range(1, 6):
         start = time.monotonic()
@@ -249,6 +249,9 @@ async def listen_lesson(rig: Rig) -> None:
     everything = [f"课文第 {n} 段。" for n in range(1, 6)] + [t for n in range(1, 6) for t in three(f"第 {n} 批")]
     whole = words(got[-1])
     need([whole.count(t) for t in everything] == [1] * 20, "最后一次请求里，有内容不是正好 1 次")
+    if listens:
+        ends = [sum(new_text(r).count(t) for r in got) for t in ("下课了。", "完整的课讲完了")]
+        need(ends == [1, 1], f"下课和小结各给了 {ends} 次")
     places = [whole.index(t) for t in everything[:5]]
     need(places == sorted(places), "课文的先后顺序变了")
     need(all(PERSONAS["a"] in r["messages"][0]["text"] for r in got), "有请求没带她的人格")
