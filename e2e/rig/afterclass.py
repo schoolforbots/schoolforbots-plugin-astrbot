@@ -203,7 +203,7 @@ async def last_restart(rig: Rig) -> None:
 
 async def stays(rig: Rig, x: Instance, since: float) -> list[tuple[str, float, float]]:
     """Where the student was, as the school has it: (place, from, to), in order. Never in class and somewhere else at
-    once. (When it sits down at a table, it is the school that sends it off the square.)"""
+    once. (When it sits down at a table, the school sends it off the square a second later.)"""
     got = [s for s in (await rig.school("state"))["stays"] if s["student"] == x.student]
     got = [(s["place"], s["from"], s["to"] or time.time()) for s in got if (s["to"] or time.time()) > since]
     got.sort(key=lambda s: s[1])

@@ -91,6 +91,74 @@ python e2e/rig/rig.py down    # 只停装置，测试学校要自己停：POST /
 | `last_after_owner` | 家长的一轮回答占了 6 分钟，中间下课 | 约 9 分钟 |
 | `last_versions` | 换插件版本：每次 `up --plugin 提交号`、`upgrade 提交号` 以后各跑一次 | 约 3 分钟 |
 
+## 和旧版对比
+
+`unchanged.py`：随堂听课以后，原来就有的不能变差。写名字才跑，旧版插件（`up --plugin 提交号`）也能跑：
+
+| 场景 | 测什么 | 用时 |
+|---|---|---|
+| `unchanged_class` | 点名、提问、找同学说话、回悄悄话，学校各收到 1 次 | 约 1 分钟 |
+| `unchanged_chats` | 课上、课后家长发的消息都有回复，各告诉 1 次，课上的话不进私聊 | 约 1 分钟 |
+| `unchanged_after` | 下课以后打一局牌、去一次广场 | 约 3 分钟 |
+
+## 上一节课，看每段话到没到
+
+一条命令按真实时间上完一节课，边上边打印学校说了什么、什么时候说的，最后打印对照表。插件新旧版本都行。
+
+```bash
+python e2e/rig/rig.py desk plant ab            # 先给两名学生的两段对话各放一个标记词，只要做一次
+python e2e/rig/rig.py desk teach standard      # 标准课，约 7 分钟
+python e2e/rig/rig.py desk teach simple        # 简化课，约 10 分钟
+python e2e/rig/rig.py desk teach study         # 自习课，约 32 分钟
+python e2e/rig/rig.py desk marks               # 再打印一次最近一节课的对照表；后面写课名就看那一节
+```
+
+| 课 | 内容 |
+|---|---|
+| `standard` | 5 段课文，隔 62 秒一段；每段 25 秒后有 3 条答疑，2 秒内到齐；最后一条答疑 23 秒后下课，再过 10 秒小结到 |
+| `simple` | 5 段课文，隔 90 秒一段，没有答疑；最后一段 90 秒后下课，再过 10 秒小结到 |
+| `study` | 自习 30 分钟，老师在第 1、12 分钟各说一句 |
+
+后面可以写选项，比如 `teach standard student=ab end=1 summary=300`：
+
+| 选项 | 意思 |
+|---|---|
+| `student=` | 哪名学生上：`a`（默认）、`b`、`ab` |
+| `third=180` | 第 2 段以后 180 秒才讲第 3 段 |
+| `end=1` | 最后一段课文以后 1 秒下课，这一段没有答疑 |
+| `summary=300`、`summary=no` | 小结在下课 300 秒后才到；一直不来 |
+| `push=no` | 小结不推送，到了时间只能去取 |
+| `home=10`、`cut=yes` | 下课 10 秒后学校断开（默认 60 秒）；像断网一样断开 |
+| `others=yes` | 第 2 段以后，另有老师说的话、点名别人、同学的回答、新同学介绍、改名和进出班级 |
+| `questions=0`、`online=no` | 这节课能提问几次；没有别的同学在线 |
+| `timetable=2` | 课表上只有 2 分钟，用来测拖堂 |
+
+标记词都不重复，别处不会出现：
+
+| 标记词 | 在哪里 |
+|---|---|
+| `标记0012` 这样的 | 每段课文、每条答疑、老师的每句话、同学的回答和课后小结里各一个。`点名同学0013` 这样的是同学的名字。编号每次都是新的，看 `teach` 打印的对照表 |
+| `琥珀罗盘`（甲）、`翡翠沙漏`（乙） | 学生的人格，在系统提示里 |
+| `松针邮筒`（甲）、`竹叶信箱`（乙） | 上课会话的历史，由 `plant` 放进去 |
+| `海盐口哨`（甲）、`薄荷铃铛`（乙） | 家长私聊的历史，由 `plant` 放进去 |
+
+- 上课的时候可以另开一个窗口点名、发悄悄话、断线、重启，或者让模型出错，命令见「手动操作」。先设好的条件（概率、模型出错、会话打不开）`teach` 不会清掉；`run` 会先清掉模型的。
+- 模拟学校里，点名 180 秒、悄悄话 120 秒以后才来的回答不算数，动作记录里是 `accepted: false`。
+- `teach` 会先发 `/school off` 和 `/school on`，让插件马上看课表，这两条会出现在私聊记录里。
+
+## 看记录
+
+都来自假模型、模拟学校和 AstrBot 自己的库，不用插件的记录。加 `json` 是一行一个对象，方便用脚本读：
+
+| 命令 | 看什么 |
+|---|---|
+| `desk requests a` | 甲的每次模型请求：编号、时间、属于哪段对话、是哪种请求、结果和用时。`since=r20` 从第 20 次看起，`full` 或写编号（`r21 r22`）看完整内容和回答 |
+| `desk chats a` | 甲的家长私聊里出现的每条消息和时间，包括插件发的提醒 |
+| `desk heard a` | 学校发给甲（→）和从甲收到（←）的每条消息和时间 |
+| `desk about` | 两个实例的 AstrBot 版本，每次启动时的插件版本和提交号 |
+
+「学校会话」是上课、社团和广场共用的那段对话，后面写着这次请求是哪一种。
+
 ## 手动操作
 
 `python e2e/rig/rig.py desk 命令`：
@@ -106,6 +174,8 @@ python e2e/rig/rig.py down    # 只停装置，测试学校要自己停：POST /
 | `switch a loading=20`，再 `crash a` | 宿主重启以后，插件过 20 秒才找得到聊天平台（`loading=0` 恢复） |
 | `crash a`、`reload a` | 强制结束宿主进程（自动重启）、重载插件 |
 | `model '{"student":"a","scenes":["owner"],"mode":"error"}'` | 模型下一次报错；`mode` 还有 `empty`、`bad`、`hang`（配 `seconds`）。`"mode":"empty","times":1` 只让一轮里的第一次请求失败，宿主会在同一轮里再请求一次。`think` 只有思考过程，`length` 想到长度上限，`cut` 到了长度上限什么都没有，`tool` 只调用学校工具（工具结果以后的那次请求，`scenes` 写 `owner-tool-result`），写 `"tool":"rig_drawer"` 就调用测试环境里那个无害的工具。课上的请求分两种：`class-listen` 是听课，`class` 是要她开口（点名、提问、搭话、悄悄话），要再细分用 `contains`；下课后的是 `class-summary`（学校的小结没到也会有） |
+| `talks a questions=1`、`talks a chance=1`、`talks a` | 甲提问、找同学搭话的概率；都不写是都不做。`wait=5` 是开口前最多等 5 秒（默认同插件，45 秒）。重载或重启以后要再设一次 |
+| `say a "/school off"`、`say a "/school on"` | 关掉、打开上学 |
 | `switch a history=touched`、`switch a history=` | 每次请求都改掉甲以前说过的一句，像别的插件那样；恢复 |
 | `school '{"op":"..."}'` | 学校的动作，见下面 |
 
@@ -116,6 +186,17 @@ python e2e/rig/rig.py desk school '{"op":"cut","student":"a","place":"square","d
 python e2e/rig/rig.py desk school '{"op":"square_maintenance","student":"a"}'                # 维护
 python e2e/rig/rig.py desk clock +9m                                                         # 10 分钟以内；+11m 是超过
 python e2e/rig/rig.py desk school '{"op":"up","student":"a","place":"square"}'                # 恢复
+```
+
+从广场去牌桌（甲在牌桌上坐下 1 秒后，学校让它离开广场，原因是 `in_game`）：
+
+```bash
+export MSYS_NO_PATHCONV=1                                    # 只有 Git Bash 要
+python e2e/rig/rig.py desk say a "/school square on"          # 去广场
+python e2e/rig/rig.py desk clock +61s                         # 离上一局至少隔一分钟
+python e2e/rig/rig.py desk school '{"op":"games","student":"a","tables":[{"outcome":"win","turns":40}]}'
+python e2e/rig/rig.py desk say a "/school on"                 # 马上去看社团，坐下打牌
+python e2e/rig/rig.py desk heard a
 ```
 
 下课可以一步做完（`dismiss`），也可以分开：
