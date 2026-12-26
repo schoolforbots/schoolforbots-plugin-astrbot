@@ -37,6 +37,7 @@ PROBE_S = 20.0
 SHUT_FOR = 600.0
 JUST_BEGUN = 2.0  # begun and out of time so soon: the model may not have been asked yet
 LOST_S = 120.0  # queued this long and the host never began it: it is not coming
+BUSY_S = 10.0  # the owner was answered so long ago: the host may still be going through what queued meanwhile
 FAILS_ALERT = 3
 KEEP_TURNS = 3600.0
 MIN_LEFT = 2.0
@@ -106,6 +107,8 @@ class SchoolSession:
         self._late: list[str] = []  # corrections for the next message, whatever it is about
         self._cut: list[Turn] = []  # stopped from outside with corrections: given or not, that is looked up
         self._misses = 0  # steps in a row the host never began
+        self._answers: dict[str, str] = {}  # to the owner, not known to be over: turn -> its conversation
+        self._busy_at = float("-inf")  # when the host last was busy with one, or began a step
         self._fails = 0
         self._shut_until = 0.0
         self._why: str | None = None
@@ -155,6 +158,25 @@ class SchoolSession:
         self._misses += 1
         if self._misses >= 2:
             self._shut(NOT_BEGUN)
+
+    async def _busy(self) -> bool:
+        """Whether the host is busy with an answer to the owner, or was a moment ago: what waits behind it says nothing
+        about the school conversation. The host's history has the end of a turn; `running` may say yes long after it.
+        One that ended since the last look may have ended just now."""
+        for turn_id, conv in list(self._answers.items()):
+            if not self.host.running(turn_id) or await self.host.result(conv, turn_id) is not None:
+                self._answers.pop(turn_id, None)
+            self._busy_at = self._clock()
+        return self._clock() - self._busy_at < BUSY_S
+
+    async def _look_for_lost(self) -> None:
+        """Steps that waited long enough and that the host never began, though nothing kept it from them."""
+        if await self._busy():
+            return
+        for t in self.turns.values():
+            if t.expired and not (t.reached or t.lost or t.patient) and self._clock() - t.at > LOST_S:
+                t.lost = True
+                self._missed()
 
     # ---- a turn
 
@@ -231,6 +253,8 @@ class SchoolSession:
             if left <= 0:
                 break
             await asyncio.wait({t.done}, timeout=min(POLL_S, left))
+            if self._answers and self._clock() - self._busy_at >= BUSY_S:
+                await self._busy()  # to know when the owner's answer ended
             # Thrown out by the host's lists or limits, or by another plugin: no word comes. Seen twice, to be sure.
             gone = gone + 1 if not t.done.done() and self.host.refused(t) else 0
             if gone >= 2:
@@ -254,6 +278,8 @@ class SchoolSession:
         if t is None:
             return False
         t.reached, t.began = True, self._clock()
+        self._answers.clear()  # one turn at a time in this chat
+        self._busy_at = self._clock()
         return not t.expired
 
     def done(self, turn_id: str, reason: str, text: str, told: bool = True) -> None:
@@ -291,10 +317,8 @@ class SchoolSession:
             left = until() - self._clock()
         if left < MIN_LEFT:
             return Unsaid(False)
-        for t in self.turns.values():
-            if t.expired and not (t.reached or t.lost or t.patient) and self._clock() - t.at > LOST_S:
-                t.lost = True
-                self._missed()
+        if purpose != LISTEN:  # it comes every minute: others would be given up sooner than without it
+            await self._look_for_lost()
         if self._why is not None and self._clock() < self._shut_until:
             return Unsaid(False)
         try:
@@ -379,7 +403,11 @@ class SchoolSession:
     # ---- what goes along
 
     async def settle(self, conv: str, current: str | None = None) -> None:
-        """Claims of this conversation whose turn ended without word (a restart, stopped by another plugin)."""
+        """Claims of this conversation whose turn ended without word (a restart, stopped by another plugin). `current`:
+        the turn that begins in it, a step at school or an answer to the owner."""
+        if current is not None and current not in self.turns:
+            self._answers = {i: c for i, c in self._answers.items() if c != conv}  # those before it are over
+            self._answers[current] = conv
         if (self.diary.data["carried"] or {}).get("turn") not in (None, current):
             await self.settle_plays()
         for turn_id in self.diary.claimed_turns(conv) - {current}:

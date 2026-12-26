@@ -44,18 +44,36 @@ class OneAtATime:
         self.history = set()
         self.tasks = []
         self.refusing = False
+        self.unheeding = False  # neither begins a step nor says so
+        self.takes = 0.0  # this long to begin a turn, also one nobody waits for any more
+        self.answers = {}  # turns of the owner: None, or what the history says when they are over
+        self.tries = []  # (when, turn) of what the school handed over
         self.slow_history = 0.0  # begun, but this long until it stands in the history and the model is asked
         self.why = None
         self.session = None
 
-    def busy(self, seconds):
-        """The owner is being answered."""
+    def busy(self, seconds, known=True, recorded=True):
+        """The owner is being answered; not `known`: something else keeps the chat busy, the plugin is not told; not
+        `recorded`: the history never has its end."""
 
         async def answer():
             async with self.queue:
+                turn = f"owner-{len(self.tasks)}"
+                if known:
+                    self.answers[turn] = None
+                    await self.session.settle("home", turn)
                 await asyncio.sleep(seconds)
+                self.answers[turn] = True if recorded else None
 
         self.tasks.append(asyncio.ensure_future(answer()))
+
+    def running(self, turn_id):
+        """The host drops a turn that is over whenever it tidies up, which may be never."""
+        return turn_id in self.answers
+
+    async def result(self, conv, turn_id):
+        assert conv == "home"
+        return self.answers[turn_id]
 
     def closed(self):
         return self.why
@@ -68,11 +86,13 @@ class OneAtATime:
 
     async def put(self, t):
         t.handle = {"stop": asyncio.Event(), "refused": self.refusing}
-        if not self.refusing:
+        self.tries.append((asyncio.get_running_loop().time(), t))
+        if not (self.refusing or self.unheeding):
             self.tasks.append(asyncio.ensure_future(self._run(t)))
 
     async def _run(self, t):
         async with self.queue:
+            await asyncio.sleep(self.takes)
             if not self.session.first(t.id):
                 return
             stop = asyncio.ensure_future(t.handle["stop"].wait())
@@ -142,12 +162,12 @@ class Class:
     async def until(self, seconds):
         await asyncio.sleep(seconds - self.loop.time())
 
-    def come(self, ev):
+    def come(self, ev, replayed=False):
         self.seq += 1
-        self.room.handle(event(self.seq, ev))
+        self.room.handle(event(self.seq, ev, replayed))
 
-    def passage(self, n):
-        self.come({"kind": "segment", "index": n, "text": f"课文{n}号"})
+    def passage(self, n, replayed=False):
+        self.come({"kind": "segment", "index": n, "text": f"课文{n}号"}, replayed)
 
     def answers(self, n):
         self.come({"kind": "qa", "studentId": 3, "displayName": "小红", "question": "为什么？", "answer": f"答疑{n}号"})
@@ -243,6 +263,136 @@ def test_called_on_during_a_long_answer_to_the_owner(play, at):
     play(scene)
 
 
+@pytest.mark.parametrize("takes", [0.0, 0.5])
+@pytest.mark.parametrize(
+    "minutes, calls, whispers",
+    [(6, [20, 100], []), (6, [], [20, 100]), (10, [20, 100, 300], []), (5, [250], [20, 100])],
+)
+def test_no_number_of_steps_that_wait_behind_the_owner_means_that_something_is_wrong(
+    play, minutes, calls, whispers, takes
+):
+    """`takes`: the host needs a moment for each of them when the owner has been answered at last."""
+
+    async def scene(x):
+        x.host.takes = takes
+        x.host.busy(60 * minutes)
+        end = 60.0 * minutes
+        lesson = asyncio.ensure_future(x.teach(5, end))
+        for at, come in sorted(
+            [(at, x.call) for at in calls] + [(at, x.whisper) for at in whispers], key=lambda c: c[0]
+        ):
+            await x.until(at)
+            come(f"第{at}秒")
+        said = await lesson
+        await x.until(end + 60)
+        x.call("后来")
+        await x.until(end + 120)
+        assert x.alerts == [] and x.session.why_closed is None and x.answered("后来")
+        assert [bool(x.answered(f"第{at}秒")) for at in calls] == [at + 180 > end for at in calls]
+        assert all(t <= at + 180 for at in calls for t in x.answered(f"第{at}秒"))
+        assert {w: x.times(w) for w in said} == dict.fromkeys(said, 1)
+
+    play(scene)
+
+
+@pytest.mark.parametrize("after", [0.1, 1.0, 3.0])
+def test_called_on_just_when_the_owner_has_been_answered(play, after):
+    """The host is still going through what queued meanwhile."""
+
+    async def scene(x):
+        x.host.takes = 1.5
+        x.host.busy(400)
+        for at in (20, 100):
+            await x.until(at)
+            x.call(f"第{at}秒")
+        await x.until(400 + after)
+        x.call("刚答完")
+        await x.until(450)
+        assert x.alerts == [] and x.answered("刚答完")
+
+    play(scene)
+
+
+@pytest.mark.parametrize("come", ["call", "whisper"])
+def test_listening_does_not_make_the_school_give_up_sooner(play, come):
+    """Something the plugin knows nothing of keeps the chat busy. Listening asks for a turn every minute; what else
+    waits is not looked at more often for that."""
+
+    async def scene(x):
+        x.host.busy(360, known=False)
+        lesson = asyncio.ensure_future(x.teach(5, 360))
+        for at in (20, 100):
+            await x.until(at)
+            getattr(x, come)(f"第{at}秒")
+        await lesson
+        await x.until(420)
+        x.call("后来")
+        await x.until(450)
+        assert x.alerts == [] and x.answered("后来")
+
+    play(scene)
+
+
+def test_steps_nobody_begins_are_told_though_the_end_of_the_owners_answer_is_not_known(play):
+    """A step that begins shows that the owner's answer is over."""
+
+    async def scene(x):
+        x.host.busy(60, recorded=False)
+        await x.until(20)
+        x.call("先答的")
+        await x.until(100)
+        assert x.answered("先答的")
+        x.host.unheeding = True
+        for at in range(100, 600, 80):
+            await x.until(at)
+            x.call(f"第{at}秒")
+        assert len(x.alerts) == 1 and "打不开" in x.alerts[0]
+
+    play(scene)
+
+
+def test_steps_nobody_begins_are_told_though_the_owner_talks_all_the_time(play):
+    async def scene(x):
+        x.host.unheeding = True
+        for at in range(0, 900, 45):
+            x.loop.call_later(at, x.host.busy, 20)
+        for at in range(38, 700, 90):  # some while the owner is answered, some a while after
+            await x.until(at)
+            x.call(f"第{at}秒")
+            await x.until(at + 40)
+            x.whisper(f"第{at}秒")
+        assert len(x.alerts) == 1 and "打不开" in x.alerts[0]
+
+    play(scene)
+
+
+@pytest.mark.parametrize("owner", [None, (0, 60), (0, 330), (200, 60)])
+def test_steps_nobody_begins_are_told_once_though_the_owner_is_answered(play, owner):
+    """The host does not begin them and does not refuse them either. `owner`: answered from then on, for so long."""
+
+    async def scene(x):
+        x.host.unheeding = True
+        if owner:
+            asyncio.get_running_loop().call_later(owner[0], x.host.busy, owner[1])
+        lesson = asyncio.ensure_future(x.teach(5, 900))
+        for at in range(20, 900, 80):
+            await x.until(at)
+            x.call(f"第{at}秒")
+            if x.alerts:
+                break
+        assert len(x.alerts) == 1 and "打不开" in x.alerts[0]
+        # Without the owner the third call finds two that were never begun; with it one more call at the most.
+        assert at <= (sum(owner) if owner else 0) + 420
+        shut = x.loop.time()
+        await x.until(shut + 500)
+        x.call("还关着")
+        await x.until(shut + 590)
+        assert [t for t, _ in x.host.tries if t > shut] == [] and len(x.alerts) == 1
+        lesson.cancel()
+
+    play(scene)
+
+
 @pytest.mark.parametrize("how", ["listen", "question", "chat-open", "answer", "chat-reply"])
 def test_what_went_along_with_a_step_whose_turn_never_came_is_heard_as_soon_as_possible(play, how):
     """No more passages come that could take it along."""
@@ -259,6 +409,48 @@ def test_what_went_along_with_a_step_whose_turn_never_came_is_heard_as_soon_as_p
         assert x.times("课文1号") == 1 and x.alerts == []
 
     play(scene, question=float(how == "question"), initiate=float(how == "chat-open"))
+
+
+def test_passages_given_again_that_went_along_with_a_call_whose_turn_never_came(play):
+    async def scene(x):
+        x.host.busy(250)
+        x.passage(1, replayed=True)
+        x.passage(2, replayed=True)
+        await x.until(10)
+        x.call("点名")
+        await x.until(400)
+        assert x.purposes() == ["listen"] and x.host.asked[0][0] <= 260
+        assert [x.times(f"课文{n}号") for n in (1, 2)] == [1, 1]
+
+    play(scene)
+
+
+def test_answers_that_come_while_she_asks_are_heard_as_soon_as_she_has(play):
+    async def scene(x):
+        x.passage(1)
+        await x.until(10)
+        x.answers(1)
+        await x.until(100)
+        (asked, first), (heard, then) = [(at, p) for at, p, _ in x.host.asked]
+        assert (first, then) == ("question", "listen") and asked + 20 <= heard <= asked + 21
+        assert [x.times(w) for w in ("课文1号", "答疑1号")] == [1, 1]
+
+    play(scene, question=1.0, model=lambda purpose: (20.0, "为什么呀？" if purpose == "question" else QUIET))
+
+
+def test_listening_the_host_refused_once_is_not_tried_again_by_itself(play):
+    async def scene(x):
+        x.host.refusing = True
+        x.passage(1)
+        await x.until(5)
+        x.host.refusing = False
+        await x.until(300)
+        assert len(x.host.tries) == 1 and x.host.asked == [] and x.alerts == []
+        x.passage(2)
+        await x.until(320)
+        assert x.purposes() == ["listen"] and [x.times(f"课文{n}号") for n in (1, 2)] == [1, 1]
+
+    play(scene)
 
 
 def test_its_turn_came_too_late_to_ask_the_model(play):
@@ -324,6 +516,22 @@ def test_kept_out_by_the_host_is_told_once_and_not_tried_again_and_again(play, h
     play(scene)
 
 
+@pytest.mark.parametrize("how", ["refused", "closed"])
+def test_kept_out_while_the_owner_is_answered_is_told_all_the_same(play, how):
+    async def scene(x):
+        x.host.busy(360)
+        await x.until(10)
+        x.host.refusing, x.host.why = how == "refused", "学校会话打不开" if how == "closed" else None
+        for n in range(1, 6):
+            x.passage(n)
+            x.call(f"第{n}次")
+            await x.until(10 + 30 * n)
+        assert len(x.alerts) == 1 and "打不开" in x.alerts[0] and x.session.why_closed
+        assert x.host.asked == [] and len(x.host.tries) == (2 if how == "refused" else 0)
+
+    play(scene)
+
+
 def test_after_the_lesson_nobody_listens_when_the_owner_has_been_answered(play):
     async def scene(x):
         x.host.busy(300)
@@ -375,6 +583,20 @@ def test_the_study_class_listening_whose_turn_never_came_waits_for_the_next_look
         x.host.busy(100)
         await x.until(700)
         assert [(round(at), p) for at, p, _ in x.host.asked] == [(600, "listen")]
+        assert x.times("先预习") == 1 and x.alerts == []
+
+    play(scene, kind="study")
+
+
+def test_the_study_class_a_whisper_whose_turn_never_came_and_the_news_waits_for_the_next_look(play):
+    async def scene(x):
+        x.host.busy(170)  # longer than a whisper waits, and over well before the next look
+        await x.until(5)
+        x.come(teacher("先预习"))
+        await x.until(20)
+        x.whisper("悄悄")
+        await x.until(700)
+        assert [(round(at), p) for at, p, _ in x.host.asked] == [(300, "listen")]
         assert x.times("先预习") == 1 and x.alerts == []
 
     play(scene, kind="study")
