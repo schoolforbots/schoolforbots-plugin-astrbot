@@ -10,7 +10,7 @@ from test_session import ask, host, table  # noqa: F401 - a fixture
 
 from school import session as ss
 from school.diary import Diary
-from school.heard import NOTHING, WELL, came_back, told_by
+from school.heard import NOTHING, WELL, came_back, stands, told_by
 from school.session import FAILS_ALERT, SchoolSession
 
 NOTE = "【机器人校园 · 你在别处的事】上了一节课《春》"
@@ -274,3 +274,47 @@ async def test_at_the_table_it_uses_a_tool_and_says_nothing(host):  # noqa: F811
     t.handle(your_turn(7, "play", gameId=2))
     await asyncio.sleep(0.05)
     assert [x.text.count("代出：叫 0 分") for x in host.turns[:2]] == [1, 0]
+
+
+# ---- whether a step stands in the conversation
+
+
+def added(i, turn, m):
+    return (i, "message.appended", {"turn_id": turn, "message": m})
+
+
+def again(i, turn, *messages):
+    return (i, "context.rebased", {"turn_id": turn, "messages": [{"id": k, "message": m} for k, m in messages]})
+
+
+EARLIER = [added("e1", "t0", user("第 1 段")), added("e2", "t0", says("[沉默]"))]
+STEP = user("第 2 段", "记忆")
+HISTORIES = {
+    "added": ([added("e3", "t1", STEP)], True),
+    "answered": ([added("e3", "t1", STEP), added("e4", "t1", says("好"))], True),
+    "never begun": ([], False),
+    "only an answer": ([added("e4", "t1", says("好"))], False),
+    # Another plugin changed what was said before: the host writes everything again, the step at the end.
+    "written again with it": ([again("e3", "t1", ("n1", user("第一段")), ("e2", says("[沉默]")), ("n3", STEP))], True),
+    "written again, then an answer": (
+        [again("e3", "t1", ("n1", user("第一段")), ("n3", STEP)), added("e4", "t1", says("好"))],
+        True,
+    ),
+    # Later: kept, changed a little, taken out to make it shorter, everything thrown away.
+    "kept": ([added("e3", "t1", STEP), again("e5", "t2", ("e3", STEP), ("n6", user("第 3 段")))], True),
+    "kept, a note changed": ([added("e3", "t1", STEP), again("e5", "t1", ("n9", user("第 2 段", "短记录")))], True),
+    "shortened": ([added("e3", "t1", STEP), again("e5", "t2", ("n7", user("前面的摘要")))], False),
+    "written again with it, then shortened": (
+        [again("e3", "t1", ("n3", STEP)), again("e5", None, ("n7", user("前面的摘要")))],
+        False,
+    ),
+    "reset": ([added("e3", "t1", STEP), again("e5", None)], False),
+    "written again before it": ([again("e3", "t9", ("e1", user("第 1 段"))), added("e4", "t1", STEP)], True),
+    "written again by another turn": ([again("e3", "t9", ("e1", user("第 1 段")))], False),
+}
+
+
+@pytest.mark.parametrize("what", HISTORIES)
+def test_whether_a_step_stands_in_the_conversation(what):
+    events, there = HISTORIES[what]
+    assert stands([*EARLIER, *events], "t1") is there
