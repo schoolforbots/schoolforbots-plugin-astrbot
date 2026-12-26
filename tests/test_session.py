@@ -650,3 +650,29 @@ async def test_a_step_that_begins_shows_that_the_others_only_waited(host, monkey
     host.begin(host.turns[0])
     assert await ask(host) == "好的"
     assert host.alerts == [] and host.session.why_closed is None and not any(t.lost for t in host.turns)
+
+
+async def test_a_message_back_to_her_does_not_look_for_lost_steps(host, monkeypatch):
+    """Steps the host never began are counted when the next step in class comes, not when a lesson's last message or a
+    game's result goes back."""
+    monkeypatch.setattr(ss, "MIN_LEFT", 0.0)
+    for _ in range(2):
+        host.plan = ["queue"]
+        await ask(host, seconds=0.02)
+    host.skip += ss.LOST_S + 10
+    from school.lastmessage import LastMessage
+
+    await LastMessage(host.session, host.diary, kind="课后小结").send(_over(host))
+    assert host.turns[-1].text.startswith("【机器人校园 · 课后】") and host.diary.item("lesson:7")["back"]["done"]
+    assert host.alerts == [] and not any(t.lost for t in host.turns)
+
+
+async def test_a_message_not_wanted_any_more_never_begins(host):
+    """The host comes to it between two looks whether it is still wanted."""
+    host.plan, wanted = ["queue"], [True]
+    turn = asyncio.ensure_future(host.session.turn("课后", 5, kind="k", patient=True, drop=lambda begun: not wanted[0]))
+    await asyncio.sleep(0.03)
+    wanted[0] = False
+    assert host.begin(host.turns[0]) is False and not host.turns[0].reached
+    a = await turn
+    assert a.reason == "dropped" and not a.handed and host.stopped == []

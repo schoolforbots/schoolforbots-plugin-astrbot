@@ -109,6 +109,11 @@ class _Link:
 
     # ---- public
 
+    @property
+    def welcomed(self) -> bool:
+        """The school let it in."""
+        return self._welcomed
+
     async def run(self) -> LinkEnd:
         """Connect, talk until the connection ends, and say how it ended. Never raises (except when cancelled)."""
         own = self._session is None

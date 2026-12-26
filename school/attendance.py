@@ -36,8 +36,11 @@ MIN = 60.0
 HOUR = 60 * MIN
 # After the doors open, each plugin waits a random part of this before going in: everyone computes the same second.
 DOOR_SPREAD = 60.0
+# Cut off when the timetable says the lesson is over: the teacher may still go on for so long.
+CUT_WAIT = 5 * MIN
 # Time to go in, but still at the Dou Dizhu table or on the square: look again this often until it has left there.
 ELSEWHERE_POLL = 5.0
+ROOMS = 4  # so many classrooms are kept: each may have something the student has not been given yet
 
 REPLACED_TEXT = "同一个学生在别处也连上了学校，这台 AstrBot 这节课先不去了。是不是开了两个 AstrBot？"
 UNAUTHORIZED_TEXT = "学校不认这把钥匙了（可能换过钥匙）。用 /school key-reset 换一把。"
@@ -106,7 +109,7 @@ class Attendance:
         self._sleep_fn = sleep
         self.status = AttendanceStatus(updated_at=clock())
         self.room: Any = None  # the classroom of the lesson going on, if any
-        self.last_room: Any = None  # the classroom of the latest lesson, kept after it ends
+        self._rooms: list[Any] = []  # the classrooms of the latest lessons, kept after they end
         self._stopped = False
         self._task: asyncio.Task | None = None
         self._link: Any = None
@@ -168,6 +171,17 @@ class Attendance:
         if self._stopped:
             return None
         return self._doors
+
+    def room_of(self, act: str) -> Any:
+        """The latest classroom of this lesson, also after its end; None when the plugin was not there."""
+        rooms = [*self._rooms, self.room]
+        return next((r for r in reversed(rooms) if getattr(r, "act", None) == act), None)
+
+    @property
+    def summary_comes(self) -> str | None:
+        """The lesson whose summary the school is about to send to the classroom the student is still in."""
+        there = self._link is not None and getattr(self._link, "welcomed", False)
+        return getattr(self.room, "act", None) if there and getattr(self.room, "summary_comes", False) else None
 
     def _where_else(self) -> str | None:
         try:
@@ -261,6 +275,8 @@ class Attendance:
         s = self.store.load()
         if s is not None and s.add_summary(dict(summary)):
             self._save(s)
+            if self._wake is not None and self.room is not None:  # no need to go back to that lesson any more
+                self._wake.set()
             if self._on_summary is not None:
                 try:
                     self._on_summary(summary)
@@ -399,6 +415,10 @@ class Attendance:
         mine = me.get("weekendStudy")
         school = cal.get("weekendStudy")
         weekend = (school if isinstance(school, bool) else True) and (mine if isinstance(mine, bool) else True)
+        back = self._back_to(slot, cal, now)
+        if back is not None:
+            await self._go_in(key, back)
+            return 0 if self._hint is not None else MIN
         w = next_lesson(now, slot, {**cal, "weekendStudy": weekend})
         if w is None:
             self._doors = None
@@ -440,20 +460,46 @@ class Attendance:
             await self._nap(ELSEWHERE_POLL)
         if self._stopped:
             return MIN
+        if not await self._go_in(key, win):
+            return MIN if self._stopped else 10 * MIN
+        if self._hint is not None:
+            return 0
+        if self._diary is None or not self._diary.without_summary():  # else they are fetched by themselves
+            await self.fetch_summaries()
+        return MIN
+
+    async def _go_in(self, key: str, win: _Win) -> bool:
+        """False: its conversation cannot be opened, or the plugin stops."""
         why = await self._can_open() if self._can_open is not None else None
         if why:
             self._doors = None
             self._set("not-herself", why)
-            return 10 * MIN
+            return False
         if self._stopped:
-            return MIN
+            return False
         if self._diary is not None:
             self._diary.settle_square()  # told before its first step in class
         await self.attend(key, win)
-        if self._hint is not None:
-            return 0
-        await self._fetch_missed_summaries(key)
-        return MIN
+        return True
+
+    def _back_to(self, slot: str, cal: dict, now: float) -> _Win | None:
+        """The timetable says it is over, but the student was cut off before it heard so (the plugin was loaded again):
+        back to that lesson while it may still go on."""
+        o = self._diary.lesson_unfinished() if self._diary is not None else None
+        if o is None or o.get("away") or now >= max(o["cut"], o["ends"]) + CUT_WAIT:
+            return None
+        w = next_lesson(o["ends"] - 1, slot, {**cal, "weekendStudy": True})
+        win = _Win.of(w) if w is not None else None
+        return win if win is not None and abs(win.ends_at - o["ends"]) < MIN else None
+
+    def _is_over(self, room: Any, win: _Win, cut: float | None) -> bool:
+        """Not connected: whether there is any reason to go back to this lesson."""
+        t = self._clock()
+        if cut is None or getattr(room, "dismissed", False):  # never got in, or heard its end
+            return t >= win.ends_at + 2 * MIN
+        if self._diary is not None and self._diary.open_lesson is None:  # its summary came
+            return t >= win.ends_at
+        return t >= max(cut, win.ends_at) + CUT_WAIT
 
     async def attend(self, key: str, win: _Win) -> None:
         """One lesson: reconnect by the rules until it is over or the school says not to come back."""
@@ -474,8 +520,12 @@ class Attendance:
         room = self._make_classroom(student, send=send, on_summary=self.save_summary)
         if hasattr(room, "ends_at"):
             room.ends_at = win.ends_at
-        self.room = self.last_room = room
+        self.room = room
         failures = 0
+        o = self._diary.open_lesson if self._diary is not None else None
+        mine = o is not None and abs(o["ends"] - win.ends_at) < MIN  # the plugin was loaded again meanwhile
+        cut: float | None = o["cut"] if o and mine else None  # since when it is cut off; None: it was not in yet
+        away = False  # it does not go back by itself
         try:
             while not self._stopped:
                 self._set("in-class", "在上课", win.starts_at)
@@ -486,7 +536,9 @@ class Attendance:
                 finally:
                     self._link = None
                 if end.welcomed:
-                    failures = 0
+                    failures, cut = 0, self._clock()
+                    if self._diary is not None:
+                        self._diary.lesson_cut()
                 # The plugin stopped (unloaded, reloaded): write nothing, or an old state could be written back.
                 if self._stopped:
                     return
@@ -517,14 +569,20 @@ class Attendance:
                                     )
                                 )
                                 continue
-                            # A later lesson (the school changed the time): plan again from it.
+                            # A later lesson (the school changed the time, or this one is over): plan again from it.
                             self._hint = nxt
+                            o = self._diary.open_lesson if self._diary is not None else None
+                            if o is not None and cut is not None:
+                                self._diary.lesson_over(o["session"])
                             return
-                        if self._clock() >= win.ends_at:
+                        if self._clock() >= win.ends_at and (cut is None or getattr(room, "dismissed", True)):
                             return
                         failures += 1
                         await self._nap(backoff_ms(failures, self._rand) / 1000 + (0 if end.welcomed else 20))
+                        if self._is_over(room, win, cut):
+                            return
                         continue
+                    away = reason in ("replaced", "suspended", "expelled", "on_break", "maintenance")
                     if reason == "replaced":
                         self._hold(student, win.ends_at + MIN, REPLACED_TEXT)
                         self._set("replaced", REPLACED_TEXT)
@@ -567,7 +625,7 @@ class Attendance:
                         self._set("maintenance", message)
                         return
                 # Network loss or the school restarting: reconnect, waiting longer each time, resuming the lesson.
-                if self._clock() >= win.ends_at + 2 * MIN:
+                if self._is_over(room, win, cut):
                     return
                 failures += 1
                 self._set("offline", await self._offline_message(failures, "连接断了"))
@@ -575,20 +633,34 @@ class Attendance:
                 if end.retry_after is not None:
                     wait = max(wait, end.retry_after)
                 await self._nap(wait)
+                if cut is not None and self._is_over(room, win, cut):
+                    return
         finally:
             self.room = None
+            if getattr(room, "act", None) is not None:
+                self._rooms = [*self._rooms, room][-ROOMS:]
             with contextlib.suppress(Exception):
                 room.stop()
-            if self._diary is not None and not self._stopped:  # stopped by a reload: it will be back
-                self._diary.leave("class")
+            if self._diary is not None:
+                self._diary.lesson_cut(away=away)
+                if not self._stopped:  # stopped by a reload: it will be back
+                    self._diary.leave("class")
 
     def _hold(self, student: Any, until: float, reason: str) -> None:
         if student is not None:
             student.hold = {"until": until, "reason": reason}
             self._save(student)
 
-    async def _fetch_missed_summaries(self, key: str) -> None:
+    def kept_summary(self, act: str) -> dict | None:
+        """The summary of a lesson that is on this machine already."""
+        s = self.store.load()
+        return next((x for x in s.summaries if f"lesson:{x.get('sessionId')}" == act), None) if s is not None else None
+
+    async def fetch_summaries(self) -> None:
         """Summaries the class connection did not deliver (offline at dismissal): fetch the latest few."""
+        key = self.store.get_key()
+        if not key or self._stopped:
+            return
         try:
             r = await self.client.request("GET", "/v1/me/summaries", key=key, query={"limit": 3})
             student = self.store.load()
