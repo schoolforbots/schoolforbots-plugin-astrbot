@@ -220,6 +220,11 @@ class Instance:
         umo = f"webchat:FriendMessage:webchat!astrbot!{chat}"
         await self.api("/api/plug/astrbot_plugin_rig_switches/admin", {"umo": umo, "on": on, "who": who})
 
+    async def talking(self, on: bool, chat: str = "home") -> None:
+        """Whether the host answers anybody with a model at all. Off: it neither begins a turn nor refuses it."""
+        umo = f"webchat:FriendMessage:webchat!astrbot!{chat}"
+        await self.api("/api/plug/astrbot_plugin_rig_switches/talking", {"umo": umo, "on": on})
+
     async def talks(self, chance: float = 0, questions: float = 0, wait: float = 1) -> None:
         """How likely the student is to begin a chat with a classmate in class, and to ask a question (0 in every other
         scenario), and the longest it waits before."""
