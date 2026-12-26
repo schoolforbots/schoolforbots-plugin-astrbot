@@ -463,6 +463,58 @@ async def listen_timeouts(rig: Rig) -> None:
     await leave(rig, a)
 
 
+@scenario(
+    "listen_long_answer",
+    "课上家长的一轮回答占了 5 分钟：不提醒家长，答完 10 秒内开始听，讲过的各 1 次；中间和之后的点名都答上",
+    alone=True,
+)
+async def listen_long_answer(rig: Rig) -> None:
+    a = rig.a
+    await in_class(rig, a, title="家长聊了很久")
+    before, title = len(a.alerts()), rig.lesson_id
+    # Two requests in one turn, as the host waits three minutes for each.
+    await rig.model(student="a", scenes=["owner"], mode="tool", tool="rig_drawer", args={}, seconds=150, times=1)
+    await rig.model(student="a", scenes=["owner-tool-result"], seconds=150, times=1)
+    owner = asyncio.create_task(a.say("帮我慢慢查一件事", seconds=400))
+    try:
+        await until("家长那轮开始", lambda: rig.requests("a", "owner"), 20)
+        begun, texts = time.time(), []
+
+        async def at(seconds: float) -> None:
+            await asyncio.sleep(max(0.0, begun + seconds - time.time()))
+
+        for n in range(1, 6):
+            await at(60 * n - 55)
+            await passage(rig, n, f"占线时的第 {n} 段（{title}）。")
+            if n == 4:
+                await at(200)
+                await rig.school("call", student="a", callId="n1", question="占线时点到你？")
+            await at(60 * n - 30)
+            await answers(rig, f"占线时第 {n} 批")
+            texts += [f"占线时的第 {n} 段（{title}）", *three(f"占线时第 {n} 批")]
+        await owner
+    finally:
+        owner.cancel()
+    done = (await rig.requests("a", "owner-tool-result"))[-1]["replied"]
+    need(done - begun >= 299, f"家长那轮只有 {done - begun:.0f} 秒")
+    need(a.alerts()[before:] == [], f"提醒了家长：{a.alerts()[before:]}")
+
+    async def next_one():
+        return [r for r in await asked(rig, a) if r["ts"] >= done]
+
+    first = (await until("家长那轮以后她又听课了", next_one, 30))[0]["ts"]
+    numbers("家长那轮答完到她再听课", [first - done])
+    need(first - done <= 10, f"过了 {first - done:.1f} 秒才开始")
+    await said(rig, a, "answer", "callId", "n1", 20)
+    await at(360)
+    await rig.settled("a")
+    await each_once(rig, a, texts)
+    await rig.school("call", student="a", callId="n2", question="现在在听吗？")
+    await said(rig, a, "answer", "callId", "n2")
+    need(a.alerts()[before:] == [], f"提醒了家长：{a.alerts()[before:]}")
+    await leave(rig, a)
+
+
 @scenario("listen_away", "断线时讲的，补发后最迟跟下一段一起送到；课中重载、强制结束后，听过的不再送，没听完的只算一次")
 async def listen_away(rig: Rig) -> None:
     a = rig.a

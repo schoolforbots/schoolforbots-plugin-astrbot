@@ -64,6 +64,7 @@ python e2e/rig/rig.py down    # 只停装置，测试学校要自己停：POST /
 | `listen_stuck` | 听课的请求一直不返回，插件停掉它要多久 | 约 8 分钟 |
 | `listen_lesson` | 一节完整的课，数模型请求；旧版插件也能跑（`up --plugin 提交号`），用来对比 | 约 6 分钟 |
 | `listen_timeouts` | 五次听课都超时 | 约 7 分钟 |
+| `listen_long_answer` | 家长的一轮回答占了 5 分钟 | 约 7 分钟 |
 | `listen_study` | 自习课 | 约 26 分钟 |
 | `listen_shut_wait` | 课前会话打不开，恢复后自己回来 | 约 12 分钟 |
 
