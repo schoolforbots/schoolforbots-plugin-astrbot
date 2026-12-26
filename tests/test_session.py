@@ -637,3 +637,16 @@ async def test_shut_in_the_middle_of_a_lesson_and_open_again(host):
     finally:
         room.stop()
         monkey.undo()
+
+
+async def test_a_step_that_begins_shows_that_the_others_only_waited(host, monkeypatch):
+    """The owner's answer has just ended and the host begins the first of what queued behind it: the others may come
+    any moment, however long ago somebody last looked whether the owner is being answered."""
+    monkeypatch.setattr(ss, "MIN_LEFT", 0.0)
+    for _ in range(3):
+        host.plan = ["queue"]
+        await ask(host, seconds=0.02)
+    host.skip += ss.LOST_S + 10
+    host.begin(host.turns[0])
+    assert await ask(host) == "好的"
+    assert host.alerts == [] and host.session.why_closed is None and not any(t.lost for t in host.turns)
