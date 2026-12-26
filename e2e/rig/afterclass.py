@@ -201,6 +201,135 @@ async def last_restart(rig: Rig) -> None:
     await home(rig, a, b)
 
 
+async def stays(rig: Rig, x: Instance, since: float) -> list[tuple[str, float, float]]:
+    """Where the student was, as the school has it: (place, from, to), in order. Never in class and somewhere else at
+    once. (When it sits down at a table, it is the school that sends it off the square.)"""
+    got = [s for s in (await rig.school("state"))["stays"] if s["student"] == x.student]
+    got = [(s["place"], s["from"], s["to"] or time.time()) for s in got if (s["to"] or time.time()) > since]
+    got.sort(key=lambda s: s[1])
+    both = [
+        (p, q)
+        for i, p in enumerate(got)
+        for q in got[i + 1 :]
+        if q[1] < p[2] and p[0] != q[0] and "class" in (p[0], q[0])
+    ]
+    need(not both, f"{x.student}：在教室的时候也在别处：{both}")
+    print(f"  {x.student} 去过：{[(p, round(b - since), round(e - since)) for p, b, e in got]}", flush=True)
+    return got
+
+
+@scenario(
+    "last_unheard",
+    "过了课表的时间，最后一段还没听就重启（甲在下课前强制结束，乙在下课后重载），小结马上能取：先回教室补齐，再送一次",
+    alone=True,
+)
+async def last_unheard(rig: Rig) -> None:
+    a, b, title = rig.a, rig.b, "还没听就重启"
+    await in_class(rig, a, b, title=title, gist=summary_of(title), minutes=2, grace=600)
+    texts = [f"《{title}》的第 {n} 段" for n in (1, 2)]
+    at = await passage(rig, 1, f"{texts[0]}。")
+    for x in (a, b):
+        await answered(rig, await reached(rig, x, texts[0], at))
+    await sleep_until(await _table_over(a) + 10)
+    mark, begun = await rig.mark(), time.time()
+    await passage(rig, 2, f"{texts[1]}。")
+    await asyncio.sleep(1)
+    crash = asyncio.create_task(a.crash())
+    await rig.online(a, "class", 20, there=False)
+    await rig.school("dismissal")
+    await summary(rig, push=False)
+    need(not await steps(rig, b, mark), "重载以前已经听到了")
+    await asyncio.gather(crash, b.reload())
+    at = time.time()
+    got = await asyncio.gather(*(last(rig, x, at, 90, summary_of(title), mark) for x in (a, b)))
+    numbers("重新运行以后", [max(0.0, r["ts"] - at) for r in got])
+    await asyncio.sleep(75)
+    for x in (a, b):
+        await once(rig, x, [*texts, summary_of(title)])
+        need(len(await lasts(rig, x)) == 1, f"{x.student}：送了 {len(await lasts(rig, x))} 次")
+        await stays(rig, x, begun)
+    await home(rig, a, b)
+
+
+@scenario(
+    "last_one_place",
+    "拖堂，过了课表的时间，社团开着：重载插件（甲）、强制结束宿主（乙）以后只回教室，不上牌桌；下课以后照常去打牌",
+    alone=True,
+)
+async def last_one_place(rig: Rig) -> None:
+    a, b, title = rig.a, rig.b, "只在一处"
+    await in_class(rig, a, b, title=title, gist=summary_of(title), minutes=2, grace=600)
+    texts = [f"《{title}》的第 {n} 段" for n in (1, 2)]
+    at = await passage(rig, 1, f"{texts[0]}。")
+    for x in (a, b):
+        await answered(rig, await reached(rig, x, texts[0], at))
+    await sleep_until(await _table_over(a) + 10)
+    games = (await rig.school("state"))["games"]
+    for x in (a, b):
+        await rig.school("games", student=x.student, tables=[{"outcome": "win", "turns": 2}])
+    begun = time.time()
+    await asyncio.gather(a.reload(), b.crash())
+    for x in (a, b):
+        await rig.online(x, "class", 90)
+    await asyncio.sleep(60)
+    at = await passage(rig, 2, f"{texts[1]}。")
+    for x in (a, b):
+        await reached(rig, x, texts[1], at)
+        need([p for p, *_ in await stays(rig, x, begun)][-1] == "class", f"{x.student}：不在教室")
+        need(not [m for m in await rig.sent(x.student, "club") if m["ts"] > begun], f"{x.student}：上了牌桌")
+    await rig.school("dismissal")
+    at = await summary(rig)
+    for x in (a, b):
+        await last(rig, x, at, 15, summary_of(title))
+    await asyncio.sleep(5)
+    await home(rig, a, b)
+
+    async def played(x: Instance) -> bool:
+        return len((await rig.school("state"))["games"][x.student]) > len(games[x.student])
+
+    for x in (a, b):
+        await until(f"{x.student} 下课以后打完一局", lambda x=x: played(x), 400)
+        await rig.online(x, "club", 60, there=False)
+        need("club" in [p for p, *_ in await stays(rig, x, begun)], f"{x.student}：没有去社团")
+        await once(rig, x, [*texts, summary_of(title)])
+        need(len(await lasts(rig, x)) == 1, f"{x.student}：送了 {len(await lasts(rig, x))} 次")
+
+
+@scenario(
+    "last_from_table",
+    "一局没打完就上课了，这时关掉上学再打开：打完这局才进教室，中间讲的都补上；下课送一次",
+    alone=True,
+)
+async def last_from_table(rig: Rig) -> None:
+    a, title = rig.a, "打完再来"
+    await rig.home()
+    begun = time.time()
+    await rig.model(student="a", scenes=["club-play"], seconds=8)
+    await rig.games(a, {"outcome": "win", "turns": 5}, wait=False)
+    await until("到了牌桌", lambda: _at_table(rig), 60)
+    await rig.school("lesson", id=int(time.time()), title=title, gist=summary_of(title), minutes=30, grace=600)
+    texts = [f"《{title}》的第 {n} 段" for n in (1, 2)]
+    await passage(rig, 1, f"{texts[0]}。")
+    await a.go()
+    need(await _at_table(rig), "关掉再打开的时候，这局已经打完了")
+    await rig.online(a, "class", 120)
+    await rig.model("clear")
+    await asyncio.sleep(3)
+    await reached(rig, a, texts[1], await passage(rig, 2, f"{texts[1]}。"))
+    got = await stays(rig, a, begun)
+    need([p for p, *_ in got if p != "square"] == ["club", "class"], f"去过的地方不对：{got}")
+    await rig.school("dismissal")
+    await last(rig, a, await summary(rig), 15, summary_of(title))
+    await asyncio.sleep(10)
+    await once(rig, a, [*texts, summary_of(title)])
+    need(len(await lasts(rig, a)) == 1, f"送了 {len(await lasts(rig, a))} 次")
+    await home(rig, a)
+
+
+async def _at_table(rig: Rig) -> bool:
+    return bool((await rig.school("state"))["asked"].get("a"))
+
+
 @scenario("last_killed", "送到一半强制结束宿主或重载插件：重启后先查历史，每样在对话里正好一次", alone=True)
 async def last_killed(rig: Rig) -> None:
     a, b, title = rig.a, rig.b, "送到一半"

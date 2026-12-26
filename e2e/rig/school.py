@@ -49,6 +49,7 @@ def iso(at: float) -> str:
 class School:
     def __init__(self) -> None:
         self.log: list[dict] = []
+        self.stays: list[dict] = []  # every connection to a place: {"student", "place", "from", "to"} (None: still on)
         self.ws: dict[tuple[str, str], web.WebSocketResponse] = {}
         self.lesson: dict | None = None
         self.last_lesson: dict | None = None
@@ -451,11 +452,15 @@ async def socket(req: web.Request) -> web.WebSocketResponse:
     S.ws[(s, place)] = ws
     S.deaf.discard((s, place))
     S.note(s, place, "enter", True)
-    ok = await {"class": enter_class, "club": enter_club, "square": enter_square}[place](s, ws, hello)
-    if ok:
-        async for m in ws:
-            if m.type == WSMsgType.TEXT:
-                await incoming(s, place, ws, json.loads(m.data))
+    stay = {"student": s, "place": place, "from": time.time(), "to": None}
+    try:
+        if await {"class": enter_class, "club": enter_club, "square": enter_square}[place](s, ws, hello):
+            S.stays.append(stay)
+            async for m in ws:
+                if m.type == WSMsgType.TEXT:
+                    await incoming(s, place, ws, json.loads(m.data))
+    finally:
+        stay["to"] = time.time()
     if S.ws.get((s, place)) is ws:
         del S.ws[(s, place)]
     if not ws.closed:
@@ -892,6 +897,7 @@ async def ctl(req: web.Request) -> web.Response:
         out["asked"] = {k: bool(t.asked) for k, t in S.tables.items()}
         out["words"] = S.words
         out["class_chat"] = S.class_chat
+        out["stays"] = S.stays
     else:
         out = {"ok": False, "error": f"unknown op {op}"}
     return web.json_response(out)

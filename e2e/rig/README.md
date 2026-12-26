@@ -80,6 +80,9 @@ python e2e/rig/rig.py down    # 只停装置，测试学校要自己停：POST /
 | `last_alone` | 小结不来，或 5 分钟后才到 | 约 6 分钟 |
 | `last_cut` | 下课后断开，小结要自己去取 | 约 3 分钟 |
 | `last_restart` | 送之前重载插件或强制结束宿主 | 约 2 分钟 |
+| `last_unheard` | 最后一段还没听就重启，小结马上能取，教室还开着 | 约 5 分钟 |
+| `last_one_place` | 拖堂时重载插件或强制结束宿主，社团开着 | 约 9 分钟 |
+| `last_from_table` | 上课了还在牌桌上，关掉上学再打开 | 约 2 分钟 |
 | `last_killed` | 送到一半强制结束宿主或重载插件 | 约 3 分钟 |
 | `last_failed` | 第一次报错 | 约 4 分钟 |
 | `last_off` | 关掉上学，再打开 | 约 6 分钟 |
