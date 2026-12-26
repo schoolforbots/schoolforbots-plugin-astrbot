@@ -4,8 +4,11 @@
   persona  on | off (taken out of the system prompt) | unknown (there, but written so that it cannot be recognised)
   memory   on (between marks) | off | unknown (there, without marks)
   school   open | closed (only the student's school conversation cannot be opened: the owner's chats go on)
+  history  as it is | touched (at every request something said before is changed, as other plugins do)
   loading  0 | how many seconds after the start the host's chats can be found (read once, at the start)
 Set over HTTP: the owner's whole chat refused, as the host's blacklist does (`/session`).
+
+`/rig/stops-<student>.jsonl` has the time of every "stop" somebody asked the host for.
 """
 
 import json
@@ -38,6 +41,7 @@ class RigSwitches(Star):
     def __init__(self, context: Context, config=None):
         super().__init__(context)
         self._load_slowly(context, float(self._switch("loading", "0")))
+        self._write_down_stops()
         context.register_web_api(f"/{PLUGIN}/group", self.group_say, ["POST"], "测试：在群里说一句")
         context.register_web_api(f"/{PLUGIN}/session", self.set_session, ["POST"], "测试：让会话打不开或恢复")
         context.register_web_api(f"/{PLUGIN}/admin", self.set_admin, ["POST"], "测试：撤掉或恢复家长的管理员")
@@ -58,11 +62,30 @@ class RigSwitches(Star):
             find, until = context.get_platform_inst, time.monotonic() + seconds
             context.get_platform_inst = lambda name: find(name) if time.monotonic() >= until else None
 
+    @staticmethod
+    def _write_down_stops() -> None:
+        if hasattr(AstrMessageEvent, "_rig_set_extra"):
+            return
+        AstrMessageEvent._rig_set_extra = put = AstrMessageEvent.set_extra
+
+        def set_extra(event, key, value):
+            put(event, key, value)
+            if key == "agent_stop_requested" and value:
+                with Path(f"/rig/stops-{STUDENT}.jsonl").open("a", encoding="utf-8") as f:
+                    f.write(json.dumps({"ts": time.time(), "turn": event.get_extra("turn_id")}) + "\n")
+
+        AstrMessageEvent.set_extra = set_extra
+
     @filter.event_message_type(filter.EventMessageType.ALL, priority=1000000)
     async def shut_school(self, event: AstrMessageEvent):
         """What the plugin asks in the school conversation never begins. Nothing else is touched."""
         if getattr(event, "source_id", None) == SCHOOL_PLUGIN and self._switch("school", "open") == "closed":
             event.stop_event()
+
+    @filter.llm_tool(name="rig_drawer")
+    async def drawer(self, event: AstrMessageEvent):
+        """看看抽屉里有什么。只在测试环境里有。"""
+        return "抽屉里有一把尺子。"
 
     @filter.on_llm_request()
     async def shape_request(self, event: AstrMessageEvent, req):
@@ -73,6 +96,11 @@ class RigSwitches(Star):
                 if p.get("name") == pid and p.get("prompt"):
                     other = " ".join(p["prompt"]) if persona == "unknown" else ""
                     req.system_prompt = (req.system_prompt or "").replace(p["prompt"], other)
+        if self._switch("history", "") == "touched":
+            for m in req.contexts or []:
+                if m.get("role") == "assistant" and isinstance(m.get("content"), str | list):
+                    m["content"] = f"（改过 {uuid.uuid4().hex[:6]}）"
+                    break
         text = f"你记得家长最喜欢的暗号是{WORDS[STUDENT]}。"
         if memory == "on":
             text = f"<sfb-memory>{text}</sfb-memory>"
@@ -100,15 +128,18 @@ class RigSwitches(Star):
         return json_response({"status": "ok"})
 
     async def set_talks(self):
-        """How likely the student is to begin a chat in class (the plugin's own setting), and then without a wait."""
+        """How likely the student is to begin a chat in class, and to ask (`questions`): the plugin's own settings.
+        `wait`: the longest wait before it, else hardly any."""
         from astrbot.api.web import json_response, request
 
         body = await request.json(default={})
         star = self.context.get_registered_star("astrbot_plugin_schoolforbots").star_cls
         star.config["class"]["initiate_chance"] = float(body.get("chance") or 0)
+        star.config["class"]["question_chance"] = float(body.get("questions") or 0)
+        speaks = body.get("chance") or body.get("questions")
         for name, module in list(sys.modules.items()):
             if name.endswith("astrbot_plugin_schoolforbots.school.classroom"):
-                module.DEFAULTS["max_delay"] = 1.0 if body.get("chance") else 45.0
+                module.DEFAULTS["max_delay"] = float(body.get("wait") or 1.0) if speaks else 45.0
         return json_response({"status": "ok"})
 
     async def crash(self):

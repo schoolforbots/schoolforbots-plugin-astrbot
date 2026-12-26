@@ -1,0 +1,607 @@
+"""Scenarios of a student who listens in class: it hears the lesson as it goes on, without speaking up. In real time:
+nothing here moves the clock, except to come back after the school conversation could not be opened."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+
+from kit import PERSONAS, Clock, Instance, Rig, need, new_text, until
+from scenarios import scenario
+
+HEAR, CALLED = "class-listen", "class"
+STUCK = "一句迟到的话"
+
+
+def words(r: dict) -> str:
+    """Everything in a request: what is new, and what the conversation has already."""
+    return "\n".join(m["text"] for m in r["messages"])
+
+
+async def steps(rig: Rig, x: Instance, since: int = 0) -> list[dict]:
+    """The student's steps in class, as the model got them."""
+    return [r for r in await rig.requests(x.student, since=since) if r["scene"].startswith("class")]
+
+
+async def asked(rig: Rig, x: Instance, since: int = 0) -> list[dict]:
+    """The same without the last message of a lesson: the one before may still come."""
+    return [r for r in await steps(rig, x, since) if r["scene"] in (HEAR, CALLED)]
+
+
+async def passage(rig: Rig, n: int, text: str) -> float:
+    """When the school sent it."""
+    at = time.time()
+    await rig.segment(n, text)
+    return at
+
+
+async def answers(rig: Rig, name: str, count: int = 3) -> float:
+    """The teacher answers so many classmates within two seconds; when the last one was sent."""
+    for i in range(count):
+        if i:
+            await asyncio.sleep(1.6 / (count - 1))
+        at = time.time()
+        who = {"studentId": 201, "displayName": "示例同学 #0201", "question": f"{name}第 {i + 1} 问"}
+        await rig.school("event", event={"kind": "qa", "askers": [who], "answer": f"{name}第 {i + 1} 答"})
+    return at
+
+
+def three(name: str) -> list[str]:
+    return [f"{name}第 {i} 答" for i in (1, 2, 3)]
+
+
+async def reached(
+    rig: Rig, x: Instance, what: str, at: float, seconds: float = 10, *, scene: str = HEAR, since: int = 0
+) -> dict:
+    """The first request of this kind that newly has `what`, not later than so many seconds after `at`."""
+
+    async def look():
+        return [r for r in await steps(rig, x, since) if r["scene"] == scene and what in new_text(r)]
+
+    r = (await until(f"{x.student} 在 {scene} 里得到「{what}」", look, max(1.0, at + seconds - time.time()) + 3))[0]
+    need(r["ts"] - at <= seconds, f"「{what}」过了 {r['ts'] - at:.1f} 秒才送到")
+    return r
+
+
+async def answered(rig: Rig, r: dict) -> float:
+    async def look():
+        return [x for x in await rig.requests(r["student"]) if x["request"] == r["request"] and x["replied"]]
+
+    return (await until("模型答完", look, 90))[0]["replied"]
+
+
+async def each_once(rig: Rig, x: Instance, texts: list[str], since: int = 0) -> None:
+    """Newly given in one request, and once in the whole conversation as the last request has it."""
+    got = await steps(rig, x, since)
+    for t in texts:
+        n = sum(t in new_text(r) for r in got)
+        need(n == 1, f"{x.student}：「{t}」新附了 {n} 次")
+        need(words(got[-1]).count(t) == 1, f"{x.student}：最后一次请求里「{t}」有 {words(got[-1]).count(t)} 次")
+
+
+async def heard(rig: Rig, x: Instance, since: int = 0) -> int:
+    return len([r for r in await steps(rig, x, since) if r["scene"] == HEAR])
+
+
+async def in_class(rig: Rig, *who: Instance, title: str, **more) -> None:
+    """In a lesson, and nothing left over from before that could come in between."""
+    await rig.home()
+    await rig.lesson(*who, title=title, **more)
+    await asyncio.sleep(1)
+
+
+async def leave(rig: Rig, *who: Instance) -> None:
+    """The lesson is over, and its summary is not left for the next one."""
+    await rig.model("clear")
+    mark = await rig.mark()
+    await rig.school("dismiss")
+    for x in who:
+        await rig.online(x, "class", there=False)
+        await until("课后小结送到", lambda x=x: _summed(rig, x, mark))
+
+
+async def said(rig: Rig, x: Instance, kind: str, key: str, value: str, seconds: float = 40) -> list[dict]:
+    async def look():
+        return [m for m in await rig.sent(x.student, "class", kind) if m.get(key) == value and m["accepted"]]
+
+    return await until(f"学校收到 {x.student} 的 {kind}", look, seconds)
+
+
+async def spoken(rig: Rig, x: Instance) -> list[dict]:
+    """Everything it said in class (it also says that it comes in)."""
+    return [m for m in await rig.sent(x.student, "class") if m["kind"] != "enter"]
+
+
+async def hang(rig: Rig, x: Instance, scene: str = HEAR, seconds: float = 600) -> None:
+    await rig.model(student=x.student, scenes=[scene], mode="hang", seconds=seconds, reply=STUCK, times=1)
+
+
+def numbers(title: str, values: list[float]) -> None:
+    print(f"  {title}：{len(values)} 次，最长 {max(values):.1f} 秒，各次 {[round(v, 1) for v in values]}", flush=True)
+
+
+# ---------- what the host has to stand
+
+
+@scenario(
+    "listen_killed",
+    "课上的请求到了模型、还没返回，就强制结束宿主：重启后第一次成功的请求里，那段文字正好 1 次",
+    alone=True,
+)
+async def listen_killed(rig: Rig) -> None:
+    both = (rig.a, rig.b)
+    await in_class(rig, *both, title="强制结束")
+    counts = []
+    for n, (scene, history) in enumerate([(HEAR, ""), (CALLED, ""), (HEAR, "touched"), (CALLED, "touched")], 1):
+        text, after = f"结束前的第 {n} 段（{rig.lesson_id}）。", f"结束后的第 {n} 段（{rig.lesson_id}）。"
+        for x in both:
+            x.switch(history=history)
+            await hang(rig, x, scene)
+        mark = await rig.mark()
+        at = await passage(rig, 2 * n - 1, text)
+        if scene == CALLED:
+            for x in both:
+                await rig.school("call", student=x.student, callId=f"x{n}", question=f"第 {n} 问？")
+        got = await asyncio.gather(*(reached(rig, x, text, at, 20, scene=scene, since=mark) for x in both))
+        need(not any(r["replied"] for r in got), "请求已经返回了，没有测到")
+        mark = await rig.mark()
+        await asyncio.gather(*(x.crash() for x in both))
+        await asyncio.gather(*(rig.online(x, "class") for x in both))
+        at = await passage(rig, 2 * n, after)
+        for x in both:
+            r = await reached(rig, x, after, at, 20, since=mark)
+            await answered(rig, r)
+            first = next(r for r in await steps(rig, x, mark) if r["ok"])
+            counts.append(words(first).count(text))
+            print(f"  {x.student} 第 {n} 次，{scene} {history or '历史没被改过'}：{counts[-1]} 次", flush=True)
+    need(counts == [1] * len(counts), f"各次重启后，那段文字出现的次数：{counts}")
+    for x in both:
+        need(x.sql("select count(*) from conversation_events where type = 'context.rebased'")[0][0], "历史没有被改写过")
+    await leave(rig, *both)
+
+
+@scenario(
+    "listen_stuck",
+    "听课的请求一直不返回：插件停掉它，下一步 10 秒内到模型，没听成的只出现 1 次，迟到的话作废",
+    alone=True,
+)
+async def listen_stuck(rig: Rig) -> None:
+    both = (rig.a, rig.b)
+    await in_class(rig, *both, title="卡住")
+    stuck, gaps, waits = {}, [], []
+    for n, what in enumerate(("call", "whisper", "passage", "call", "whisper", "passage"), 1):
+        text = f"卡住时的第 {n} 段（{rig.lesson_id}）。"
+        mark, stopped = await rig.mark(), {x.student: len(x.stops()) for x in both}
+        for x in both:
+            await hang(rig, x)
+        at = await passage(rig, 2 * n - 1, text)
+        for x in both:
+            stuck[x.student] = await reached(rig, x, text, at, since=mark)
+        await asyncio.sleep(10)
+        for x in both:
+            if what == "call":
+                await rig.model(student=x.student, scenes=[CALLED], seconds=8, times=1)
+                await rig.school("call", student=x.student, callId=f"k{n}", question=f"第 {n} 个问题？")
+            elif what == "whisper":
+                frm = {"from": 201}
+                await rig.school("whisper", student=x.student, conversationId=f"w{n}", text=f"第 {n} 句悄悄话", **frm)
+        if what == "passage":
+            await rig.segment(2 * n, f"卡住时又来的第 {n} 段。")
+        for x in both:
+
+            async def next_step(x=x, mark=mark):
+                return [r for r in await steps(rig, x, mark) if r["request"] != stuck[x.student]["request"]]
+
+            r = (await until("下一步到模型", next_step, 90))[0]
+            stops = x.stops()[stopped[x.student] :]
+            need(len(stops) >= 1, "插件没有停掉它")
+            gaps.append(r["ts"] - stops[0])
+            waits.append(r["ts"] - stuck[x.student]["ts"])
+            need(words(r).count(text) == 1, f"没听成的「{text}」在下一步里有 {words(r).count(text)} 次")
+            await answered(rig, r)
+            if what == "call":
+                await said(rig, x, "answer", "callId", f"k{n}")
+            elif what == "whisper":
+                await said(rig, x, "chat.reply", "conversationId", f"w{n}")
+                await rig.school("whisper_end", student=x.student, conversationId=f"w{n}")
+        await asyncio.sleep(3)
+    numbers("从插件叫停到下一步到模型", gaps)
+    numbers("从卡住的请求到下一步到模型", waits)
+    need(max(gaps) <= 10, "叫停以后超过 10 秒")
+    need(max(waits) <= 70, "从卡住的请求算起超过 70 秒")
+    need(not [m for m in await rig.sent(kind="answer") if STUCK in str(m)], "迟到的话发到了学校")
+    await leave(rig, *both)
+
+
+# ---------- a whole lesson
+
+
+@scenario(
+    "listen_lesson", "一节完整的课：5 段课文、5 批答疑，全程不开口；数模型请求（旧版插件只数，不检查）", alone=True
+)
+async def listen_lesson(rig: Rig) -> None:
+    a = rig.a
+    prompts = a.data / "plugins" / "astrbot_plugin_schoolforbots" / "school" / "prompts.py"
+    listens = "NOT_SPEAKING" in prompts.read_text(encoding="utf-8")
+    await in_class(rig, a, title="一节完整的课", grace=60)
+    waits: list[float] = []
+    for n in range(1, 6):
+        start = time.monotonic()
+        at = await passage(rig, n, f"课文第 {n} 段。")
+        if listens:
+            waits.append((await reached(rig, a, f"课文第 {n} 段。", at))["ts"] - at)
+        await asyncio.sleep(max(0.0, start + 25 - time.monotonic()))
+        at = await answers(rig, f"第 {n} 批")
+        if listens:
+            got = [await reached(rig, a, t, at) for t in three(f"第 {n} 批")]
+            need(len({r["request"] for r in got}) == 1, f"第 {n} 批答疑没有一起送到")
+            waits.append(got[0]["ts"] - at)
+        await asyncio.sleep(max(0.0, start + (62 if n < 5 else 50) - time.monotonic()))
+    await rig.school("dismissal")
+    await asyncio.sleep(10)
+    await rig.school("summary")
+    await until("最后一步", lambda: _summed(rig, a), 60)
+    await asyncio.sleep(5)
+    got = await steps(rig, a)
+    print(f"  上课会话的模型请求 {len(got)} 次：{[r['scene'] for r in got]}", flush=True)
+    if waits:
+        numbers("从学校发出到模型收到", waits)
+    everything = [f"课文第 {n} 段。" for n in range(1, 6)] + [t for n in range(1, 6) for t in three(f"第 {n} 批")]
+    whole = words(got[-1])
+    need([whole.count(t) for t in everything] == [1] * 20, "最后一次请求里，有内容不是正好 1 次")
+    places = [whole.index(t) for t in everything[:5]]
+    need(places == sorted(places), "课文的先后顺序变了")
+    need(all(PERSONAS["a"] in r["messages"][0]["text"] for r in got), "有请求没带她的人格")
+    need(not await spoken(rig, a), "没开口，学校却收到了话")
+    await rig.school("send_home")
+    await rig.online(a, "class", there=False)
+
+
+async def _summed(rig: Rig, x: Instance, since: int = 0) -> bool:
+    return any(r["scene"] == "class-summary" and r["replied"] for r in await steps(rig, x, since))
+
+
+@scenario("listen_study", "自习课 25 分钟：老师第 1、12 分钟各说一句，6 分钟内听到，没有新内容不叫她", alone=True)
+async def listen_study(rig: Rig) -> None:
+    a = rig.a
+    await in_class(rig, a, title="自习", kind="study", minutes=40)
+    start = time.monotonic()
+    for minute, text in ((1, "老师巡视到第一排。"), (12, "老师巡视到最后一排。")):
+        await asyncio.sleep(max(0.0, start + 60 * minute - time.monotonic()))
+        at = time.time()
+        await rig.school("event", event={"kind": "teacher", "text": text})
+        await reached(rig, a, text, at, 360)
+    await asyncio.sleep(max(0.0, start + 60 * 25 - time.monotonic()))
+    need(await heard(rig, a) == 2, f"听了 {await heard(rig, a)} 次，应当是 2 次")
+    await each_once(rig, a, ["老师巡视到第一排。", "老师巡视到最后一排。"])
+    await leave(rig, a)
+
+
+# ---------- what is heard together, and what waits
+
+
+@scenario("listen_together", "别的事不单独叫她听，跟下一次一起；一段课文和一批答疑连着到，只叫一次；说的话谁也听不到")
+async def listen_together(rig: Rig) -> None:
+    a, before = rig.a, len(rig.a.alerts())
+    await in_class(rig, a, title="一起听")
+    await rig.model("reply", scene=HEAR, text="这句话只在自己心里")
+    mate = {"studentId": 201, "displayName": "示例同学 #0201"}
+    new = {"studentId": 310, "displayName": "新来的同学 #0310"}
+    intro = {"ownerName": "某某", "aiName": "新来的", "studentId": 310, "intro": "我喜欢拼图。"}
+    others = [
+        {"kind": "teacher", "text": "大家坐好。"},
+        {"kind": "called_on", **mate},
+        {"kind": "answer", **mate, "text": "我觉得是春天。"},
+        {"kind": "roster", "joined": [new], "left": []},
+        {"kind": "intros", "intros": [intro]},
+        {"kind": "rename", "studentId": 320, "oldName": "要改名的同学 #0320", "newName": "改过名的同学 #0320"},
+    ]
+    for e in others:
+        await rig.school("event", event=e)
+    await rig.school("leave", student="a", who=202)
+    await asyncio.sleep(13)
+    need(not await asked(rig, a), "为课文和答疑以外的事单独叫了她")
+    at = await passage(rig, 1, "一起到的课文。")
+    last = await answers(rig, "一起到的")
+    r = await reached(rig, a, "一起到的第 3 答", last)
+    need(r["ts"] - at <= 10, f"课文过了 {r['ts'] - at:.1f} 秒才送到")
+    await asyncio.sleep(12)
+    need(await heard(rig, a) == 1, f"连着到的叫了 {await heard(rig, a)} 次")
+    told = new_text(r)
+    for t in ("大家坐好", "我觉得是春天", "我喜欢拼图", "改过名的同学 #0320", "一起到的课文", *three("一起到的")):
+        need(told.count(t) == 1, f"「{t}」在这一次里有 {told.count(t)} 次")
+    need("这一步不用开口" in told and "老师和同学都听不到" in told, "没有写明这一步不用开口")
+    need("会原样送进教室" not in told, "同一次里又说她的话会送进教室")
+    need(PERSONAS["a"] in r["messages"][0]["text"] and "杏仁灯塔" in told, "这一轮没带她的人格或记忆")
+    await rig.school("call", student="a", callId="t1", question="听到了什么？")
+    called = await reached(rig, a, "听到了什么？", time.time(), 15, scene=CALLED)
+    need("你选择不说" not in new_text(called) and "没有回答" not in new_text(called), "把听课记成了没回答")
+    need("只在自己心里" not in new_text(called) and "只在自己心里" in words(called), "说过的话没有只留在历史里")
+    await said(rig, a, "answer", "callId", "t1")
+    need(not [m for m in await rig.sent() if "只在自己心里" in str(m)], "听课时说的话发到了学校")
+    need("只在自己心里" not in "".join(a.alerts()[before:]), "听课时说的话发给了家长")
+    await rig.model("reply", scene=HEAR, text="[沉默]")
+    await leave(rig, a)
+
+
+@scenario("listen_busy", "听课时到的，听完马上合成一次听；回悄悄话时到的，回完再听；来了点名，跟点名一起")
+async def listen_busy(rig: Rig) -> None:
+    a = rig.a
+    await in_class(rig, a, title="忙的时候")
+    await rig.model(student="a", scenes=[HEAR], seconds=30, times=1)
+    r = await reached(rig, a, "慢慢听的一段", await passage(rig, 1, "慢慢听的一段。"))
+    await asyncio.sleep(8)
+    await answers(rig, "听课时到的")
+    done = await answered(rig, r)
+    got = [await reached(rig, a, t, done) for t in three("听课时到的")]
+    need(len({x["request"] for x in got}) == 1 and got[0]["ts"] >= done, "没有等听完再一次送到")
+
+    async def whisper(cid: str) -> dict:
+        mark = await rig.mark()
+        await rig.model(student="a", scenes=[CALLED], contains=f"悄悄话 {cid}", seconds=20, times=1)
+        await rig.school("whisper", student="a", conversationId=cid, text=f"悄悄话 {cid}", **{"from": 201})
+        return await reached(rig, a, f"悄悄话 {cid}", time.time(), scene=CALLED, since=mark)
+
+    r = await whisper("b1")
+    await passage(rig, 2, "回悄悄话时到的一段。")
+    done = await answered(rig, r)
+    await reached(rig, a, "回悄悄话时到的一段", done)
+    await said(rig, a, "chat.reply", "conversationId", "b1")
+    r = await whisper("b1")
+    await passage(rig, 3, "点名以前的一段。")
+    await rig.school("call", student="a", callId="b2", question="轮到你了吗？")
+    done = await answered(rig, r)
+    called = await reached(rig, a, "轮到你了吗？", done, scene=CALLED)
+    need("点名以前的一段" in new_text(called), "课文没有跟点名一起送")
+    await said(rig, a, "answer", "callId", "b2")
+    await asyncio.sleep(10)
+    need(await heard(rig, a) == 3, f"听了 {await heard(rig, a)} 次，应当是 3 次")
+    await each_once(rig, a, [*three("听课时到的"), "慢慢听的一段", "回悄悄话时到的一段", "点名以前的一段"])
+    await leave(rig, a)
+
+
+@scenario("listen_rides", "要提问、要找同学说话时，课文跟着去；问不成、找不成，就照常听")
+async def listen_rides(rig: Rig) -> None:
+    a = rig.a
+    for n, (how, talks, more, scene, kind) in enumerate(
+        (
+            ("提问", {"questions": 1}, {}, CALLED, "question"),
+            ("搭话", {"chance": 1}, {}, CALLED, "chat.start"),
+            ("提问次数用完", {"questions": 1}, {"questions": 0}, HEAR, None),
+            ("没有同学在线", {"chance": 1}, {"online": []}, HEAR, None),
+            ("正和别人聊", {"chance": 1}, {}, HEAR, None),
+        ),
+        1,
+    ):
+        await in_class(rig, a, title=how, **more)
+        if how == "正和别人聊":
+            await rig.school("whisper", student="a", conversationId=f"v{n}", text="在吗在吗", **{"from": 201})
+            await said(rig, a, "chat.reply", "conversationId", f"v{n}")
+        await a.talks(**talks, wait=8)
+        mark, sent = await rig.mark(), len(await rig.sent("a", "class", kind))
+        text = f"{how}时的课文。"
+        at = await passage(rig, 1, text)
+        r = await reached(rig, a, text, at, 60, scene=scene, since=mark)
+        await answered(rig, r)
+        await asyncio.sleep(9)
+        got = await asked(rig, a, mark)
+        need(len(got) == 1, f"{how}：这段课文以后有 {len(got)} 次请求，应当只有 1 次")
+        if kind:
+            need(len(await rig.sent("a", "class", kind)) == sent + 1, f"{how}：学校没有收到")
+        await a.talks()
+        await leave(rig, a)
+
+
+@scenario("listen_tool", "听课时用工具：照常执行，结果只回到上课会话，学校和家长都看不到")
+async def listen_tool(rig: Rig) -> None:
+    a = rig.a
+    await in_class(rig, a, title="用工具")
+    before = len(a.alerts())
+    await rig.model(student="a", scenes=[HEAR], mode="tool", tool="rig_drawer", args={}, times=1)
+    await reached(rig, a, "要用工具的一段", await passage(rig, 1, "要用工具的一段。"))
+
+    async def used():
+        return [r for r in await rig.requests("a", "owner-tool-result") if "要用工具的一段" in new_text(r)]
+
+    got = await until("工具的结果回到会话里", used)
+    need("抽屉里有一把尺子" in got[0]["messages"][-1]["text"], "工具没有照常执行")
+    await reached(rig, a, "工具以后的一段", await passage(rig, 2, "工具以后的一段。"))
+    need(await heard(rig, a) == 2, "用工具不该多听一次")
+    need(not await spoken(rig, a), "学校收到了话")
+    need(len(a.alerts()) == before, "家长收到了消息")
+    await leave(rig, a)
+
+
+# ---------- what goes wrong
+
+
+@scenario("listen_missed", "听课报错：不自己重试，跟下一段一起送到，各一次；连着报错只提醒家长一次；空内容不提醒")
+async def listen_missed(rig: Rig) -> None:
+    a = rig.a
+    await in_class(rig, a, title="没听成")
+    before = len(a.alerts())
+    await rig.model(student="a", scenes=[HEAR], mode="error", times=1)
+    await reached(rig, a, "报错的一段", await passage(rig, 1, "报错的一段。"))
+    await asyncio.sleep(20)
+    need(len(await asked(rig, a)) == 1, "报错以后自己又试了")
+    r = await reached(rig, a, "报错以后的一段", await passage(rig, 2, "报错以后的一段。"))
+    need([words(r).count(t) for t in ("报错的一段", "报错以后的一段")] == [1, 1], "两段不是各 1 次")
+    for mode in ("empty", "think"):
+        await rig.model(student="a", scenes=[HEAR], mode=mode, times=99)
+        for n in range(3):
+            await reached(rig, a, f"{mode} 的第 {n} 段", await passage(rig, 3, f"{mode} 的第 {n} 段。"))
+            await asyncio.sleep(12)  # the host asks again by itself
+        await rig.model("clear")
+    need(len(a.alerts()) == before, f"空内容提醒了家长：{a.alerts()[before:]}")
+    await rig.model(student="a", scenes=[HEAR], mode="error", times=99)
+    for n in range(5):
+        await reached(rig, a, f"连着报错的第 {n} 段", await passage(rig, 4, f"连着报错的第 {n} 段。"))
+        await asyncio.sleep(3)
+    await asyncio.sleep(5)
+    need(len(a.alerts()) == before + 1, f"连着报错应当提醒家长 1 次：{a.alerts()[before:]}")
+    await rig.model("clear")
+    await rig.school("call", student="a", callId="m1", question="还在上课吗？")
+    await said(rig, a, "answer", "callId", "m1")
+    await leave(rig, a)
+
+
+@scenario("listen_timeouts", "五次听课都超时：不提醒家长，不自己重试，课继续上", alone=True)
+async def listen_timeouts(rig: Rig) -> None:
+    a = rig.a
+    await in_class(rig, a, title="都超时")
+    before = len(a.alerts())
+    for n in range(1, 6):
+        await hang(rig, a)
+        r = await reached(rig, a, f"超时的第 {n} 段", await passage(rig, n, f"超时的第 {n} 段。"))
+        await answered(rig, r)
+        await asyncio.sleep(15)
+        need(await heard(rig, a) == n, "超时以后自己又试了")
+    need(len(a.alerts()) == before, f"超时提醒了家长：{a.alerts()[before:]}")
+    await rig.school("call", student="a", callId="o1", question="还在上课吗？")
+    await said(rig, a, "answer", "callId", "o1")
+    await each_once(rig, a, [f"超时的第 {n} 段" for n in range(1, 6)])
+    await leave(rig, a)
+
+
+@scenario("listen_away", "断线时讲的，补发后最迟跟下一段一起送到；课中重载、强制结束后，听过的不再送，没听完的只算一次")
+async def listen_away(rig: Rig) -> None:
+    a = rig.a
+    await in_class(rig, a, title="断线和重启")
+    await reached(rig, a, "断线前的一段", await passage(rig, 1, "断线前的一段。"))
+    await rig.settled("a")
+    await rig.school("cut", student="a", place="class", down=True)
+    await passage(rig, 2, "断线时的一段。")
+    await answers(rig, "断线时")
+    await rig.school("up", student="a", place="class")
+    await rig.online(a, "class")
+    await asyncio.sleep(12)
+    need(await heard(rig, a) <= 2, "重连以后叫了不止 1 次")
+    await reached(rig, a, "重连后的一段", await passage(rig, 3, "重连后的一段。"))
+    texts = ["断线前的一段", "断线时的一段", *three("断线时"), "重连后的一段"]
+    await each_once(rig, a, texts)
+    for name, how in (("重载", a.reload), ("强制结束", a.crash)):
+        await rig.settled("a")
+        await how()
+        await rig.online(a, "class")
+        need(await heard(rig, a) == len(await asked(rig, a)), "多了别的请求")
+        await reached(rig, a, f"{name}后的一段", await passage(rig, 4, f"{name}后的一段。"))
+        await rig.settled("a")
+        await hang(rig, a)
+        mark = await rig.mark()
+        await reached(rig, a, f"没听完就{name}", await passage(rig, 5, f"没听完就{name}。"), since=mark)
+        await how()
+        await rig.online(a, "class")
+        await reached(rig, a, f"{name}以后的一段", await passage(rig, 6, f"{name}以后的一段。"), 20)
+        texts += [f"{name}后的一段", f"没听完就{name}", f"{name}以后的一段"]
+    last = words((await steps(rig, a))[-1])
+    counts = {t: last.count(t) for t in texts}
+    need(set(counts.values()) == {1}, f"不是各 1 次：{counts}")
+    need(last.count("今天是语文课《断线和重启》") == 1, "“上课了”不止 1 次")
+    await leave(rig, a)
+
+
+@scenario("listen_shut", "会话打不开（课前、课上到一半各一次）：不听课，提醒家长 1 次；恢复后照常听，漏掉的补上")
+async def listen_shut(rig: Rig) -> None:
+    a = rig.a
+    await _shut_before(rig, a, look=True)
+    # In the middle of a lesson she stays in the room and does nothing. The plugin is sure when two steps in a row did
+    # not get through, and tries again after ten minutes.
+    await in_class(rig, a, title="课中打不开", minutes=90)
+    await reached(rig, a, "打不开以前的一段", await passage(rig, 1, "打不开以前的一段。"))
+    await rig.settled("a")
+    before, mark = len(a.alerts()), await rig.mark()
+    a.shut(True)
+    texts = ["打不开以前的一段"]
+    for n in (2, 3, 4):
+        texts.append(f"打不开时的第 {n} 段")
+        await passage(rig, n, f"{texts[-1]}。")
+        await asyncio.sleep(12)
+    need(len(_closed_told(a, before)) == 1, f"提醒了 {len(_closed_told(a, before))} 次")
+    need(not await asked(rig, a, mark), "打不开还在听课")
+    a.shut(False)
+    await Clock.move(11 * 60)
+    texts.append("恢复以后的一段")
+    await reached(rig, a, texts[-1], await passage(rig, 5, f"{texts[-1]}。"))
+    await rig.settled("a")
+    await each_once(rig, a, texts)
+    need(len(_closed_told(a, before)) == 1, "恢复以后又提醒了")
+    await leave(rig, a)
+
+
+@scenario("listen_shut_wait", "课前会话打不开，恢复后什么也不做：15 分钟内自己回到课堂，照常听", alone=True)
+async def listen_shut_wait(rig: Rig) -> None:
+    await _shut_before(rig, rig.a, look=False)
+
+
+def _closed_told(x: Instance, before: int) -> list[str]:
+    return [t for t in x.alerts()[before:] if "打不开" in t]
+
+
+async def _shut_before(rig: Rig, a: Instance, look: bool) -> None:
+    """`look`: the plugin looks now whether it is open again, instead of at its next look (every ten minutes)."""
+    await rig.home()
+    before, mark = len(a.alerts()), await rig.mark()
+    a.shut(True)
+    rig.lesson_id = max(rig.lesson_id + 1, int(time.time()))
+    await rig.school("lesson", id=rig.lesson_id, title="课前打不开", minutes=90)
+    await a.go()
+    await until("提醒家长", lambda: _closed_told(a, before), 90)
+    await passage(rig, 1, "还没进教室时的一段。")
+    await asyncio.sleep(12)
+    need(["a", "class"] not in (await rig.school("state"))["online"], "打不开还在教室里")
+    need(not await asked(rig, a, mark), "打不开还在听课")
+    a.shut(False)
+    at = time.monotonic()
+    if look:
+        await Clock.move(11 * 60)
+        await a.go()
+    await rig.online(a, "class", 60 if look else 900)
+    if not look:
+        print(f"  恢复后 {time.monotonic() - at:.0f} 秒回到课堂", flush=True)
+    await asyncio.sleep(1)
+    await reached(rig, a, "进了教室以后的一段", await passage(rig, 2, "进了教室以后的一段。"))
+    await each_once(rig, a, ["还没进教室时的一段", "进了教室以后的一段"], mark)
+    need(len(_closed_told(a, before)) == 1, f"提醒了 {len(_closed_told(a, before))} 次")
+    await leave(rig, a)
+
+
+@scenario("listen_touched", "别的插件改过历史，听课照样算送到，不再送一次")
+async def listen_touched(rig: Rig) -> None:
+    a = rig.a
+    await in_class(rig, a, title="历史被改过")
+    rebased = "select count(*) from conversation_events where type = 'context.rebased'"
+    before = a.sql(rebased)[0][0]
+    await reached(rig, a, "改以前的一段", await passage(rig, 1, "改以前的一段。"))
+    await rig.settled("a")
+    a.switch(history="touched")
+    texts = ["改以前的一段"]
+    for n in range(2, 5):
+        texts.append(f"改过以后的第 {n} 段")
+        await reached(rig, a, texts[-1], await passage(rig, n, f"{texts[-1]}。"))
+        await rig.settled("a")
+    need(a.sql(rebased)[0][0] > before, "历史没有被改写，没有测到")
+    await each_once(rig, a, texts)
+    await leave(rig, a)
+
+
+@scenario("listen_last_line", "听课卡住时下课，正聊着的那句“最后一句”赶得上")
+async def listen_last_line(rig: Rig) -> None:
+    a = rig.a
+    await in_class(rig, a, title="最后一句", grace=60)
+    await rig.school("whisper", student="a", conversationId="z1", text="下课一起走吗", **{"from": 201})
+    await said(rig, a, "chat.reply", "conversationId", "z1")
+    await hang(rig, a)
+    await reached(rig, a, "卡住的一段", await passage(rig, 1, "卡住的一段。"))
+    at = time.time()
+    await rig.school("dismissal")
+    await rig.school("closing", student="a", conversationId="z1")
+
+    async def last():
+        return [m for m in await rig.sent("a", "class", "chat.reply") if m["accepted"] and m["ts"] > at]
+
+    got = await until("说了最后一句", last, 55)
+    print(f"  下课后 {got[0]['ts'] - at:.0f} 秒说了最后一句", flush=True)
+    await rig.model("clear")
+    await rig.school("summary")
+    await rig.school("send_home")
+    await rig.online(a, "class", there=False)

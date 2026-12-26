@@ -47,7 +47,7 @@ write(
                 "key": [f"rig-model-key-{STUDENT}"],
                 "api_base": "http://model:8000/v1",
                 "model": "rig-model",
-                "timeout": 60,
+                "timeout": 180,  # longer than the plugin waits for anything
             }
         ],
         "agent": {

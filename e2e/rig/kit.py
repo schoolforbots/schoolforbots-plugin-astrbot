@@ -189,9 +189,16 @@ class Instance:
         umo = f"webchat:FriendMessage:webchat!astrbot!{chat}"
         await self.api("/api/plug/astrbot_plugin_rig_switches/admin", {"umo": umo, "on": on})
 
-    async def talks(self, chance: float) -> None:
-        """How likely the student is to begin a chat with a classmate in class (0 in every other scenario)."""
-        await self.api("/api/plug/astrbot_plugin_rig_switches/talks", {"chance": chance})
+    async def talks(self, chance: float = 0, questions: float = 0, wait: float = 1) -> None:
+        """How likely the student is to begin a chat with a classmate in class, and to ask a question (0 in every other
+        scenario), and the longest it waits before."""
+        body = {"chance": chance, "questions": questions, "wait": wait}
+        await self.api("/api/plug/astrbot_plugin_rig_switches/talks", body)
+
+    def stops(self) -> list[float]:
+        """When somebody asked the host to stop a turn of this student."""
+        path = RIG / f"stops-{self.student}.jsonl"
+        return [json.loads(x)["ts"] for x in path.read_text().splitlines()] if path.exists() else []
 
     async def fresh(self) -> None:
         """The plugin as just installed: it starts without a student and without anything it had stored."""
@@ -204,11 +211,22 @@ class Instance:
         await self.ready()
 
     async def crash(self) -> None:
-        try:
-            await self.api("/api/plug/astrbot_plugin_rig_switches/crash", {})
-        except (aiohttp.ClientError, OSError):
-            pass
-        await asyncio.sleep(1)
+        starts = RIG / f"starts-{self.student}.jsonl"
+        before = len(starts.read_text().splitlines())
+
+        async def again():
+            """A connection from before the last start may be broken: then the host never heard of it."""
+            try:
+                await self.api("/api/plug/astrbot_plugin_rig_switches/crash", {})
+            except (aiohttp.ClientError, OSError):
+                pass
+            for _ in range(24):
+                if len(starts.read_text().splitlines()) > before:
+                    return True
+                await asyncio.sleep(0.25)
+            return False
+
+        await until(f"实例 {self.student} 被强制结束后又启动", again, 60)
         await self.ready()
         await self.say("/school help")  # the chats are there too: only now may the clock be moved
 
@@ -380,7 +398,7 @@ class Rig:
         if state["lesson"]:
             await self.school("dismiss")
         for x in who or (self.a, self.b):
-            x.switch(persona="on", memory="on", school="open")
+            x.switch(persona="on", memory="on", school="open", history="")
             await self.school("up", student=x.student, place="square")
 
     async def tidy(self) -> None:
@@ -397,6 +415,7 @@ class Rig:
             await self.school("up", student=x.student, place="club")
             await x.ready()
             await x.session(False)
+            await x.talks()
             await x.page("notes", on=True)
             await x.say("/school on")
             await x.say("/school square on")
