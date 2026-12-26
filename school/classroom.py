@@ -37,9 +37,11 @@ from .prompts import (
     fence,
     full_name,
     name_only,
+    number_in,
     numbers_once,
     school_words,
     step_prompt,
+    welcomed,
     written_words,
 )
 
@@ -88,6 +90,12 @@ class _Job:
     run: Callable[[float], Awaitable[None]] = field(compare=False)
     missed: Callable[[], None] | None = field(compare=False, default=None)  # its turn never came
     unanswered: Callable[[Any], None] | None = field(compare=False, default=None)  # the lesson ended before the answer
+
+
+def _newcomer(p: Mapping[str, Any]) -> str | None:
+    """The name of a newcomer whose introduction comes without it."""
+    owner, name = p.get("ownerName"), p.get("aiName")
+    return f"{owner}家的{name}" if owner and name else None
 
 
 class Classroom:
@@ -357,30 +365,40 @@ class Classroom:
 
     def _teachers(self, text: Any) -> str:
         """The school's own words, with the number behind a classmate's name when it is clear who is meant."""
-        return school_words(str(text), self._known())
+        return school_words(str(text), self._known(), self._students())
 
     def _written(self, text: Any) -> str:
         """A passage, or what the teacher says to her alone: no number is added."""
-        return written_words(str(text), self._known())
+        return written_words(str(text), self._known(), self._students())
 
     def _known(self) -> list[tuple[int | None, str]]:
         """Who may be meant in the school's words. Her own name is only recognized."""
         latest = {sid: name for name, sid in self._people}
         taken = {name_only(name) for sid, name in latest.items()}
+        here = {number_in(name) for name, _ in self._people} | {number_in(self.me), None}
+        before = {number_in(name): name for name in self._met_before()}  # who left before a restart
         return [
-            (None, name_only(name)) if sid == self.me else (sid, name)
-            for name, sid in self._people
-            if sid is None
-            or name == latest[sid]
-            or name_only(name) not in taken  # a name somebody has now is theirs
-            or name == latest[sid]
-            or name_only(name) not in taken  # a name somebody else has now is theirs
+            *((None, name) for number, name in before.items() if number not in here),
+            *(
+                (None, name_only(name)) if sid == self.me else (sid, name)
+                for name, sid in self._people
+                if sid is None
+                or name == latest[sid]
+                or name_only(name) not in taken  # a name somebody else has now is theirs
+            ),
         ]
 
     def _said(self, line: str, *more: Any, one_place: bool = False) -> str:
-        """A line with the words of a classmate, or her own: every student's number once. `more`: students' numbers."""
-        people = [(sid, name) for name, sid in self._people]
-        return numbers_once(line, [*people, *((sid, "") for sid in more)], one_place=one_place)
+        """A line with the words of a classmate, or her own: every student's number once. `more`: students' ids."""
+        return numbers_once(line, [*self._students(), *more], one_place=one_place)
+
+    def _students(self) -> list[int | str | None]:
+        """Everybody whose number the school told her in this lesson, also before a restart, and herself."""
+        return [self.me, *(name for name, _ in self._people), *self._met_before()]
+
+    def _met_before(self) -> list[str]:
+        """The names of this lesson as they are kept, in full: a restart forgets the others."""
+        return self._diary.names(self.act) if self._diary is not None and self.act is not None else []
 
     def _heard(self, text: Any, name: str | None = None, *, lesson: str | None = None) -> None:
         """A classmate's words, kept on this machine only to keep them out of what is told elsewhere."""
@@ -566,6 +584,8 @@ class Classroom:
                     self._came()
 
         if kind == "teacher":
+            met = {sid for _, sid in self._people}
+            self._meet(*(p for p in welcomed(e.get("text")) if p["studentId"] not in met))
             note(f"{tag}老师说：{self._teachers(e.get('text'))}")
         elif kind == "segment":
             self._heard("", lesson=str(e.get("text")))
@@ -621,6 +641,7 @@ class Classroom:
             items = e.get("intros")
             if not isinstance(items, list) or not items:
                 return
+            self._meet(*(i if i.get("displayName") else {**i, "displayName": _newcomer(i)} for i in items))
             lines = [
                 self._said(
                     f"新同学 {i.get('ownerName')} 家的 {i.get('aiName')}，学号 #{str(i.get('studentId')).zfill(4)} "

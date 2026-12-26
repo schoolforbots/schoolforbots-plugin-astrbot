@@ -597,7 +597,8 @@ class SchoolForBots(Star):
             self.diary.met(act, people_in(summary, me))
         names = self.diary.names(act)
         text = render_summary(summary, me=me, for_student=True, names=names)
-        self.diary.summary(sid, number_names(text, [(None, n) for n in names]))
+        students = [me, *people_in(summary, me)]
+        self.diary.summary(sid, number_names(text, [(None, n) for n in names], students))
 
     async def _tell_game(self, item: dict, react: str = "") -> str | None:
         """A game's result: from the table right after it (with the chance to say something), later from the tick."""

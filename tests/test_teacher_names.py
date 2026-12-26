@@ -273,29 +273,22 @@ def test_no_number_is_ever_somebody_else_s():
         who = names_like(rnd, 5)
         # Not known and `。` inside: that may be the end of a sentence, only the school's own ones are clear.
         known = {x for x in who if rnd.random() < 0.7 or "。" in x[2][:-1]}
-        text, sentence = "", 0
-        had = {x: set() for x in who}  # the sentences it stands in
+        text = ""
         for x in rnd.choices(who, k=rnd.randint(1, 6)):
-            before = rnd.choice(["今天和", "听", "，", "我喜欢", "说得好。", "也在！", "\n"])
-            sentence += before[-1] in "。！\n"
-            text += before + shown(x)
-            had[x].add(sentence)
+            text += rnd.choice(["今天和", "听", "，", "我喜欢", "说得好。", "也在！", "\n"]) + shown(x)
             if x in known and rnd.random() < 0.6:
                 text = text.removesuffix(f" {tag(x[0])}")
-            after = rnd.choice(["说得好", "也来了！", "，", "聊了花。"])
-            sentence += after[-1] in "。！"
-            text += after
+            text += rnd.choice(["说得好", "也来了！", "，", "聊了花。"])
         out = number_names(text, [(x[0], shown(x)) for x in known])
+        had = {x: text.count(f" {tag(x[0])}") for x in who}
         for x in who:
             name = f"{x[1]}家的{x[2]}"
             others = [f"{y[1]}家的{y[2]}" for y in who if y != x]
             # Every number stands behind its own name in full.
             assert out.count(f" {tag(x[0])}") == out.count(f"{name} {tag(x[0])}"), (text, out)
             assert not any(o.endswith(name) and f"{o} {tag(x[0])}" in out for o in others), (text, out)
-            if x not in known:  # as it was said, once in every sentence
-                once = len(had[x])
-                most = once if "。" not in x[1] else text.count(f" {tag(x[0])}")  # `阿。杰`: also seen as an end
-                assert once <= out.count(f" {tag(x[0])}") <= most, (text, out)
+            if x not in known:
+                assert out.count(f" {tag(x[0])}") == had[x], (text, out)
 
 
 async def test_a_name_somebody_else_has_now():
