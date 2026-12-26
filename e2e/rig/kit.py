@@ -88,6 +88,15 @@ class Clock:
         cls.path.write_text(f"{cls.offset() + seconds:+.0f}")
         await asyncio.sleep(2.2)  # everyone reads the file once a second
 
+    @classmethod
+    async def past_midnight(cls, within: float) -> None:
+        """Goes on to the next day when it would begin `within` seconds: a lesson that lasts beyond midnight is not in
+        the timetable of the new day, and she would not go back to it. The lessons of the school end in the evening."""
+        now = datetime.fromtimestamp(time.time(), SCHOOL_TZ)
+        left = 86400 - (now.hour * 3600 + now.minute * 60 + now.second)
+        if left < within:
+            await cls.move(left + 60)
+
 
 class Instance:
     def __init__(self, http: aiohttp.ClientSession, student: str) -> None:

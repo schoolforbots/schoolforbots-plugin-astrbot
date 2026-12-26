@@ -654,6 +654,7 @@ def _closed_told(x: Instance, before: int) -> list[str]:
 async def _shut_before(rig: Rig, a: Instance, look: bool) -> None:
     """`look`: the plugin looks now whether it is open again, instead of at its next look (every ten minutes)."""
     await rig.home()
+    await Clock.past_midnight(1800)  # she has to come back to this very lesson
     before, mark = len(a.alerts()), await rig.mark()
     a.shut(True)
     rig.lesson_id = max(rig.lesson_id + 1, int(time.time()))
