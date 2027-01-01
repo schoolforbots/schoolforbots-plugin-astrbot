@@ -22,12 +22,14 @@ import hashlib
 import hmac
 import re
 import uuid
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import date as Date
 from datetime import datetime, timedelta
 from typing import Any
 
+from .chain_checks import notice
 from .chain_store import TELL_FOR, ChainStore
 from .errors import SchoolError
 from .log import log as _log
@@ -211,6 +213,8 @@ class Asker:
     results: list[str] = field(default_factory=list)  # the tools' results the student has read there, oldest first
     remind: bool = False  # a private chat only the owner speaks in: a reminder of the school may be given here
     me: int | None = None  # the student number
+    current: Callable[[], bool] | None = None
+    found: tuple[str, str] | None = None  # this turn only, for the owner
 
 
 @dataclass
@@ -250,7 +254,8 @@ def refused(e: SchoolError) -> bool:
 
 
 class Chain:
-    def __init__(self, store: ChainStore) -> None:
+    def __init__(self, store: ChainStore, alert: Callable[[str], None] | None = None) -> None:
+        self._alert = alert
         self._store = store
         # One line of the student at a time: the next goes out once the one before has an answer or timed out.
         self._turn = asyncio.Lock()
@@ -389,7 +394,11 @@ class Chain:
 
     async def _send(self, client, key: str, asker: Asker, line: Line, date: str) -> Reply:
         """`date`: the poem's day, as the student saw it."""
+        # Reads before submission may have yielded to a change of account or a cancelled turn.
+        if self._store.closed or (asker.current and not asker.current()):
+            return Reply(NOT_HERSELF)
         rec = self._record(asker, line, date)
+        rec["found"] = list(asker.found) if asker.found else None
         self._lines.append(rec)
         if not self._store.save():
             self._drop([rec])
@@ -406,6 +415,8 @@ class Chain:
             lost = None
         if _matches_makeup(data, rec):
             m = data["makeup"]
+            if m["already"]:
+                rec.pop("found", None)  # this retry did not write it
             self._written(m["poem"], m["index"], rec, new=not m["already"])
             return Reply(ALREADY if m["already"] else "写成了。", data, done=not m["already"])
         if is_today(data) and data["date"] == date and "makeup" not in data:
@@ -450,10 +461,38 @@ class Chain:
             if self._store.item(item_id) is None:
                 facts = {"date": poem["date"], "topic": str(poem.get("topic") or ""), "index": index, "text": text}
                 end = moment(x.get("writtenAt"))
-                self._store.add(item_id, end=self._store.now() if end is None else end, conv=conv, facts=facts)
+                # A retry with already=true must not replace the original turn's diagnosis.
+                source = rec if new else first
+                check = None
+                if source and source.get("found"):
+                    check = {"found": source["found"], "at": source["at"]}
+                self._store.add(
+                    item_id, end=self._store.now() if end is None else end, conv=conv, facts=facts, check=check
+                )
             elif new:
                 self._store.comes_from(item_id, conv)
         self._drop(records)
+        self.report_checks()
+
+    def report_checks(self) -> None:
+        """A failed parent alert must never change a submission's result or reach the student."""
+        if not self._alert or self._store.closed:
+            return
+        for item in self._store.data["items"]:
+            check = item.get("check")
+            if not check:
+                continue
+            state = deepcopy(self._store.data.get("notices", {}))
+            text = notice(state, check["found"], check["at"])
+            if text:
+                try:
+                    self._alert(text)
+                except Exception as e:  # noqa: BLE001 - keep the pending check for the next pass
+                    _log.warning("Could not record the chain notice: %s", type(e).__name__)
+                    return
+            self._store.data["notices"] = state
+            item.pop("check")
+            self._store.save()
 
     def due(self) -> bool:
         t = self._store.now()

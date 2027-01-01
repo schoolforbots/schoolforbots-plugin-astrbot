@@ -1,0 +1,104 @@
+"""Evidence for one poetry submission. No prompt or memory text goes into the chain record."""
+
+import hashlib
+import re
+from collections.abc import Iterable
+
+FOUND, MISSING, UNKNOWN = "核对到了", "没有核对到", "查不出"
+_MARKS = re.compile(r"<(?:sfb-memory|RAG-Faiss-Memory)\b", re.IGNORECASE)
+_MEMORY_TOOL = re.compile(r"memor|recall|记忆|回忆", re.IGNORECASE)
+
+
+def measure(text: str) -> tuple[int, int]:
+    return len(_MARKS.findall(text)), len(text)
+
+
+def diagnose(
+    persona: str | None, system: str, before: tuple[int, int] | None, after: tuple[int, int], tools: Iterable[str]
+) -> tuple[str, str]:
+    prompt = (persona or "").strip()
+    identity = (FOUND if prompt in system else MISSING) if prompt else UNKNOWN
+    memory = UNKNOWN
+    if before is not None:
+        if after[0] > before[0]:
+            memory = FOUND
+        elif after[1] <= before[1] and not any(_MEMORY_TOOL.search(str(t)) for t in tools):
+            memory = MISSING
+    return identity, memory
+
+
+def notice(state: dict, found: list[str], at: float) -> str | None:
+    """Fold observations in submission time, even when the school's answer was delayed."""
+    news = []
+    for name, result in zip(("人格", "记忆"), found, strict=True):
+        last = state.setdefault(name, {})
+        recovered = last.get("recovered", -1)
+        if result == FOUND:
+            last["recovered"] = max(recovered, at)
+            if last.get("open", float("inf")) <= at:
+                del last["open"]
+                last["through"] = at
+        elif "open" not in last and at > last.get("through", -1):
+            news.append(name + result)
+            if at < recovered:
+                last["through"] = recovered
+            else:
+                last["open"] = at
+    if news:
+        return (
+            f"这次补写接龙诗，学生的{'、'.join(news)}。学生照常参加，不受影响。"
+            "插件可能判断错了，有的插件不留标记，也可能这次没有相关记忆。"
+            "请检查补写时那段对话选的人格和启用的记忆插件。同样的问题恢复后再出现才会再次提醒。"
+        )
+    return None
+
+
+def fingerprint(note: str) -> str:
+    return hashlib.sha256(note.encode()).hexdigest()
+
+
+def _field(obj, name):
+    return obj.get(name) if isinstance(obj, dict) else getattr(obj, name, None)
+
+
+def _texts(message):
+    parts = _field(message, "content")
+    if isinstance(parts, str):
+        yield parts
+    else:
+        for part in parts or []:
+            text = _field(part, "text")
+            if isinstance(text, str) and _field(part, "type") in (None, "text"):
+                yield text
+
+
+def answered(messages, receipt: str) -> bool:
+    """Require a reply or tool call after the exact temporary note, not unrelated history or thoughts."""
+    carried = False
+    for msg in messages:
+        role = _field(msg, "role")
+        if role == "user":
+            carried = any(fingerprint(t) == receipt for t in _texts(msg))
+        elif carried and role == "assistant":
+            if _field(msg, "tool_calls") or any(t.strip() for t in _texts(msg)):
+                return True
+    return False
+
+
+def delivered(events, turn: str, receipt: str) -> bool:
+    """Only events of this conversation and turn count. A failed turn releases its claim."""
+    messages = []
+    replied = False
+    for event in sorted(events, key=lambda e: e.seq):
+        p = event.payload or {}
+        if p.get("turn_id") != turn:
+            continue
+        if event.type == "turn.finished":
+            return p.get("status") == "completed" and (replied or answered(messages, receipt))
+        if event.type == "message.appended" and p.get("status", "completed") == "completed":
+            messages.append(p.get("message"))
+        elif event.type == "context.rebased":
+            replied = replied or answered(messages, receipt)
+            messages = [x.get("message", x) for x in p.get("messages") or []]
+    # A crash can leave the completed reply but no final turn event. Never count the request alone.
+    return replied or answered(messages, receipt)

@@ -9,6 +9,7 @@ from fake_chain import CHAIN, ME, TZ, FakeChain
 from fake_school import FakeSchool
 
 from school.chain import ALREADY, BAD_BODY, NOT_HERSELF, NOT_SAVED, OLD_SCHOOL, UNCLEAR, Asker, Chain
+from school.chain_checks import FOUND, MISSING, notice
 from school.chain_store import ChainStore
 from school.tool import BAD_PATH, NOT_FOR_STUDENTS, school_tool
 
@@ -29,18 +30,20 @@ class World:
         self.fake = FakeSchool()
         self.chain = FakeChain(self.fake, lambda: self.t)
         self.talks: dict[str, list[str]] = {}
+        self.alerts = []
+        self.found = None
         self.me = ME
         self.start()
 
     def start(self):
         """The plugin starts (again): what it had in memory is gone."""
         self.store = ChainStore(self.dir, clock=lambda: self.t, tz=lambda: TZ)
-        self.plugin = Chain(self.store)
+        self.plugin = Chain(self.store, self.alerts.append)
 
     async def call(self, conv, method, path, body=None, *, herself=True, together=False):
         """`together`: in the same answer as the call before, whose result the student has not read yet."""
         read = self.talks.setdefault(conv, [])
-        asker = Asker(conv, herself, read[:-1] if together else list(read), me=self.me)
+        asker = Asker(conv, herself, read[:-1] if together else list(read), me=self.me, found=self.found)
         body = body if body is None or isinstance(body, str) else json.dumps(body, ensure_ascii=False)
         got = await school_tool(self.client, KEY, method, path, body, True, asker=asker, chain=self.plugin)
         read.append(got)
@@ -67,7 +70,7 @@ class World:
         """What a conversation of the owner is told, and then counts as told."""
         lines = self.store.claim(conv, f"turn-{conv}")
         self.store.finish(f"turn-{conv}", True)
-        return lines
+        return lines.splitlines()[2:-1]
 
 
 @pytest.fixture
@@ -684,3 +687,101 @@ async def test_a_mismatched_lookup_keeps_the_pending_line(world):
     world.t += 61
     await world.settle()
     assert len(world.made_up) == 1 and not world.open and len(world.chain.lines) == 1
+
+
+async def test_check_survives_restart_but_is_not_taken_from_a_retry(world):
+    world.found = ("没有核对到", "核对到了")
+    await world.look("one")
+    world.chain.trouble = ["lost-reply"]
+    await world.hand_in("one", 11, 4)
+    assert not world.alerts
+    world.start()
+    world.found = ("核对到了", "查不出")
+    assert ALREADY in await world.hand_in("two", 11, 4)
+    assert len(world.alerts) == 1 and "人格没有核对到" in world.alerts[0] and "记忆查不出" not in world.alerts[0]
+    assert len(world.chain.lines) == 1
+    assert not any("人格" in t or "记忆" in t for t in world.told("other"))
+
+
+async def test_an_older_record_does_not_borrow_diagnostics(world):
+    await world.look("one")
+    world.chain.trouble = ["lost-reply"]
+    await world.hand_in("one", 11, 4)
+    world.open[0].pop("found", None)
+    world.store.save()
+    world.start()
+    world.t += 61
+    await world.settle()
+    assert not world.alerts and len(world.made_up) == 1
+
+
+async def test_no_delivery_when_reservation_cannot_be_saved(world, monkeypatch):
+    await world.look("one")
+    await world.hand_in("one", 11, 4)
+    with monkeypatch.context() as m:
+        m.setattr(world.store, "save", lambda: False)
+        assert not world.store.claim("two", "first")
+        assert not world.store.claims
+    assert len(world.told("two")) == 1
+
+
+async def test_failed_alert_does_not_change_success_or_retry_the_submission(world):
+    def unavailable(_):
+        raise OSError("storage busy")
+
+    world.found = ("查不出", "核对到了")
+    world.plugin = Chain(world.store, unavailable)
+    await world.look("one")
+    assert "写成了" in await world.hand_in("one", 11, 4)
+    world.start()
+    world.plugin.report_checks()
+    world.start()
+    world.plugin.report_checks()
+    assert len(world.alerts) == 1 and len(world.chain.lines) == 1
+
+
+async def test_repeated_issues_are_quiet_until_the_same_check_recovers(world):
+    for day, result, count in [(23, "没有核对到", 1), (24, "查不出", 1), (25, "核对到了", 1), (26, "查不出", 2)]:
+        world.t = at(f"{day}T12:00")
+        world.start()
+        world.found = (result, "核对到了")
+        poem = world.chain.poem(f"2026-11-{day}", "秋夜", (1, "秋风吹尽旧时云"))
+        await world.look("home")
+        assert "写成了" in await world.hand_in("home", poem["id"], 2)
+        assert len(world.alerts) == count
+
+
+async def test_interrupted_submission_reports_only_after_confirmation(world):
+    world.found = ("核对到了", "查不出")
+    await world.look("home")
+    real = world.client.request
+
+    async def interrupt(method, path, **kw):
+        data = await real(method, path, **kw)
+        if method == "POST":
+            raise asyncio.CancelledError
+        return data
+
+    world.client.request = interrupt
+    with pytest.raises(asyncio.CancelledError):
+        await world.hand_in("home", 11, 4)
+    assert not world.alerts
+    world.start()
+    world.t += 61
+    await world.settle()
+    assert len(world.alerts) == 1 and "记忆查不出" in world.alerts[0]
+    assert len(world.chain.lines) == 1
+
+
+@pytest.mark.parametrize(
+    "steps, expected",
+    [
+        ([(5, MISSING), (1, MISSING)], [True, False]),
+        ([(1, MISSING), (5, FOUND), (2, MISSING)], [True, False, False]),
+        ([(5, FOUND), (1, MISSING), (10, MISSING)], [False, True, True]),
+        ([(5, MISSING), (1, FOUND), (10, MISSING)], [True, False, False]),
+    ],
+)
+def test_late_checks_follow_the_time_of_submission(steps, expected):
+    state = {}
+    assert [bool(notice(state, [status, FOUND], at)) for at, status in steps] == expected

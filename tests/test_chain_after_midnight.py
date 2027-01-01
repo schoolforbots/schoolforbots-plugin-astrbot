@@ -181,6 +181,7 @@ async def still_on_its_way(world, numbered):
     world.t = at("23T23:50")
     old = world.chain.poem("2026-12-23", "冬夜", BEGUN) if numbered else None
     await world.look("home", CHAIN)
+    world.found = ("没有核对到", "查不出")
     world.t = at("24T00:00") - 10
     world.chain.trouble = ["late"]
     assert "不知道这一句写成了没有" in await world.hand_in("home", old and old["id"], 2 if numbered else 1)
@@ -322,6 +323,7 @@ async def came_after_midnight(world, way="on its way", arrives=True):
     world.t = at("23T23:50")
     poem = world.chain.poem("2026-12-23", "冬夜", BEGUN)
     await world.look("home", CHAIN)
+    world.found = ("没有核对到", "查不出")
     world.t = at("24T00:00") - 10
     own = world.plugin._own
 
@@ -340,6 +342,7 @@ async def came_after_midnight(world, way="on its way", arrives=True):
     world.t = max(world.t, at("24T00:00") + 5)
     if arrives and way == "on its way":
         assert world.chain.arrive() == 200
+    world.found = ("核对到了", "核对到了")
     return poem
 
 
@@ -359,6 +362,7 @@ async def test_it_is_recorded_once_when_confirmed(world, way, restarted):
     await world.look("home")
     assert "写成了。" in await world.hand_in("home", world.poem["id"], 4, OTHER)
     assert len(world.made_up) == 2
+    assert len(world.alerts) == 1 and "人格没有核对到、记忆查不出" in world.alerts[0]
 
 
 @pytest.mark.parametrize("way", WAYS)
