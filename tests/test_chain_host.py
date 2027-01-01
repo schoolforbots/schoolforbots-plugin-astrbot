@@ -1,5 +1,6 @@
 """The host boundary with a fake event, agent and school. No installation or model required."""
 
+import asyncio
 import importlib.util
 import json
 import sys
@@ -67,6 +68,8 @@ async def host(tmp_path, monkeypatch):
     context = NS(add_llm_tools=tools.append, register_web_api=lambda *_: None)
     plugin = mod.SchoolForBots(context, {})
     plugin.owner_umo = Event.unified_msg_origin
+    plugin.alerts = []
+    plugin.alert = plugin.alerts.append
     plugin.attendance = NS(_cal={"timezone": "Asia/Shanghai"})
     plugin._only_owner_here = AsyncMock(return_value=True)
     me = NS(student_id=ME)
@@ -74,11 +77,13 @@ async def host(tmp_path, monkeypatch):
     school = FakeSchool()
     poems = FakeChain(school, time.time)
     poems.poem("2024-12-01", "秋夜", (1, "秋风吹尽旧时云"))
-    plugin.client = await school.start()
+    fake = await school.start()
+    plugin.client = mod.SchoolClient(fake.base)
     try:
         yield mod, plugin, tools[0], me, poems
     finally:
         await plugin.client.close()
+        await fake.close()
         await school.stop()
 
 
@@ -127,7 +132,8 @@ async def test_only_completed_turns_settle_makeup_notes(host):
     await plugin.school_turn_done(event, run("class"), NS(completion_text=""))
     event, note = await receive("class", True)
     assert note
-    await plugin.school_turn_done(event, run("class"), NS(completion_text="知道了"))
+    history = [NS(role="user", content=note), NS(role="assistant", content="知道了")]
+    await plugin.school_turn_done(event, run("class", history=history), NS(completion_text="知道了"))
     plugin.config["owner_notes"] = False
     assert not (await receive("private"))[1]
     plugin.config.clear()
@@ -164,3 +170,222 @@ async def test_changing_students_during_a_call_does_not_mix_their_tools(host):
     plugin._only_owner_here = changed
     assert "切换" in await write(tool, run("home", history=[NS(role="tool", content=answer)]))
     assert not poems.lines
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "completed",
+        "reply-only",
+        "tool",
+        "rebased",
+        "failed",
+        "cancelled",
+        "empty",
+        "unrelated",
+        "wrong-turn",
+        "missing",
+        "unavailable",
+    ],
+)
+async def test_recover_a_finished_turn_when_the_callback_was_lost(host, case):
+    mod, plugin, tool, _, _ = host
+    answer = await tool.call(run("home"), "GET", f"{CHAIN}/unfinished")
+    assert "写成了" in await write(tool, run("home", history=[NS(role="tool", content=answer)]))
+    event = Event()
+    event.set_extra("turn_id", "original")
+    req = NS(conversation=NS(cid="other"), extra_user_content_parts=[])
+    await plugin._share_lines(event, req)
+    (note,) = req.extra_user_content_parts
+    plugin._chain_student = None
+    history = [
+        NS(
+            type="message.appended",
+            seq=1,
+            payload={"turn_id": "original", "message": {"role": "user", "content": note.text}},
+        ),
+        NS(
+            type="message.appended",
+            seq=2,
+            payload={"turn_id": "original", "message": {"role": "assistant", "content": "好"}},
+        ),
+        NS(type="turn.finished", seq=3, payload={"turn_id": "original", "status": "completed"}),
+    ]
+    if case == "reply-only":
+        history.pop()
+    elif case == "tool":
+        history[1].payload["message"].update(content="", tool_calls=[{"id": "tool"}])
+    elif case == "rebased":
+        history[0].type = "context.rebased"
+        history[0].payload["messages"] = [{"message": history[0].payload.pop("message")}]
+    elif case in ("failed", "cancelled"):
+        history[-1].payload["status"] = case
+    elif case == "empty":
+        history[1].payload["message"]["content"] = [{"type": "think", "think": "ignored"}]
+    elif case == "unrelated":
+        history[0].payload["message"]["content"] = "unrelated note"
+    elif case == "wrong-turn":
+        history[1].payload["turn_id"] = "another"
+    elif case == "missing":
+        history.clear()
+    pages = [list(reversed(history)), []] if history else [[]]
+    if case == "unavailable":
+        pages.insert(0, OSError("busy"))
+    events = AsyncMock(side_effect=pages)
+    plugin.context.conversation_manager = NS(db=NS(conversation_store=NS(events=events)))
+    req.extra_user_content_parts.clear()
+    if case == "unavailable":
+        await plugin._share_lines(Event(), req)
+        assert not req.extra_user_content_parts and "original" in plugin._record.claims
+    await plugin._share_lines(Event(), req)
+    assert events.await_args.args == ("other",)
+    assert "original" not in plugin._record.claims
+    heard = case in ("completed", "reply-only", "tool", "rebased", "unavailable")
+    assert len(req.extra_user_content_parts) == (0 if heard else 1)
+    assert plugin._record.data["items"][0]["told"] == (["other"] if heard else [])
+
+
+@pytest.mark.parametrize("problem", ["persona", "memory", "neither", "no-marks", "tool", "no-hook"])
+async def test_diagnostics_only_reach_the_parent_on_confirmation(host, problem):
+    mod, plugin, tool, _, poems = host
+    plugin.context.persona_manager = NS(personas_v3=[{"name": "p", "prompt": "test-persona"}])
+    answer = await tool.call(run("home"), "GET", f"{CHAIN}/unfinished")
+    event = Event()
+    event.set_extra("_trace_persona_id", "p")
+    req = NS(
+        prompt="fictional",
+        system_prompt="test-persona",
+        contexts=[{"content": "<sfb-memory>old"}],
+        conversation=NS(cid="home"),
+        extra_user_content_parts=[],
+        func_tool=NS(names=lambda: []),
+    )
+    if problem != "no-hook":
+        await plugin.before_chain_request(event, req)
+    if problem == "persona":
+        req.system_prompt = "not-selected"
+    if problem == "tool":
+        req.func_tool.names = lambda: ["memory_search"]
+    elif problem == "no-marks":
+        req.extra_user_content_parts.append(Text(text="other context"))
+    elif problem != "memory":
+        req.extra_user_content_parts.append(Text(text="<RAG-Faiss-Memory>new"))
+    await plugin.capture_prompt(event, req)
+    assert not plugin.alerts
+    ctx = run("home", event=event, history=[NS(role="tool", content=answer)])
+    reply = await write(tool, ctx)
+    assert len(poems.lines) == 1 and "写成了" in reply and "人格" not in reply and "记忆" not in reply
+    if problem == "neither":
+        assert not plugin.alerts
+    else:
+        (alert,) = plugin.alerts
+        assert "可能" in alert and "照常" in alert
+        assert "test-persona" not in alert and "秋风" not in alert
+        if problem == "persona":
+            assert "人格没有核对到" in alert and "记忆查不出" not in alert
+        elif problem == "memory":
+            assert "记忆没有核对到" in alert and "人格没有核对到" not in alert
+        else:
+            assert "记忆查不出" in alert
+    assert not any(x in json.dumps(plugin._record.data) for x in ("fictional", "test-persona", "sfb-memory"))
+
+
+async def test_account_changes_while_reading_host_history(host):
+    mod, plugin, tool, me, _ = host
+    answer = await tool.call(run("home"), "GET", f"{CHAIN}/unfinished")
+    await write(tool, run("home", history=[NS(role="tool", content=answer)]))
+    assert plugin._record.claim("other", "pending")
+    plugin._chain_student = None
+
+    async def switched(*args, **kwargs):
+        me.student_id += 1
+        return []
+
+    plugin.context.conversation_manager = NS(db=NS(conversation_store=NS(events=switched)))
+    req = NS(conversation=NS(cid="other"), extra_user_content_parts=[])
+    await plugin._share_lines(Event(), req)
+    assert not req.extra_user_content_parts
+
+
+async def test_concurrent_claims_and_aborted_note(host):
+    mod, plugin, tool, _, _ = host
+    answer = await tool.call(run("home"), "GET", f"{CHAIN}/unfinished")
+    await write(tool, run("home", history=[NS(role="tool", content=answer)]))
+
+    async def receive():
+        event = Event()
+        req = NS(conversation=NS(cid="other"), extra_user_content_parts=[])
+        await plugin._share_lines(event, req)
+        return event, req.extra_user_content_parts
+
+    pairs = await asyncio.gather(receive(), receive())
+    ((event, parts),) = [pair for pair in pairs if pair[1]]
+    assert event.get_extra("turn_id") in plugin._record.claims
+    history = [NS(role="user", content=parts[0].text), NS(role="assistant", content="好")]
+    ctx = run("other", history=history)
+    ctx.run_end_reason = "cancelled"
+    await plugin.school_turn_done(event, ctx, NS(completion_text="好"))
+    assert not plugin._record.claims and (await receive())[1]
+
+
+async def test_changed_student_before_the_post_does_not_submit_or_notify(host):
+    _, plugin, tool, me, poems = host
+    answer = await tool.call(run("home"), "GET", f"{CHAIN}/unfinished")
+    real = plugin.client.request
+
+    async def switch(method, path, **kw):
+        data = await real(method, path, **kw)
+        if path == CHAIN:
+            me.student_id += 1
+        return data
+
+    plugin.client.request = switch
+    assert NOT_HERSELF in await write(tool, run("home", history=[NS(role="tool", content=answer)]))
+    assert not poems.lines and not plugin.alerts
+
+
+async def test_switch_after_post_never_alerts_the_new_family(host):
+    _, plugin, tool, me, poems = host
+    answer = await tool.call(run("home"), "GET", f"{CHAIN}/unfinished")
+    poems.before = lambda _: setattr(me, "student_id", ME + 1)
+    await write(tool, run("home", history=[NS(role="tool", content=answer)]))
+    assert not plugin.alerts
+    plugin._chain_for(ME + 1).report_checks()
+    assert not plugin.alerts and not plugin._record.data["items"]
+    me.student_id = ME
+    plugin._chain_for(ME).report_checks()
+    assert len(plugin.alerts) == 1 and len(poems.lines) == 1
+
+
+async def test_successful_callback_with_failed_disk_write_is_reconciled(host, monkeypatch):
+    mod, plugin, tool, _, _ = host
+    answer = await tool.call(run("home"), "GET", f"{CHAIN}/unfinished")
+    await write(tool, run("home", history=[NS(role="tool", content=answer)]))
+    req = NS(conversation=NS(cid="other"), extra_user_content_parts=[])
+    event = Event()
+    await plugin._share_lines(event, req)
+    (note,) = req.extra_user_content_parts
+    turn = event.get_extra("turn_id")
+    messages = [
+        {"role": "user", "content": [{"type": "text", "text": note.text}]},
+        {"role": "assistant", "content": "知道了"},
+    ]
+    with monkeypatch.context() as m:
+        m.setattr(plugin._record, "save", lambda: False)
+        await plugin.school_turn_done(event, run("other", history=messages), NS(completion_text="知道了"))
+    plugin._chain_student = None
+    pages = [
+        [NS(type="turn.finished", seq=4, payload={"turn_id": turn, "status": "completed"})],
+        [
+            NS(type="message.appended", seq=3, payload={"turn_id": turn, "message": messages[1]}),
+            NS(type="message.appended", seq=2, payload={"turn_id": turn, "message": messages[0]}),
+            NS(type="turn.started", seq=1, event_id=turn, payload={}),
+        ],
+    ]
+    events = AsyncMock(side_effect=pages)
+    plugin.context.conversation_manager = NS(db=NS(conversation_store=NS(events=events)))
+    req.extra_user_content_parts.clear()
+    await plugin._share_lines(Event(), req)
+    assert not req.extra_user_content_parts and not plugin._record.claims
+    assert events.await_count == 2 and events.await_args.kwargs["before_seq"] == 4
+    assert plugin._record.data["items"][0]["told"] == ["other"]
