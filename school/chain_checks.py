@@ -3,6 +3,7 @@
 import hashlib
 import re
 from collections.abc import Iterable
+from itertools import groupby
 
 FOUND, MISSING, UNKNOWN = "核对到了", "没有核对到", "查不出"
 _MARKS = re.compile(r"<(?:sfb-memory|RAG-Faiss-Memory)\b", re.IGNORECASE)
@@ -27,23 +28,42 @@ def diagnose(
     return identity, memory
 
 
+def _unreported(last: dict, result: str, at: float) -> str | None:
+    """One alert per run of non-found observations in submission order, not confirmation order.
+
+    A late recovery can split a previously continuous problem in two. Retain the suppressed
+    observations too, so that only the newly uncovered run needs a notice.
+    """
+    if at <= last.get("through", -1):
+        return None  # already covered by a notice in a record from an older plugin
+    if "history" not in last:
+        history = last["history"] = []
+        if "recovered" in last:
+            history.append({"at": last.pop("recovered"), "result": FOUND})
+        if "open" in last:
+            history.append({"at": last.pop("open"), "result": UNKNOWN, "told": True})
+    history = last["history"]
+    if any(entry["at"] == at for entry in history):
+        return None
+    history.append({"at": at, "result": result})
+    history.sort(key=lambda entry: entry["at"])
+    for recovered, group in groupby(history, key=lambda entry: entry["result"] == FOUND):
+        if recovered:
+            continue
+        problem = list(group)
+        if not any(entry.get("told") for entry in problem):
+            problem[0]["told"] = True
+            return problem[0]["result"]
+    return None
+
+
 def notice(state: dict, found: list[str], at: float) -> str | None:
-    """Fold observations in submission time, even when the school's answer was delayed."""
+    """The caller commits this updated state only after the parent notice succeeds."""
     news = []
     for name, result in zip(("人格", "记忆"), found, strict=True):
-        last = state.setdefault(name, {})
-        recovered = last.get("recovered", -1)
-        if result == FOUND:
-            last["recovered"] = max(recovered, at)
-            if last.get("open", float("inf")) <= at:
-                del last["open"]
-                last["through"] = at
-        elif "open" not in last and at > last.get("through", -1):
-            news.append(name + result)
-            if at < recovered:
-                last["through"] = recovered
-            else:
-                last["open"] = at
+        issue = _unreported(state.setdefault(name, {}), result, at)
+        if issue:
+            news.append(name + issue)
     if news:
         return (
             f"这次补写接龙诗，学生的{'、'.join(news)}。学生照常参加，不受影响。"
@@ -72,21 +92,25 @@ def _texts(message):
                 yield text
 
 
+def carries(msg, receipt: str) -> bool:
+    return _field(msg, "role") == "user" and any(fingerprint(t) == receipt for t in _texts(msg))
+
+
 def answered(messages, receipt: str) -> bool:
     """Require a reply or tool call after the exact temporary note, not unrelated history or thoughts."""
     carried = False
     for msg in messages:
         role = _field(msg, "role")
         if role == "user":
-            carried = any(fingerprint(t) == receipt for t in _texts(msg))
+            carried = carries(msg, receipt)
         elif carried and role == "assistant":
             if _field(msg, "tool_calls") or any(t.strip() for t in _texts(msg)):
                 return True
     return False
 
 
-def delivered(events, turn: str, receipt: str) -> bool:
-    """Only events of this conversation and turn count. A failed turn releases its claim."""
+def delivered(events, turn: str, receipt: str, *, complete: bool = False) -> bool | None:
+    """True if answered, False if known to have failed, None if the claim still needs evidence."""
     messages = []
     replied = False
     for event in sorted(events, key=lambda e: e.seq):
@@ -94,11 +118,17 @@ def delivered(events, turn: str, receipt: str) -> bool:
         if p.get("turn_id") != turn:
             continue
         if event.type == "turn.finished":
-            return p.get("status") == "completed" and (replied or answered(messages, receipt))
+            if p.get("status") in ("failed", "cancelled"):
+                return False
+            if p.get("status") != "completed":
+                return None
+            if replied or answered(messages, receipt):
+                return True
+            return False if complete else None
         if event.type == "message.appended" and p.get("status", "completed") == "completed":
             messages.append(p.get("message"))
         elif event.type == "context.rebased":
             replied = replied or answered(messages, receipt)
             messages = [x.get("message", x) for x in p.get("messages") or []]
     # A crash can leave the completed reply but no final turn event. Never count the request alone.
-    return replied or answered(messages, receipt)
+    return True if replied or answered(messages, receipt) else None

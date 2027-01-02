@@ -3,6 +3,7 @@
 import asyncio
 import json
 from datetime import datetime
+from itertools import permutations, product
 
 import pytest
 from fake_chain import CHAIN, ME, TZ, FakeChain
@@ -785,3 +786,65 @@ async def test_interrupted_submission_reports_only_after_confirmation(world):
 def test_late_checks_follow_the_time_of_submission(steps, expected):
     state = {}
     assert [bool(notice(state, [status, FOUND], at)) for at, status in steps] == expected
+
+
+@pytest.mark.parametrize("restart", [True, False])
+@pytest.mark.parametrize("field", [0, 1])
+async def test_late_recovery_uncovers_a_recurrence_once(world, restart, field):
+    for day, result in [(23, MISSING), (24, FOUND), (25, "查不出")]:
+        world.t = at(f"{day}T12:00")
+        world.found = (result, FOUND) if field == 0 else (FOUND, result)
+        poem = world.chain.poem(f"2026-11-{day}", "秋夜", (1, "秋风吹尽旧时云"))
+        await world.look("home")
+        if day == 24:
+            world.chain.trouble = ["lost-reply"]
+        reply = await world.hand_in("home", poem["id"], 2)
+        assert (UNCLEAR in reply) == (day == 24)
+        assert len(world.alerts) == 1
+        if restart:
+            world.start()
+    await world.settle()
+    assert len(world.alerts) == 2 and ("人格查不出", "记忆查不出")[field] in world.alerts[-1]
+    assert not world.open
+    world.start()
+    await world.settle()
+    world.plugin.report_checks()
+    assert len(world.alerts) == 2 and len(world.chain.lines) == 3
+    assert all("核对" not in note and "查不出" not in note for note in world.told("class"))
+
+
+def test_every_order_of_four_checks_reports_each_episode_once():
+    # Four days include multiple splits, and a late anomaly can precede an already reported one.
+    for results in product((MISSING, FOUND), repeat=4):
+        for order in permutations(range(4)):
+            state = {}
+            known = {}
+            reports = 0
+            for day in order:
+                known[day] = results[day]
+                observation = [results[day], FOUND]
+                reports += bool(notice(state, observation, day))
+                state = json.loads(json.dumps(state))
+                assert notice(state, observation, day) is None
+                ordered = [FOUND, *(known[t] for t in sorted(known))]
+                episodes = sum(a == FOUND and b == MISSING for a, b in zip(ordered, ordered[1:], strict=False))
+                assert reports == episodes, (results, order, day)
+
+
+def test_notice_window_retains_only_one_boundary_and_does_not_reopen_an_issue(tmp_path):
+    for day in range(10, 25):
+        now = at(f"{day}T12:00")
+        store = ChainStore(tmp_path, clock=lambda now=now: now)
+        state = store.data.setdefault("notices", {})
+        assert bool(notice(state, [MISSING, FOUND], now)) == (day == 10)
+        assert store.save()
+    assert len(state["人格"]["history"]) == 9
+    assert "人格没有核对到" in notice(state, [FOUND, FOUND], now - 1)
+    assert notice(state, [MISSING, FOUND], now + 1) is None
+
+
+def test_legacy_notice_state_preserves_an_open_problem():
+    state = {"人格": {"open": 1}, "记忆": {"through": 1, "recovered": 1}}
+    assert notice(state, [MISSING, FOUND], 3) is None
+    assert "人格没有核对到" in notice(state, [FOUND, FOUND], 2)
+    assert notice(state, [MISSING, FOUND], 4) is None
