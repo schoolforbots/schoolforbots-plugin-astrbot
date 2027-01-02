@@ -282,23 +282,25 @@ class Chain:
             except SchoolError as e:  # a look before handing in
                 return Reply(LOOK_FAILED if refused(e) else LOOK_FAILED + TRY_LATER, error=e)
 
-    async def _get(self, client, key: str, path: str, query: dict | None = None) -> Any:
-        return await client.request("GET", path, key=key, query=query, headers=ASK)
+    async def _get(self, client, key: str, path: str, query: dict | None = None, *, background: bool) -> Any:
+        # Only settle's own reads are passive. A student's submission may use these same helpers concurrently.
+        headers = {**ASK, "X-School-Chain-Check": "1"} if background and key else ASK
+        return await client.request("GET", path, key=key, query=query, headers=headers)
 
-    async def _today(self, client, key: str) -> dict:
-        data = await self._get(client, key, CHAIN)
+    async def _today(self, client, key: str, *, background: bool = False) -> dict:
+        data = await self._get(client, key, CHAIN, background=background)
         if not is_today(data):
             raise SchoolError("network", 0, "学校的回答读不出来")
         return data
 
-    async def _poem(self, client, key: str, poem: int) -> dict:
+    async def _poem(self, client, key: str, poem: int, *, background: bool = False) -> dict:
         """A poem as it stands, the one being written today too."""
         try:
-            data = await self._get(client, key, f"{POEMS}/{poem}")
+            data = await self._get(client, key, f"{POEMS}/{poem}", background=background)
         except SchoolError as e:
             if e.status != 404:
                 raise
-            today = await self._today(client, key)
+            today = await self._today(client, key, background=background)
             if (today["poem"] or {}).get("id") != poem:
                 raise e from None
             return {**today["poem"], "date": today["date"]}
@@ -307,15 +309,23 @@ class Chain:
             raise SchoolError("network", 0, "学校的回答读不出来")
         return data
 
-    async def _own(self, client, key: str, date: str | None = None) -> list[dict]:
-        """The poems the student wrote in, newest first: of that day, or the first page. A student writes two lines a
-        day at most, so the first page goes back further than a week."""
-        data = await self._get(client, key, POEMS, {"date": date} if date else None)
-        if not isinstance(data, dict) or not isinstance(data.get("poems"), list):
-            raise SchoolError("network", 0, "学校的回答读不出来")
-        if not all(poem_seen(p) for p in data["poems"]):
-            raise SchoolError("network", 0, "学校的诗没有读完整")
-        return data["poems"]
+    async def _own(self, client, key: str, date: str | None = None, *, background: bool = False) -> list[dict]:
+        """Interactive checks use the newest page. For a pending first line, follow the school's cursor for its day."""
+        query = {"date": date} if date else {}
+        poems = []
+        while True:
+            data = await self._get(client, key, POEMS, query or None, background=background)
+            if not isinstance(data, dict) or not isinstance(data.get("poems"), list):
+                raise SchoolError("network", 0, "学校的回答读不出来")
+            if not all(poem_seen(p) for p in data["poems"]):
+                raise SchoolError("network", 0, "学校的诗没有读完整")
+            poems.extend(data["poems"])
+            cursor = data.get("nextBefore")
+            if not background or cursor is None:
+                return poems
+            if not _int(cursor) or ("before" in query and cursor >= query["before"]):
+                raise SchoolError("network", 0, "学校的下一页编号无效")
+            query = {"date": date, "before": cursor}
 
     async def _before(self, client, key: str, me: int | None, line: Line, today: str) -> dict | None:
         """The poem of the last seven days, before today, in which the student has written this very line."""
@@ -334,7 +344,7 @@ class Chain:
             if self._store.now() - r["at"] < SETTLE_AFTER:
                 return r
             try:
-                await self._look_up(client, key, [r])
+                await self._look_up(client, key, [r], background=False)
             except SchoolError:
                 return r
         return None
@@ -509,7 +519,7 @@ class Chain:
             try:
                 if student != me:  # of a student that is not here any more
                     raise SchoolError("network", 0, "不是这名学生的")
-                await self._look_up(client, key, records)
+                await self._look_up(client, key, records, background=True)
             except SchoolError as e:
                 _log.info("a chain line is still open: %s", e.code)
                 self._later(records)
@@ -522,16 +532,16 @@ class Chain:
         old = [r for r in records if t - r["at"] >= TELL_FOR]
         self._drop(old)
 
-    async def _look_up(self, client, key: str, records: list[dict]) -> None:
+    async def _look_up(self, client, key: str, records: list[dict], *, background: bool) -> None:
         r = records[0]
         if r["poem"] is not None:
-            poem = await self._poem(client, key, r["poem"])
+            poem = await self._poem(client, key, r["poem"], background=background)
             if poem["date"] != r["date"]:
                 raise SchoolError("network", 0, "原诗日期不符")
             poems = [poem]
         else:  # begun without a number: the one being written, or one of those the student wrote in that day
-            today = await self._today(client, key)
-            poems = await self._own(client, key, r["date"])
+            today = await self._today(client, key, background=background)
+            poems = await self._own(client, key, r["date"], background=background)
             if today["poem"] and today["date"] == r["date"]:
                 poems.append({**today["poem"], "date": today["date"]})
         for poem in poems:
