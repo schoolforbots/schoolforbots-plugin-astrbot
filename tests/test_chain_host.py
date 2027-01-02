@@ -129,7 +129,8 @@ async def test_only_completed_turns_settle_makeup_notes(host):
     event, note = await receive("class", True)
     assert "推窗又见满天星" in note and "秋风吹尽旧时云" not in note
     assert not (await receive("class", True))[1]
-    await plugin.school_turn_done(event, run("class"), NS(completion_text=""))
+    blank = run("class", history=[NS(role="user", content=note), NS(role="assistant", content="")])
+    await plugin.school_turn_done(event, blank, NS(completion_text=""))
     event, note = await receive("class", True)
     assert note
     history = [NS(role="user", content=note), NS(role="assistant", content="知道了")]
@@ -228,6 +229,9 @@ async def test_recover_a_finished_turn_when_the_callback_was_lost(host, case):
         history[1].payload["turn_id"] = "another"
     elif case == "missing":
         history.clear()
+    if case in ("empty", "unrelated", "wrong-turn"):
+        # A full journal, including the original start, proves nothing was delivered.
+        history.insert(0, NS(type="turn.started", event_id="original", seq=0, payload={}))
     pages = [list(reversed(history)), []] if history else [[]]
     if case == "unavailable":
         pages.insert(0, OSError("busy"))
@@ -239,6 +243,10 @@ async def test_recover_a_finished_turn_when_the_callback_was_lost(host, case):
         assert not req.extra_user_content_parts and "original" in plugin._record.claims
     await plugin._share_lines(Event(), req)
     assert events.await_args.args == ("other",)
+    if case == "missing":
+        assert not req.extra_user_content_parts and "original" in plugin._record.claims
+        assert not plugin._record.data["items"][0]["told"]
+        return
     assert "original" not in plugin._record.claims
     heard = case in ("completed", "reply-only", "tool", "rebased", "unavailable")
     assert len(req.extra_user_content_parts) == (0 if heard else 1)
@@ -389,3 +397,76 @@ async def test_successful_callback_with_failed_disk_write_is_reconciled(host, mo
     assert not req.extra_user_content_parts and not plugin._record.claims
     assert events.await_count == 2 and events.await_args.kwargs["before_seq"] == 4
     assert plugin._record.data["items"][0]["told"] == ["other"]
+
+
+@pytest.mark.parametrize(
+    "gap", ["empty", "tail", "wrong-start", "hole", "unfinished", "unknown-status", "reclaimed", "payload-gap"]
+)
+@pytest.mark.parametrize("outcome", ["completed", "failed"])
+async def test_uncertain_delivery_survives_restart_until_evidence_returns(host, gap, outcome):
+    _, plugin, tool, _, poems = host
+    answer = await tool.call(run("home"), "GET", f"{CHAIN}/unfinished")
+    await write(tool, run("home", history=[NS(role="tool", content=answer)]))
+    req = NS(conversation=NS(cid="other"), extra_user_content_parts=[])
+    first = Event()
+    await plugin._share_lines(first, req)
+    turn = first.get_extra("turn_id")
+    (note,) = req.extra_user_content_parts
+    start = NS(type="turn.started", seq=1, event_id=turn, payload={})
+    ask = NS(
+        type="message.appended", seq=2, payload={"turn_id": turn, "message": {"role": "user", "content": note.text}}
+    )
+    reply = NS(
+        type="message.appended", seq=3, payload={"turn_id": turn, "message": {"role": "assistant", "content": "收到"}}
+    )
+    end = NS(type="turn.finished", seq=4, payload={"turn_id": turn, "status": "completed"})
+    incomplete = {
+        "empty": [],
+        "tail": [end, reply],
+        "wrong-start": [end, reply, NS(type="turn.started", seq=2, event_id="other", payload={})],
+        "hole": [end, ask, start],
+        "unfinished": [ask, start],
+        "unknown-status": [NS(type="turn.finished", seq=2, payload={"turn_id": turn, "status": "unknown"}), start],
+        "reclaimed": [end, NS(type="message.appended", seq=3, payload=None), ask, start],
+        "payload-gap": [end, NS(type="message.appended", seq=3, payload={"turn_id": turn}), ask, start],
+    }[gap]
+    for _ in range(2):
+        plugin._chain_student = None
+        req.extra_user_content_parts.clear()
+        events = AsyncMock(side_effect=[incomplete, []])
+        plugin.context.conversation_manager = NS(db=NS(conversation_store=NS(events=events)))
+        await plugin._share_lines(Event(), req)
+        assert not req.extra_user_content_parts
+        assert turn in plugin._record.claims and not plugin._record.data["items"][0]["told"]
+    end.payload["status"] = outcome
+    plugin._chain_student = None
+    plugin.context.conversation_manager.db.conversation_store.events = AsyncMock(
+        side_effect=[[end, reply], [ask, start]]
+    )
+    retry = Event()
+    await plugin._share_lines(retry, req)
+    assert turn not in plugin._record.claims
+    assert bool(plugin._record.data["items"][0]["told"]) == (outcome == "completed")
+    assert len(req.extra_user_content_parts) == (outcome == "failed")
+    await plugin._share_lines(Event(), req)
+    assert len(req.extra_user_content_parts) == (outcome == "failed")
+    assert len(poems.lines) == 1
+
+
+@pytest.mark.parametrize("reply", ["好", ""])
+async def test_callback_without_the_original_request_defers_to_history(host, reply):
+    _, plugin, tool, _, _ = host
+    answer = await tool.call(run("home"), "GET", f"{CHAIN}/unfinished")
+    await write(tool, run("home", history=[NS(role="tool", content=answer)]))
+    req = NS(conversation=NS(cid="other"), extra_user_content_parts=[])
+    event = Event()
+    await plugin._share_lines(event, req)
+    turn = event.get_extra("turn_id")
+    await plugin.school_turn_done(
+        event, run("other", history=[NS(role="assistant", content=reply)]), NS(completion_text=reply)
+    )
+    assert turn in plugin._record.claims and not plugin._record.data["items"][0]["told"]
+    plugin.context.conversation_manager = NS(db=NS(conversation_store=NS(events=AsyncMock(return_value=[]))))
+    req.extra_user_content_parts.clear()
+    await plugin._share_lines(Event(), req)
+    assert not req.extra_user_content_parts and turn in plugin._record.claims

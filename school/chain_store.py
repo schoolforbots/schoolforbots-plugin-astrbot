@@ -51,6 +51,16 @@ class ChainStore:
         for key, stamp in (("lines", "at"), ("items", "end")):
             self.data[key] = [r for r in self.data[key] if r[stamp] >= cutoff]
 
+        # A delayed submission can still resolve inside the retention window. Before that
+        # window only the last state matters, including whether a continuing issue was reported.
+        for last in self.data.get("notices", {}).values():
+            history = last.get("history", [])
+            boundary = next((i for i, e in enumerate(history) if e["at"] >= cutoff), len(history))
+            if boundary:
+                anchor = history[boundary - 1]
+                anchor["told"] = True
+                last["history"] = history[boundary - 1 :]
+
         ids = {item["id"] for item in self.data["items"]}
         for turn, claim in list(self.claims.items()):
             if ids.isdisjoint(claim["ids"]):

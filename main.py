@@ -570,12 +570,24 @@ class SchoolForBots(Star):
         claim = event.get_extra(CHAIN_EXTRA)
         if claim and not getattr(getattr(run_context, "context", None), "is_subagent", False):
             record, turn = claim.record, claim.turn
-            finished = getattr(run_context, "run_end_reason", None) in ("completed", "max_steps")
+            reason = getattr(run_context, "run_end_reason", None)
             self._chain_turns.pop((record, turn), None)
             pending = record.claims.get(turn)
             if pending:
                 messages = getattr(run_context, "messages", None) or []
-                record.finish(turn, finished and chain_checks.answered(messages, pending["receipt"]))
+                # A compacted callback with an answer but no matching note needs the same journal
+                # reconciliation as a missing callback. An explicit failure can be retried immediately.
+                if reason in ("error", "failed", "cancelled"):
+                    record.finish(turn, False)
+                elif reason in ("completed", "max_steps"):
+                    if chain_checks.answered(messages, pending["receipt"]):
+                        record.finish(turn, True)
+                    elif (
+                        resp is not None
+                        and not (getattr(resp, "completion_text", "") or "").strip()
+                        and any(chain_checks.carries(m, pending["receipt"]) for m in messages)
+                    ):
+                        record.finish(turn, False)
         tag = event.get_extra(SCHOOL_EXTRA)
         if not tag:
             return
@@ -764,26 +776,33 @@ class SchoolForBots(Star):
             cursor = None
             events = []
             started = set()
+            complete = set()
+            contiguous = True
             # Stop at the oldest required turn. An unavailable or truncated page is not proof of failure.
             for _ in range(10):
                 page = await store.events(conv, descending=True, before_seq=cursor, limit=100)
                 if not page:
                     break
                 for entry in page:
+                    if cursor is not None and entry.seq >= cursor:
+                        return  # a repeated or out-of-order page
+                    if (cursor is not None and entry.seq != cursor - 1) or entry.payload is None:
+                        contiguous = False
+                    cursor = entry.seq
+                    if entry.type == "message.appended" and not (entry.payload or {}).get("message"):
+                        contiguous = False
                     if entry.type == "turn.started":
                         started.add(entry.event_id)
+                        if contiguous:
+                            complete.add(entry.event_id)
                     elif (entry.payload or {}).get("turn_id") in pending:
                         events.append(entry)
                 if started.issuperset(pending):
                     break
-                if cursor == page[-1].seq:
-                    return
-                cursor = page[-1].seq
-            else:
-                return
             for turn, receipt in pending.items():
-                if record.claims.get(turn, {}).get("receipt") == receipt:
-                    record.finish(turn, chain_checks.delivered(events, turn, receipt))
+                result = chain_checks.delivered(events, turn, receipt, complete=turn in complete)
+                if result is not None and record.claims.get(turn, {}).get("receipt") == receipt:
+                    record.finish(turn, result)
         except Exception as e:  # noqa: BLE001 - do not replay a note while history is unavailable
             logger.warning(f"[schoolforbots] checking poetry history: {type(e).__name__}")
 
