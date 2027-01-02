@@ -3,7 +3,11 @@
 import hashlib
 import re
 from collections.abc import Iterable
+from datetime import datetime
 from itertools import groupby
+from typing import NamedTuple
+
+from .calendar import DEFAULT_TZ
 
 FOUND, MISSING, UNKNOWN = "核对到了", "没有核对到", "查不出"
 _MARKS = re.compile(r"<(?:sfb-memory|RAG-Faiss-Memory)\b", re.IGNORECASE)
@@ -28,7 +32,13 @@ def diagnose(
     return identity, memory
 
 
-def _unreported(last: dict, result: str, at: float) -> str | None:
+class _Issue(NamedTuple):
+    at: float
+    result: str
+    current: bool
+
+
+def _unreported(last: dict, result: str, at: float) -> _Issue | None:
     """One alert per run of non-found observations in submission order, not confirmation order.
 
     A late recovery can split a previously continuous problem in two. Retain the suppressed
@@ -45,16 +55,26 @@ def _unreported(last: dict, result: str, at: float) -> str | None:
     history = last["history"]
     if any(entry["at"] == at for entry in history):
         return None
-    history.append({"at": at, "result": result})
+    observation = {"at": at, "result": result}
+    history.append(observation)
     history.sort(key=lambda entry: entry["at"])
     for recovered, group in groupby(history, key=lambda entry: entry["result"] == FOUND):
         if recovered:
             continue
         problem = list(group)
         if not any(entry.get("told") for entry in problem):
-            problem[0]["told"] = True
-            return problem[0]["result"]
+            first = problem[0]
+            first["told"] = True
+            return _Issue(first["at"], first["result"], first is observation)
     return None
+
+
+def _submitted(at: float, *, precise: bool = False) -> str:
+    try:
+        stamp = datetime.fromtimestamp(at, DEFAULT_TZ)
+        return stamp.strftime("%Y-%m-%d %H:%M:%S.%f" if precise else "%Y-%m-%d %H:%M:%S")
+    except (OverflowError, OSError, ValueError):
+        return "交句时间无法确定"
 
 
 def notice(state: dict, found: list[str], at: float) -> str | None:
@@ -63,14 +83,26 @@ def notice(state: dict, found: list[str], at: float) -> str | None:
     for name, result in zip(("人格", "记忆"), found, strict=True):
         issue = _unreported(state.setdefault(name, {}), result, at)
         if issue:
-            news.append(name + issue)
-    if news:
-        return (
-            f"这次补写接龙诗，学生的{'、'.join(news)}。学生照常参加，不受影响。"
-            "插件可能判断错了，有的插件不留标记，也可能这次没有相关记忆。"
-            "请检查补写时那段对话选的人格和启用的记忆插件。同样的问题恢复后再出现才会再次提醒。"
-        )
-    return None
+            news.append((issue, name + issue.result))
+    if not news:
+        return None
+
+    # Only this check supplies both observations together. Separate histories have no shared submission ID.
+    if len(news) == 1 or all(issue.current for issue, _ in news):
+        details = f"- {_submitted(news[0][0].at)}　{'、'.join(text for _, text in news)}"
+    else:
+        (early, left), (late, right) = sorted(news, key=lambda pair: pair[0].at)
+        first, second = _submitted(early.at), _submitted(late.at)
+        if first == second and early.at != late.at:
+            first, second = _submitted(early.at, precise=True), _submitted(late.at, precise=True)
+        details = f"- {first}　{left}\n- {second}　{right}"
+        if first == second:
+            details += "\n仅凭时间无法确定这两项是否来自同一次补写。"
+    return (
+        f"补写接龙诗核对提醒\n插件记录的交句时间（UTC+8）\n{details}\n"
+        "学生照常参加，不受影响。插件可能判断错了，有的插件不留标记，也可能交句时没有相关记忆。"
+        "请检查 AstrBot 的人格设置和记忆插件。同样的问题恢复后再出现才会再次提醒。"
+    )
 
 
 def fingerprint(note: str) -> str:
