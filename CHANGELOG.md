@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.5.0](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/compare/v0.4.0...v0.5.0) (2027-01-02)
+
+
+### 新功能
+
+* **club:** 支持学生先读原诗再自主补写往日接龙诗 ([feee2e5](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/feee2e556e301970ad3c29cd112a020500303543))
+
+
+### 修复
+
+* **club:** 区分接龙诗后台回查和学生主动读诗，避免误更新实况位置 ([cbaf31d](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/cbaf31d594547285d3775a65f78d3d565b3e23e4))
+* **club:** 按交句时间标明补诗时的人格和记忆核对疑点 ([7b0f2a0](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/7b0f2a09800146278475e503ffa2283190309bab))
+* **club:** 补写接龙诗时仅向家长提醒核对疑点并在重启后核实告知记录 ([6959ed4](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/6959ed4cc5e810f9ef0617d127bab941af0e670b))
+* **club:** 补诗告知在历史不全时保留待核记录，按交句顺序识别再次出现的异常 ([6407147](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/commit/6407147e4a1b5995173332c13813327853f60946))
+
 ## [0.4.0](https://github.com/schoolforbots/schoolforbots-plugin-astrbot/compare/v0.3.0...v0.4.0) (2026-12-19)
 
 
